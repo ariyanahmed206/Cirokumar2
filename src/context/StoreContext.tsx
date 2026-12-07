@@ -44,7 +44,12 @@ interface StoreContextValue {
   addCommittee: (data: Omit<Committee, 'id' | 'assignments'>) => Promise<void>;
   deleteCommittee: (id: string) => Promise<void>;
   assignCommitteeMember: (committeeId: string, memberId: string, role: string) => Promise<void>;
+  bulkAssignCommitteeMembers: (
+    committeeId: string,
+    items: { memberId: string; role: string }[],
+  ) => Promise<boolean>;
   removeCommitteeMember: (committeeId: string, memberId: string) => Promise<void>;
+  bulkRemoveCommitteeMembers: (committeeId: string, memberIds: string[]) => Promise<boolean>;
 
   // Notifications
   addNotification: (data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>) => Promise<void>;
@@ -481,16 +486,71 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         await refreshFromServer();
         return;
       }
+      const cleanRole = role.trim() || 'সদস্য';
       setState((prev) => ({
         ...prev,
         committees: prev.committees.map((c) => {
           if (c.id !== committeeId) return c;
-          const filtered = c.assignments.filter((a) => a.memberId !== memberId);
-          return { ...c, assignments: [...filtered, { memberId, role: role.trim() || 'সদস্য' }] };
+          const idx = c.assignments.findIndex((a) => a.memberId === memberId);
+          const next =
+            idx >= 0
+              ? c.assignments.map((a, i) => (i === idx ? { memberId, role: cleanRole } : a))
+              : [...c.assignments, { memberId, role: cleanRole }];
+          return { ...c, assignments: next };
         }),
       }));
     },
     [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const bulkAssignCommitteeMembers = useCallback(
+    async (
+      committeeId: string,
+      items: { memberId: string; role: string }[],
+    ): Promise<boolean> => {
+      if (items.length === 0) return false;
+      const normalized = items.map((i) => ({
+        memberId: i.memberId,
+        role: i.role.trim() || 'সদস্য',
+      }));
+      if (isCloudSynced) {
+        const res = await fetch(
+          `/api/committees/${encodeURIComponent(committeeId)}/members/bulk`,
+          {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ items: normalized }),
+          },
+        );
+        if (!res.ok) {
+          showToast('সদস্যদের যুক্ত করতে ত্রুটি হয়েছে', 'error');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) => {
+          if (c.id !== committeeId) return c;
+          const next = [...c.assignments];
+          const indexById = new Map<string, number>();
+          next.forEach((a, idx) => indexById.set(a.memberId, idx));
+          for (const item of normalized) {
+            const existingIdx = indexById.get(item.memberId);
+            if (existingIdx !== undefined) {
+              next[existingIdx] = item;
+            } else {
+              indexById.set(item.memberId, next.length);
+              next.push(item);
+            }
+          }
+          return { ...c, assignments: next };
+        }),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, showToast],
   );
 
   const removeCommitteeMember = useCallback(
@@ -513,6 +573,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
     },
     [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const bulkRemoveCommitteeMembers = useCallback(
+    async (committeeId: string, memberIds: string[]): Promise<boolean> => {
+      if (memberIds.length === 0) return false;
+      if (isCloudSynced) {
+        const res = await fetch(
+          `/api/committees/${encodeURIComponent(committeeId)}/members/bulk-remove`,
+          {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ memberIds }),
+          },
+        );
+        if (!res.ok) {
+          showToast('সদস্যদের সরাতে ত্রুটি হয়েছে', 'error');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      const removeSet = new Set(memberIds);
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) =>
+          c.id === committeeId
+            ? { ...c, assignments: c.assignments.filter((a) => !removeSet.has(a.memberId)) }
+            : c,
+        ),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, showToast],
   );
 
   const addNotification = useCallback(
@@ -895,7 +988,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         addCommittee,
         deleteCommittee,
         assignCommitteeMember,
+        bulkAssignCommitteeMembers,
         removeCommitteeMember,
+        bulkRemoveCommitteeMembers,
         addNotification,
         markNotificationRead,
         markAllNotificationsRead,

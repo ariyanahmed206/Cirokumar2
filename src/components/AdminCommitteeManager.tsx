@@ -1,0 +1,1155 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronRight,
+  Download,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { Committee, Member } from '../types';
+import { getInitials, getTodayIso, toBnDigits } from '../utils/bengali';
+import { ResilientImage } from './ResilientImage';
+
+function numericMemberNo(memberNo: string): number {
+  const match = memberNo.match(/(\d+)/);
+  return match ? Number(match[1]) : 999999;
+}
+
+function csvCell(value: string): string {
+  const safe = value.replace(/"/g, '""');
+  return `"${safe}"`;
+}
+
+function downloadCommitteeCsv(committee: Committee, membersById: Map<string, Member>) {
+  const header = ['ক্রম', 'সদস্য নং', 'নাম', 'পদবি', 'পেশা', 'এলাকা', 'ফোন'];
+  const rows = committee.assignments.map((a, idx) => {
+    const m = membersById.get(a.memberId);
+    return [
+      String(idx + 1),
+      m?.memberNo || '',
+      m?.name || 'অজানা সদস্য',
+      a.role || 'সদস্য',
+      m?.profession || '',
+      m?.area || '',
+      m?.phone || '',
+    ]
+      .map(csvCell)
+      .join(',');
+  });
+  const csv = `\uFEFF${header.map(csvCell).join(',')}\n${rows.join('\n')}`;
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = committee.name.replace(/[^\u0980-\u09FFa-zA-Z0-9_-]+/g, '_');
+  a.href = url;
+  a.download = `committee_${safeName || committee.id}_${getTodayIso()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+type BulkRoleMode = 'same' | 'individual';
+type ActivePanel = 'none' | 'single-add' | 'bulk-add' | 'bulk-remove';
+
+export function AdminCommitteeManager() {
+  const {
+    state,
+    showToast,
+    addCommittee,
+    deleteCommittee,
+    assignCommitteeMember,
+    bulkAssignCommitteeMembers,
+    removeCommitteeMember,
+    bulkRemoveCommitteeMembers,
+  } = useStore();
+
+  // List view state
+  const [selectedCommitteeId, setSelectedCommitteeId] = useState<string | null>(null);
+  const [createFormOpen, setCreateFormOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newTerm, setNewTerm] = useState('২০২৫–২০২৭');
+  const [newDesc, setNewDesc] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Detail view state
+  const [memberSearch, setMemberSearch] = useState('');
+  const [activePanel, setActivePanel] = useState<ActivePanel>('none');
+  const [busy, setBusy] = useState(false);
+
+  // Single add state
+  const [singleSearch, setSingleSearch] = useState('');
+  const [singleMemberId, setSingleMemberId] = useState('');
+  const [singleRole, setSingleRole] = useState('');
+
+  // Inline edit role state
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editingRole, setEditingRole] = useState('');
+
+  // Bulk add 2-step wizard state
+  const [bulkStep, setBulkStep] = useState<1 | 2>(1);
+  const [bulkSearch, setBulkSearch] = useState('');
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
+  const [bulkRoleMode, setBulkRoleMode] = useState<BulkRoleMode>('same');
+  const [bulkSameRole, setBulkSameRole] = useState('');
+  const [bulkIndividualRoles, setBulkIndividualRoles] = useState<Record<string, string>>({});
+
+  // Bulk remove state
+  const [removeSelectedIds, setRemoveSelectedIds] = useState<string[]>([]);
+
+  const membersById = useMemo(() => {
+    const map = new Map<string, Member>();
+    state.members.forEach((m) => map.set(m.id, m));
+    return map;
+  }, [state.members]);
+
+  const sortedMembers = useMemo(
+    () =>
+      [...state.members].sort((a, b) => numericMemberNo(a.memberNo) - numericMemberNo(b.memberNo)),
+    [state.members],
+  );
+
+  const selectedCommittee = useMemo(
+    () => state.committees.find((c) => c.id === selectedCommitteeId) || null,
+    [state.committees, selectedCommitteeId],
+  );
+
+  const assignedIdSet = useMemo(() => {
+    const set = new Set<string>();
+    if (selectedCommittee) {
+      selectedCommittee.assignments.forEach((a) => set.add(a.memberId));
+    }
+    return set;
+  }, [selectedCommittee]);
+
+  const resetDetailPanels = () => {
+    setActivePanel('none');
+    setSingleSearch('');
+    setSingleMemberId('');
+    setSingleRole('');
+    setBulkStep(1);
+    setBulkSearch('');
+    setBulkSelectedIds([]);
+    setBulkRoleMode('same');
+    setBulkSameRole('');
+    setBulkIndividualRoles({});
+    setRemoveSelectedIds([]);
+    setEditingMemberId(null);
+    setEditingRole('');
+  };
+
+  const openCommittee = (id: string) => {
+    setSelectedCommitteeId(id);
+    setMemberSearch('');
+    setConfirmDeleteId(null);
+    resetDetailPanels();
+  };
+
+  const closeCommittee = () => {
+    setSelectedCommitteeId(null);
+    setMemberSearch('');
+    resetDetailPanels();
+  };
+
+  const handleCreateCommittee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) {
+      showToast('অনুগ্রহ করে কমিটির নাম পূরণ করুন', 'error');
+      return;
+    }
+    setBusy(true);
+    await addCommittee({
+      name: newName.trim(),
+      description: newDesc.trim(),
+      term: newTerm.trim() || undefined,
+    });
+    setBusy(false);
+    setNewName('');
+    setNewDesc('');
+    setCreateFormOpen(false);
+    showToast('নতুন কমিটি যোগ করা হয়েছে');
+  };
+
+  const handleDeleteCommittee = async (id: string) => {
+    setBusy(true);
+    await deleteCommittee(id);
+    setBusy(false);
+    setConfirmDeleteId(null);
+    if (selectedCommitteeId === id) {
+      closeCommittee();
+    }
+    showToast('কমিটি মুছে ফেলা হয়েছে', 'info');
+  };
+
+  // Filtered committee assignments for detail list
+  const filteredAssignments = useMemo(() => {
+    if (!selectedCommittee) return [];
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return selectedCommittee.assignments;
+    return selectedCommittee.assignments.filter((a) => {
+      const m = membersById.get(a.memberId);
+      return (
+        a.role.toLowerCase().includes(q) ||
+        (m?.name.toLowerCase().includes(q) ?? false) ||
+        (m?.memberNo.toLowerCase().includes(q) ?? false) ||
+        (m?.area.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [selectedCommittee, memberSearch, membersById]);
+
+  // Single add filtered member options
+  const singleFilteredMembers = useMemo(() => {
+    const q = singleSearch.trim().toLowerCase();
+    return sortedMembers.filter((m) => {
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.memberNo.toLowerCase().includes(q) ||
+        m.area.toLowerCase().includes(q)
+      );
+    });
+  }, [sortedMembers, singleSearch]);
+
+  // Bulk add filtered member list
+  const bulkFilteredMembers = useMemo(() => {
+    const q = bulkSearch.trim().toLowerCase();
+    if (!q) return sortedMembers;
+    return sortedMembers.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.memberNo.toLowerCase().includes(q) ||
+        m.area.toLowerCase().includes(q) ||
+        m.profession.toLowerCase().includes(q),
+    );
+  }, [sortedMembers, bulkSearch]);
+
+  const availableVisibleBulkIds = useMemo(
+    () => bulkFilteredMembers.filter((m) => !assignedIdSet.has(m.id)).map((m) => m.id),
+    [bulkFilteredMembers, assignedIdSet],
+  );
+
+  const toggleBulkSelect = (memberId: string) => {
+    setBulkSelectedIds((prev) =>
+      prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId],
+    );
+  };
+
+  const selectAllVisibleBulk = () => {
+    setBulkSelectedIds((prev) => {
+      const set = new Set(prev);
+      availableVisibleBulkIds.forEach((id) => set.add(id));
+      return Array.from(set);
+    });
+  };
+
+  const handleBulkAddSubmit = async () => {
+    if (!selectedCommittee || bulkSelectedIds.length === 0) return;
+    const items = bulkSelectedIds.map((memberId) => ({
+      memberId,
+      role:
+        bulkRoleMode === 'same'
+          ? bulkSameRole.trim() || 'সদস্য'
+          : (bulkIndividualRoles[memberId] ?? '').trim() || bulkSameRole.trim() || 'সদস্য',
+    }));
+    setBusy(true);
+    const ok = await bulkAssignCommitteeMembers(selectedCommittee.id, items);
+    setBusy(false);
+    if (ok) {
+      showToast(`${toBnDigits(items.length)} জন সদস্য কমিটিতে যুক্ত হয়েছে`);
+      resetDetailPanels();
+    }
+  };
+
+  const handleSingleAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommittee || !singleMemberId) {
+      showToast('অনুগ্রহ করে একজন সদস্য নির্বাচন করুন', 'error');
+      return;
+    }
+    setBusy(true);
+    await assignCommitteeMember(
+      selectedCommittee.id,
+      singleMemberId,
+      singleRole.trim() || 'সদস্য',
+    );
+    setBusy(false);
+    showToast('সদস্য কমিটিতে যুক্ত হয়েছে');
+    setSingleMemberId('');
+    setSingleRole('');
+    setSingleSearch('');
+  };
+
+  const handleSaveInlineRole = async (memberId: string) => {
+    if (!selectedCommittee) return;
+    setBusy(true);
+    await assignCommitteeMember(
+      selectedCommittee.id,
+      memberId,
+      editingRole.trim() || 'সদস্য',
+    );
+    setBusy(false);
+    setEditingMemberId(null);
+    setEditingRole('');
+    showToast('পদবি আপডেট করা হয়েছে');
+  };
+
+  const handleBulkRemoveSubmit = async () => {
+    if (!selectedCommittee || removeSelectedIds.length === 0) return;
+    const count = removeSelectedIds.length;
+    setBusy(true);
+    const ok = await bulkRemoveCommitteeMembers(selectedCommittee.id, removeSelectedIds);
+    setBusy(false);
+    if (ok) {
+      showToast(`${toBnDigits(count)} জন সদস্য কমিটি থেকে সরানো হয়েছে`, 'info');
+      resetDetailPanels();
+    }
+  };
+
+  const toggleRemoveSelect = (memberId: string) => {
+    setRemoveSelectedIds((prev) =>
+      prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId],
+    );
+  };
+
+  // --- DETAIL VIEW (when a committee row is clicked) ---
+  if (selectedCommittee) {
+    return (
+      <div className="rounded-xl border border-blue-400 bg-white p-5 sm:p-6 space-y-5 shadow-xs">
+        {/* Committee header */}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900">
+              {selectedCommittee.name}
+            </h2>
+            <p className="text-xs text-slate-500 tabular-nums">
+              মোট সদস্য: {toBnDigits(selectedCommittee.assignments.length)} জন
+              {selectedCommittee.term ? ` · মেয়াদ: ${selectedCommittee.term}` : ''}
+              {selectedCommittee.description ? ` · ${selectedCommittee.description}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={closeCommittee}
+            className="px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-orange-600 rounded-lg hover:bg-orange-700 transition-colors cursor-pointer shrink-0"
+          >
+            কমিটি বন্ধ করুন
+          </button>
+        </div>
+
+        {/* Action Toolbar */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (activePanel === 'single-add') {
+                resetDetailPanels();
+              } else {
+                resetDetailPanels();
+                setActivePanel('single-add');
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer ${
+              activePanel === 'single-add'
+                ? 'bg-blue-800 ring-2 ring-blue-300'
+                : 'bg-blue-600 hover:bg-blue-700'
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>সদস্য যোগ করুন</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activePanel === 'bulk-add') {
+                resetDetailPanels();
+              } else {
+                resetDetailPanels();
+                setActivePanel('bulk-add');
+                setBulkStep(1);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer ${
+              activePanel === 'bulk-add'
+                ? 'bg-violet-800 ring-2 ring-violet-300'
+                : 'bg-violet-600 hover:bg-violet-700'
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>বাল্ক যোগ করুন</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedCommittee.assignments.length === 0}
+            onClick={() => {
+              if (activePanel === 'bulk-remove') {
+                resetDetailPanels();
+              } else {
+                resetDetailPanels();
+                setActivePanel('bulk-remove');
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              activePanel === 'bulk-remove'
+                ? 'bg-red-800 ring-2 ring-red-300'
+                : 'bg-red-600 hover:bg-red-700'
+            }`}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>বাল্ক সরান</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedCommittee.assignments.length === 0}
+            onClick={() => {
+              downloadCommitteeCsv(selectedCommittee, membersById);
+              showToast('কমিটির রিপোর্ট CSV ডাউনলোড হয়েছে');
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>রিপোর্ট ডাউনলোড</span>
+          </button>
+        </div>
+
+        {/* Search committee members */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={memberSearch}
+            onChange={(e) => setMemberSearch(e.target.value)}
+            placeholder="সদস্য খুঁজুন..."
+            className="w-full pl-10 pr-9 py-2.5 min-h-[42px] text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500"
+          />
+          {memberSearch ? (
+            <button
+              type="button"
+              onClick={() => setMemberSearch('')}
+              aria-label="খোঁজা মুছুন"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          ) : null}
+        </div>
+
+        {/* Single Member Add Panel */}
+        {activePanel === 'single-add' ? (
+          <form
+            onSubmit={handleSingleAddSubmit}
+            className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">নতুন সদস্য যোগ করুন</h3>
+              <button
+                type="button"
+                onClick={resetDetailPanels}
+                aria-label="বন্ধ করুন"
+                className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                type="text"
+                value={singleSearch}
+                onChange={(e) => setSingleSearch(e.target.value)}
+                placeholder="নাম বা সদস্য নং লিখে খুঁজুন..."
+                className="sm:col-span-2 px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+              />
+              <select
+                required
+                value={singleMemberId}
+                onChange={(e) => setSingleMemberId(e.target.value)}
+                className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="">সদস্য নির্বাচন করুন...</option>
+                {singleFilteredMembers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.memberNo})
+                    {assignedIdSet.has(m.id) ? ' — ইতিমধ্যে যুক্ত' : ''}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={singleRole}
+                onChange={(e) => setSingleRole(e.target.value)}
+                placeholder="পদবি (যেমন: সভাপতি, উপদেষ্টা, সদস্য)"
+                className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="submit"
+                disabled={busy || !singleMemberId}
+                className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                যোগ করুন
+              </button>
+              <button
+                type="button"
+                onClick={resetDetailPanels}
+                className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                বাতিল
+              </button>
+            </div>
+          </form>
+        ) : null}
+
+        {/* 2-Step Bulk Add Wizard */}
+        {activePanel === 'bulk-add' ? (
+          <div className="rounded-xl border border-violet-200 bg-violet-50/45 p-4 sm:p-5 space-y-4">
+            {bulkStep === 1 ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 tabular-nums">
+                    সদস্য নির্বাচন করুন ({toBnDigits(bulkSelectedIds.length)} নির্বাচিত)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={resetDetailPanels}
+                    aria-label="বন্ধ করুন"
+                    className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Search & Select-All controls for 136+ members */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={bulkSearch}
+                      onChange={(e) => setBulkSearch(e.target.value)}
+                      placeholder="নাম, সদস্য নং বা এলাকা দিয়ে খুঁজুন..."
+                      className="w-full pl-9 pr-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={availableVisibleBulkIds.length === 0}
+                      onClick={selectAllVisibleBulk}
+                      className="px-3 py-1.5 min-h-[36px] text-xs font-medium text-violet-700 bg-white border border-violet-200 rounded-lg hover:bg-violet-50 cursor-pointer disabled:opacity-40"
+                    >
+                      সব নির্বাচন ({toBnDigits(availableVisibleBulkIds.length)})
+                    </button>
+                    {bulkSelectedIds.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setBulkSelectedIds([])}
+                        className="px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                      >
+                        মুছুন
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {/* Scrollable member checklist */}
+                <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                  <div className="px-3.5 py-2 border-b border-slate-100 text-xs font-medium text-slate-500 bg-slate-50/70">
+                    সদস্য নির্বাচন করুন:
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    {bulkFilteredMembers.length === 0 ? (
+                      <p className="p-6 text-center text-xs text-slate-500">
+                        কোনো সদস্য পাওয়া যায়নি
+                      </p>
+                    ) : (
+                      bulkFilteredMembers.map((m) => {
+                        const alreadyIn = assignedIdSet.has(m.id);
+                        const checked = bulkSelectedIds.includes(m.id);
+                        return (
+                          <label
+                            key={m.id}
+                            className={`flex items-center gap-3 px-3.5 py-2.5 text-sm transition-colors ${
+                              alreadyIn
+                                ? 'opacity-55 bg-slate-50/60 cursor-not-allowed'
+                                : checked
+                                  ? 'bg-violet-50/60 cursor-pointer'
+                                  : 'hover:bg-slate-50 cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={alreadyIn}
+                              checked={checked}
+                              onChange={() => toggleBulkSelect(m.id)}
+                              className="w-4 h-4 accent-blue-600 rounded shrink-0"
+                            />
+                            {m.photoUrl ? (
+                              <ResilientImage
+                                src={m.photoUrl}
+                                alt={m.name}
+                                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
+                                {getInitials(m.name)}
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="font-medium text-slate-900 truncate">{m.name}</p>
+                              <p className="text-xs text-slate-500 tabular-nums truncate">
+                                নং: {m.memberNo}
+                                {m.area ? ` · ${m.area}` : ''}
+                              </p>
+                            </div>
+                            {alreadyIn ? (
+                              <span className="text-xs text-slate-400 shrink-0">
+                                ইতিমধ্যে যুক্ত
+                              </span>
+                            ) : null}
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Step 1 footer */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={bulkSelectedIds.length === 0}
+                    onClick={() => setBulkStep(2)}
+                    className="w-full py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-violet-600 hover:bg-violet-700 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed tabular-nums"
+                  >
+                    পরবর্তী ({toBnDigits(bulkSelectedIds.length)} জন)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetDetailPanels}
+                    className="w-full py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Step 2: Assign Roles */}
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    পদবি নির্ধারণ করুন
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={resetDetailPanels}
+                    aria-label="বন্ধ করুন"
+                    className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Radio toggle: same role vs individual role */}
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="bulkRoleMode"
+                      checked={bulkRoleMode === 'same'}
+                      onChange={() => setBulkRoleMode('same')}
+                      className="w-4 h-4 accent-blue-600"
+                    />
+                    <span>সবাইকে একই পদে রাখুন</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="bulkRoleMode"
+                      checked={bulkRoleMode === 'individual'}
+                      onChange={() => setBulkRoleMode('individual')}
+                      className="w-4 h-4 accent-blue-600"
+                    />
+                    <span>প্রতিটি সদস্যের জন্য আলাদা পদ</span>
+                  </label>
+                </div>
+
+                {bulkRoleMode === 'same' ? (
+                  <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2.5">
+                    <label className="block text-xs font-medium text-slate-600">
+                      সকল নির্বাচিত সদস্যের পদবি ({toBnDigits(bulkSelectedIds.length)} জন)
+                    </label>
+                    <input
+                      type="text"
+                      value={bulkSameRole}
+                      onChange={(e) => setBulkSameRole(e.target.value)}
+                      placeholder="পদবি লিখুন (যেমন: চিরকুমার নেতা, উপদেষ্টা, কার্যনির্বাহী সদস্য)"
+                      className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500"
+                    />
+                    <p className="text-xs text-slate-500">
+                      খালি রাখলে ডিফল্ট পদবি হিসেবে &ldquo;সদস্য&rdquo; বসবে।
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-slate-200 bg-white max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    {bulkSelectedIds.map((memberId) => {
+                      const m = membersById.get(memberId);
+                      if (!m) return null;
+                      return (
+                        <div
+                          key={memberId}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            {m.photoUrl ? (
+                              <ResilientImage
+                                src={m.photoUrl}
+                                alt={m.name}
+                                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
+                                {getInitials(m.name)}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-slate-900 truncate">
+                                {m.name}
+                              </p>
+                              <p className="text-xs text-slate-500 tabular-nums">
+                                সদস্য নং: {m.memberNo}
+                              </p>
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            value={bulkIndividualRoles[memberId] ?? ''}
+                            onChange={(e) =>
+                              setBulkIndividualRoles((prev) => ({
+                                ...prev,
+                                [memberId]: e.target.value,
+                              }))
+                            }
+                            placeholder={bulkSameRole.trim() || 'পদবি'}
+                            className="w-full sm:w-52 px-3 py-1.5 min-h-[36px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500 shrink-0"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Step 2 footer */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleBulkAddSubmit}
+                    className="w-full py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-50 tabular-nums"
+                  >
+                    {busy ? 'যোগ হচ্ছে...' : `${toBnDigits(bulkSelectedIds.length)} জন যোগ করুন`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setBulkStep(1)}
+                    className="w-full py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    পূর্ববর্তী
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={resetDetailPanels}
+                    className="w-full py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {/* Bulk Remove Action Bar */}
+        {activePanel === 'bulk-remove' ? (
+          <div className="rounded-xl border border-red-200 bg-red-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="text-sm font-bold text-red-900 tabular-nums">
+                বাল্ক সরান ({toBnDigits(removeSelectedIds.length)} জন নির্বাচিত)
+              </p>
+              <p className="text-xs text-red-700">
+                নিচের তালিকা থেকে যে সদস্যদের সরাতে চান তাদের নির্বাচন করুন।
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const visibleIds = filteredAssignments.map((a) => a.memberId);
+                  const allSelected =
+                    visibleIds.length > 0 &&
+                    visibleIds.every((id) => removeSelectedIds.includes(id));
+                  if (allSelected) {
+                    setRemoveSelectedIds([]);
+                  } else {
+                    setRemoveSelectedIds(visibleIds);
+                  }
+                }}
+                className="px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                {filteredAssignments.length > 0 &&
+                filteredAssignments.every((a) => removeSelectedIds.includes(a.memberId))
+                  ? 'সব বাতিল'
+                  : 'সব নির্বাচন'}
+              </button>
+              <button
+                type="button"
+                disabled={busy || removeSelectedIds.length === 0}
+                onClick={handleBulkRemoveSubmit}
+                className="px-3.5 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-45 tabular-nums"
+              >
+                {busy ? 'সরানো হচ্ছে...' : `${toBnDigits(removeSelectedIds.length)} জন সরান`}
+              </button>
+              <button
+                type="button"
+                onClick={resetDetailPanels}
+                className="px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                বাতিল
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Committee Members List */}
+        <div className="space-y-3 pt-1">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">সদস্য তালিকা</h3>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {toBnDigits(filteredAssignments.length)} জন
+            </span>
+          </div>
+
+          {selectedCommittee.assignments.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-10 text-center space-y-1">
+              <p className="text-sm font-medium text-slate-700">
+                এই কমিটিতে এখনো কোনো সদস্য নেই
+              </p>
+              <p className="text-xs text-slate-500">
+                উপরের &ldquo;সদস্য যোগ করুন&rdquo; বা &ldquo;বাল্ক যোগ করুন&rdquo; বাটনে ক্লিক করে সদস্য যুক্ত করুন।
+              </p>
+            </div>
+          ) : filteredAssignments.length === 0 ? (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">
+              &ldquo;{memberSearch}&rdquo; অনুযায়ী কোনো সদস্য পাওয়া যায়নি
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredAssignments.map((assignment) => {
+                const mem = membersById.get(assignment.memberId);
+                const isEditing = editingMemberId === assignment.memberId;
+                const isRemoveChecked = removeSelectedIds.includes(assignment.memberId);
+                const isBulkRemove = activePanel === 'bulk-remove';
+
+                return (
+                  <div
+                    key={assignment.memberId}
+                    onClick={() => {
+                      if (isBulkRemove) toggleRemoveSelect(assignment.memberId);
+                    }}
+                    className={`rounded-lg border px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                      isBulkRemove
+                        ? isRemoveChecked
+                          ? 'border-red-400 bg-red-50/50 cursor-pointer'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 cursor-pointer'
+                        : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {isBulkRemove ? (
+                        <input
+                          type="checkbox"
+                          checked={isRemoveChecked}
+                          onChange={() => toggleRemoveSelect(assignment.memberId)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-4 h-4 accent-red-600 rounded shrink-0"
+                        />
+                      ) : null}
+
+                      {mem?.photoUrl ? (
+                        <ResilientImage
+                          src={mem.photoUrl}
+                          alt={mem.name}
+                          className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
+                          {getInitials(mem?.name || 'স')}
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          <p className="text-sm font-semibold text-slate-900 truncate">
+                            {mem?.name || 'অজানা সদস্য'}
+                          </p>
+                          {mem?.memberNo ? (
+                            <span className="text-xs text-slate-400 tabular-nums">
+                              {mem.memberNo}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {isEditing ? (
+                          <div className="mt-1.5 flex items-center gap-1.5 max-w-xs">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingRole}
+                              onChange={(e) => setEditingRole(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveInlineRole(assignment.memberId);
+                                } else if (e.key === 'Escape') {
+                                  setEditingMemberId(null);
+                                  setEditingRole('');
+                                }
+                              }}
+                              placeholder="পদবি লিখুন"
+                              className="flex-1 px-2.5 py-1 text-xs border border-blue-400 rounded-md focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleSaveInlineRole(assignment.memberId)}
+                              aria-label="সংরক্ষণ করুন"
+                              className="p-1.5 text-white bg-emerald-600 hover:bg-emerald-700 rounded-md cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMemberId(null);
+                                setEditingRole('');
+                              }}
+                              aria-label="বাতিল"
+                              className="p-1.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500 truncate">{assignment.role}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    {!isBulkRemove && !isEditing ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMemberId(assignment.memberId);
+                            setEditingRole(assignment.role);
+                          }}
+                          aria-label={`${mem?.name || 'সদস্য'} এর পদবি পরিবর্তন`}
+                          className="p-2 text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            await removeCommitteeMember(selectedCommittee.id, assignment.memberId);
+                            setBusy(false);
+                            showToast('সদস্য কমিটি থেকে সরানো হয়েছে', 'info');
+                          }}
+                          aria-label={`${mem?.name || 'সদস্য'} কে সরান`}
+                          className="p-2 text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // --- COMMITTEE LIST VIEW ---
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">কমিটি তালিকা</h2>
+          <p className="text-xs text-slate-500 tabular-nums">
+            মোট {toBnDigits(state.committees.length)} টি কমিটি · সদস্য দেখতে যেকোনো কমিটিতে ক্লিক করুন
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCreateFormOpen((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>নতুন কমিটি</span>
+        </button>
+      </div>
+
+      {createFormOpen ? (
+        <form
+          onSubmit={handleCreateCommittee}
+          className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-xs"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-bold text-slate-900">নতুন কমিটি তৈরি করুন</h3>
+            <button
+              type="button"
+              onClick={() => setCreateFormOpen(false)}
+              aria-label="বন্ধ করুন"
+              className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <input
+              type="text"
+              required
+              autoFocus
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="কমিটির নাম * (যেমন: কেন্দ্রীয় কমিটি, উপদেষ্টা, আদর্শ নেতা)"
+              className="px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              value={newTerm}
+              onChange={(e) => setNewTerm(e.target.value)}
+              placeholder="মেয়াদ (যেমন: ২০২৫–২০২৭)"
+              className="px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+            />
+            <textarea
+              rows={2}
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              placeholder="সংক্ষিপ্ত বর্ণনা (ঐচ্ছিক)"
+              className="sm:col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setCreateFormOpen(false)}
+              className="px-4 py-2 min-h-[38px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              বাতিল
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-5 py-2 min-h-[38px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              {busy ? 'তৈরি হচ্ছে...' : 'কমিটি যোগ করুন'}
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {state.committees.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-12 text-center space-y-2">
+          <p className="text-sm font-medium text-slate-700">কোনো কমিটি তৈরি করা হয়নি</p>
+          <p className="text-xs text-slate-500">
+            উপরের &ldquo;+ নতুন কমিটি&rdquo; বাটনে ক্লিক করে প্রথম কমিটি তৈরি করুন।
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {state.committees.map((com) => {
+            const confirming = confirmDeleteId === com.id;
+            return (
+              <div
+                key={com.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  if (!confirming) openCommittee(com.id);
+                }}
+                onKeyDown={(e) => {
+                  if (!confirming && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    openCommittee(com.id);
+                  }
+                }}
+                className="group rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs hover:border-blue-300 transition-colors cursor-pointer flex items-center justify-between gap-4"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900 group-hover:text-blue-700 transition-colors truncate">
+                      {com.name}
+                    </h3>
+                    <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                  </div>
+                  <p className="text-xs text-slate-500 tabular-nums truncate">
+                    {toBnDigits(com.assignments.length)} জন সদস্য
+                    {com.term ? ` · মেয়াদ ${com.term}` : ''}
+                  </p>
+                </div>
+
+                <div
+                  className="flex items-center gap-1.5 shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {confirming ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleDeleteCommittee(com.id)}
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer"
+                      >
+                        নিশ্চিত মুছুন
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        না
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(com.id)}
+                      aria-label={`${com.name} মুছুন`}
+                      className="p-2.5 text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { NextFunction, Request, Response } from 'express';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -20,6 +21,19 @@ const supabase: SupabaseClient | null =
         auth: { persistSession: false, autoRefreshToken: false },
       })
     : null;
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
 
 // --- Security Helpers ---
 
@@ -680,13 +694,99 @@ app.post('/api/committees/:id/members', requireSupabase, requireAdmin, async (re
     return;
   }
   const current = Array.isArray(com.assignments) ? com.assignments : [];
-  const next = [...current.filter((a: any) => a.memberId !== memberId), { memberId, role }];
+  const existsIdx = current.findIndex((a: any) => a.memberId === memberId);
+  const next =
+    existsIdx >= 0
+      ? current.map((a: any, i: number) => (i === existsIdx ? { memberId, role } : a))
+      : [...current, { memberId, role }];
   const { error } = await supabase!
     .from('committees')
     .update({ assignments: next })
     .eq('id', committeeId);
   if (error) {
     res.status(500).json({ error: 'সদস্য যুক্ত করা যায়নি' });
+    return;
+  }
+  res.json({ assignments: next });
+});
+
+app.post('/api/committees/:id/members/bulk', requireSupabase, requireAdmin, async (req, res) => {
+  const committeeId = cleanText(req.params.id, 80);
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const items = rawItems
+    .slice(0, 500)
+    .map((item: any) => ({
+      memberId: cleanText(item?.memberId, 80),
+      role: cleanText(item?.role, 80) || 'সদস্য',
+    }))
+    .filter((item: { memberId: string }) => item.memberId.length > 0);
+
+  if (items.length === 0) {
+    res.status(400).json({ error: 'কমপক্ষে একজন সদস্য নির্বাচন করুন' });
+    return;
+  }
+  const { data: com, error: getErr } = await supabase!
+    .from('committees')
+    .select('assignments')
+    .eq('id', committeeId)
+    .maybeSingle();
+  if (getErr || !com) {
+    res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
+    return;
+  }
+  const current = Array.isArray(com.assignments) ? [...com.assignments] : [];
+  const indexById = new Map<string, number>();
+  current.forEach((a: any, idx: number) => {
+    if (a?.memberId) indexById.set(a.memberId, idx);
+  });
+  for (const item of items) {
+    const existingIdx = indexById.get(item.memberId);
+    if (existingIdx !== undefined) {
+      current[existingIdx] = item;
+    } else {
+      indexById.set(item.memberId, current.length);
+      current.push(item);
+    }
+  }
+  const { error } = await supabase!
+    .from('committees')
+    .update({ assignments: current })
+    .eq('id', committeeId);
+  if (error) {
+    res.status(500).json({ error: 'সদস্যদের যুক্ত করা যায়নি' });
+    return;
+  }
+  res.json({ assignments: current });
+});
+
+app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireAdmin, async (req, res) => {
+  const committeeId = cleanText(req.params.id, 80);
+  const rawIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+  const removeSet = new Set(
+    rawIds.slice(0, 500).map((id: any) => cleanText(id, 80)).filter(Boolean),
+  );
+  if (removeSet.size === 0) {
+    res.status(400).json({ error: 'কমপক্ষে একজন সদস্য নির্বাচন করুন' });
+    return;
+  }
+  const { data: com, error: getErr } = await supabase!
+    .from('committees')
+    .select('assignments')
+    .eq('id', committeeId)
+    .maybeSingle();
+  if (getErr || !com) {
+    res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
+    return;
+  }
+  const next = (Array.isArray(com.assignments) ? com.assignments : []).filter(
+    (a: any) => !removeSet.has(a?.memberId),
+  );
+  const { error } = await supabase!
+    .from('committees')
+    .update({ assignments: next })
+    .eq('id', committeeId);
+  if (error) {
+    res.status(500).json({ error: 'সদস্যদের অপসারণ করা যায়নি' });
     return;
   }
   res.json({ assignments: next });
@@ -1001,6 +1101,174 @@ app.post('/api/admin/import', requireSupabase, requireAdmin, async (req, res) =>
   } catch (err) {
     console.error('Import error:', err);
     res.status(500).json({ error: 'ব্যাকআপ ইমপোর্ট ব্যর্থ হয়েছে' });
+  }
+});
+
+// Digital ID Card: CORS-safe image proxy + Gemini smart face crop
+function isBlockedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (
+    h === 'localhost' ||
+    h === '::1' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.startsWith('127.') ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    h.startsWith('169.254.') ||
+    h === '0.0.0.0'
+  ) {
+    return true;
+  }
+  const m172 = h.match(/^172\.(\d+)\./);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+app.post('/api/id-card/smart-crop', rateLimit('idcrop', 30, 60_000), async (req, res) => {
+  const rawPhotoUrl = typeof req.body?.photoUrl === 'string' ? req.body.photoUrl.trim() : '';
+  const rawDataUrl = typeof req.body?.photoDataUrl === 'string' ? req.body.photoDataUrl.trim() : '';
+
+  let mimeType = '';
+  let base64Data = '';
+
+  if (rawDataUrl) {
+    const match = rawDataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+    if (!match || rawDataUrl.length > 8_000_000) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয় বা ফাইলটি অনেক বড়' });
+      return;
+    }
+    mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    base64Data = match[2];
+  } else if (rawPhotoUrl) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawPhotoUrl);
+    } catch {
+      res.status(400).json({ error: 'ছবির লিংকটি সঠিক নয়' });
+      return;
+    }
+    if ((parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') || isBlockedHost(parsedUrl.hostname)) {
+      res.status(400).json({ error: 'অননুমোদিত ছবির লিংক' });
+      return;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12_000);
+      const imgRes = await fetch(parsedUrl.toString(), {
+        signal: controller.signal,
+        headers: { Accept: 'image/*' },
+      });
+      clearTimeout(timer);
+      if (!imgRes.ok) {
+        res.status(422).json({ error: 'সদস্যের ছবিটি লোড করা যায়নি' });
+        return;
+      }
+      const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!ct.startsWith('image/')) {
+        res.status(422).json({ error: 'লিংকটি কোনো বৈধ ছবি নয়' });
+        return;
+      }
+      const arrayBuf = await imgRes.arrayBuffer();
+      if (arrayBuf.byteLength > 8 * 1024 * 1024) {
+        res.status(413).json({ error: 'ছবির আকার ৮ এমবি-র বেশি' });
+        return;
+      }
+      mimeType = ct === 'image/jpg' ? 'image/jpeg' : ct;
+      base64Data = Buffer.from(arrayBuf).toString('base64');
+    } catch {
+      res.status(422).json({ error: 'সদস্যের ছবিটি ডাউনলোড করতে সময় শেষ হয়েছে বা ত্রুটি হয়েছে' });
+      return;
+    }
+  } else {
+    res.status(400).json({ error: 'কোনো ছবি পাওয়া যায়নি' });
+    return;
+  }
+
+  const imageDataUrl = `data:${mimeType};base64,${base64Data}`;
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.json({
+      imageDataUrl,
+      usedGemini: false,
+      crop: null,
+      geminiError: 'সার্ভারে GEMINI_API_KEY যুক্ত নেই — সাধারণ ক্রপ ব্যবহার করা হয়েছে',
+    });
+    return;
+  }
+
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: base64Data,
+            },
+          },
+          {
+            text:
+              'Locate the main person in this photo for a circular digital ID card portrait frame. ' +
+              'Return normalized 0-1000 coordinates for the ideal square crop that centers the person face nicely inside a circle, ' +
+              'keeping the full head (with comfortable headroom above the hair) and upper shoulders/chest visible. ' +
+              'cx is horizontal center (0=left, 1000=right), cy is vertical center (0=top, 1000=bottom), ' +
+              'and cropScale is the square crop side length relative to the shorter side of the image (250 to 1000; smaller zooms closer to the face).',
+          },
+        ],
+      },
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            faceDetected: { type: Type.BOOLEAN },
+            cx: { type: Type.NUMBER, description: 'Horizontal center 0-1000' },
+            cy: { type: Type.NUMBER, description: 'Vertical center 0-1000' },
+            cropScale: {
+              type: Type.NUMBER,
+              description: 'Square side length relative to min(width, height), 250-1000',
+            },
+          },
+          required: ['faceDetected', 'cx', 'cy', 'cropScale'],
+        },
+      },
+    });
+
+    const rawText = (response.text ?? '').trim();
+    const parsed = JSON.parse(rawText) as {
+      faceDetected?: boolean;
+      cx?: number;
+      cy?: number;
+      cropScale?: number;
+    };
+    const cx = Math.min(950, Math.max(50, Number(parsed.cx) || 500));
+    const cy = Math.min(950, Math.max(50, Number(parsed.cy) || 350));
+    const cropScale = Math.min(1000, Math.max(250, Number(parsed.cropScale) || 800));
+
+    res.json({
+      imageDataUrl,
+      usedGemini: true,
+      crop: {
+        faceDetected: Boolean(parsed.faceDetected),
+        cx,
+        cy,
+        cropScale,
+      },
+    });
+  } catch (err: any) {
+    console.error('Gemini smart-crop error:', err?.message || err);
+    res.json({
+      imageDataUrl,
+      usedGemini: false,
+      crop: null,
+      geminiError: 'Gemini অটো-ক্রপ এই মুহূর্তে করা যায়নি — ম্যানুয়ালি অ্যাডজাস্ট করে ডাউনলোড করুন',
+    });
   }
 });
 

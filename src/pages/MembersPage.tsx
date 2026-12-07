@@ -1,8 +1,22 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Search, UserPlus } from 'lucide-react';
+import {
+  BookOpen,
+  Briefcase,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Heart,
+  Mail,
+  MapPin,
+  Phone,
+  Search,
+  UserPlus,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { Member } from '../types';
 import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
+import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
 
 interface MembersPageProps {
   navigate: (path: string) => void;
@@ -21,6 +35,7 @@ export function MembersPage({ navigate }: MembersPageProps) {
   const [areaFilter, setAreaFilter] = useState('সব');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
+  const [idCardMember, setIdCardMember] = useState<Member | null>(null);
 
   const areaOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -56,8 +71,8 @@ export function MembersPage({ navigate }: MembersPageProps) {
   const paginated = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   return (
-    <section className="py-12 lg:py-16">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
+    <section className="py-12 lg:py-16 bg-slate-50/60 min-h-[75vh]">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-8 no-print">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200">
           <div className="space-y-1.5">
@@ -66,7 +81,7 @@ export function MembersPage({ navigate }: MembersPageProps) {
             </p>
             <h1 className="text-3xl font-bold text-slate-900 tracking-tight">সদস্য প্রোফাইল</h1>
             <p className="text-sm text-slate-600">
-              চিরকুমার সংঘ বাংলাদেশ-এর নিবন্ধিত সম্মানিত সদস্যদের তালিকা।
+              চিরকুমার সংঘ বাংলাদেশ-এর নিবন্ধিত সম্মানিত সদস্যদের তালিকা ও ডিজিটাল আইডি কার্ড।
             </p>
           </div>
           <button
@@ -79,7 +94,7 @@ export function MembersPage({ navigate }: MembersPageProps) {
           </button>
         </div>
 
-        {/* Search, Area Select & Sort Controls (built for 500+ members) */}
+        {/* Search, Area Select & Sort Controls */}
         <div className="flex flex-col md:flex-row md:items-center gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -90,7 +105,7 @@ export function MembersPage({ navigate }: MembersPageProps) {
                 setQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="নাম, সদস্য নং, পেশা বা এলাকা দিয়ে খুঁজুন..."
+              placeholder="নাম বা সদস্য নং দিয়ে খুঁজুন..."
               className="w-full pl-10 pr-4 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
             />
           </div>
@@ -126,9 +141,9 @@ export function MembersPage({ navigate }: MembersPageProps) {
           </select>
         </div>
 
-        {/* Directory Grid */}
+        {/* 2-Column Profile Card Grid matching reference design */}
         {paginated.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-12 text-center space-y-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-12 text-center space-y-2">
             <h2 className="text-base font-semibold text-slate-900">কোনো সদস্য পাওয়া যায়নি</h2>
             <p className="text-sm text-slate-600">আপনার অনুসন্ধানের সাথে কোনো সদস্য মেলেনি।</p>
             {(query || areaFilter !== 'সব') && (
@@ -146,57 +161,146 @@ export function MembersPage({ navigate }: MembersPageProps) {
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {paginated.map((member) => (
               <article
                 key={member.id}
                 onClick={() => navigate(`/member/${member.id}`)}
-                className="group rounded-xl border border-slate-200 bg-white p-6 hover:border-blue-300 transition-colors cursor-pointer flex flex-col justify-between space-y-5"
+                className="group rounded-2xl border border-slate-200 bg-white shadow-xs hover:shadow-md hover:border-blue-300 transition-all overflow-hidden flex flex-col cursor-pointer"
               >
-                <div className="flex items-start gap-4">
+                {/* Blue Header Band with Right Circular Avatar */}
+                <div className="bg-blue-600 px-5 sm:px-6 py-4 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <h2 className="text-lg sm:text-xl font-bold text-white leading-snug truncate">
+                      {member.name}
+                    </h2>
+                    <p className="text-xs text-blue-100 tabular-nums mt-0.5">
+                      সদস্য নং: {member.memberNo}
+                    </p>
+                  </div>
+
                   {member.photoVisible && member.photoUrl ? (
                     <ResilientImage
                       src={member.photoUrl}
                       alt={member.name}
-                      className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
+                      className="w-14 h-14 rounded-full object-cover border-2 border-white bg-white shrink-0 shadow-xs"
                     />
                   ) : (
-                    <div className="w-14 h-14 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold text-lg flex items-center justify-center shrink-0">
+                    <div className="w-14 h-14 rounded-full bg-white text-blue-700 font-bold text-lg border-2 border-white/90 flex items-center justify-center shrink-0">
                       {getInitials(member.name)}
                     </div>
                   )}
-
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="text-xs text-slate-500 tabular-nums">
-                      সদস্য নং: {member.memberNo}
-                    </p>
-                    <h2 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors truncate">
-                      {member.name}
-                    </h2>
-                    <p className="text-sm text-slate-600 truncate">{member.profession}</p>
-                  </div>
                 </div>
 
-                <dl className="grid grid-cols-2 gap-3 pt-4 border-t border-slate-100 text-xs">
-                  <div>
-                    <dt className="text-slate-500">এলাকা</dt>
-                    <dd className="font-medium text-slate-900 mt-0.5 truncate">{member.area}</dd>
+                {/* 2-Column Info Grid */}
+                <div className="px-5 sm:px-6 py-5 grid grid-cols-2 gap-x-5 gap-y-4 text-sm">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Briefcase className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs text-slate-500">পেশা</p>
+                      <p className="font-medium text-slate-900 truncate">{member.profession}</p>
+                    </div>
                   </div>
-                  <div>
-                    <dt className="text-slate-500">বয়স</dt>
-                    <dd className="font-medium text-slate-900 mt-0.5 tabular-nums">
-                      {toBnDigits(member.age)} বছর
-                    </dd>
-                  </div>
-                </dl>
 
-                <div className="flex items-center justify-between text-xs pt-2">
-                  <span className="text-slate-500 tabular-nums">
-                    যোগদান: {formatBnDate(member.joinedAt)}
-                  </span>
-                  <span className="font-semibold text-blue-700 group-hover:underline">
-                    প্রোফাইল দেখুন →
-                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">বয়স</p>
+                    <p className="font-medium text-slate-900 tabular-nums">
+                      {toBnDigits(member.age)} বছর
+                    </p>
+                  </div>
+
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <MapPin className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs text-slate-500">এলাকা</p>
+                      <p className="font-medium text-slate-900 truncate">{member.area}</p>
+                    </div>
+                  </div>
+
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">যোগদানের তারিখ</p>
+                    <p className="font-medium text-slate-900 tabular-nums truncate">
+                      {formatBnDate(member.joinedAt)}
+                    </p>
+                  </div>
+
+                  {member.education ? (
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <BookOpen className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs text-slate-500">শিক্ষা</p>
+                        <p className="font-medium text-slate-900 truncate">{member.education}</p>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {member.hobbies ? (
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Heart className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs text-slate-500">শখ</p>
+                        <p className="font-medium text-slate-900 truncate">{member.hobbies}</p>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* About Section */}
+                {member.about ? (
+                  <div className="px-5 sm:px-6 py-4 border-t border-slate-100 space-y-1">
+                    <h3 className="text-sm font-bold text-slate-900">আমার সম্পর্কে</h3>
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed line-clamp-3 whitespace-pre-line">
+                      {member.about}
+                    </p>
+                  </div>
+                ) : null}
+
+                {/* Contact & ID Card Download Footer */}
+                <div
+                  className="px-5 sm:px-6 py-4 border-t border-slate-100 mt-auto space-y-2.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <p className="text-xs font-bold text-slate-900">যোগাযোগ ও কার্ড</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {member.phone ? (
+                        <a
+                          href={`tel:${member.phone}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>ফোন</span>
+                        </a>
+                      ) : null}
+                      {member.email ? (
+                        <a
+                          href={`mailto:${member.email}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>ইমেইল</span>
+                        </a>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-2 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => setIdCardMember(member)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>আইডি কার্ড</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/member/${member.id}`)}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-blue-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                      >
+                        বিস্তারিত →
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </article>
             ))}
@@ -217,7 +321,7 @@ export function MembersPage({ navigate }: MembersPageProps) {
                   setPage((p) => Math.max(1, p - 1));
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
                 <span>পূর্ববর্তী</span>
@@ -229,7 +333,7 @@ export function MembersPage({ navigate }: MembersPageProps) {
                   setPage((p) => Math.min(totalPages, p + 1));
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <span>পরবর্তী</span>
                 <ChevronRight className="w-4 h-4" />
@@ -238,6 +342,11 @@ export function MembersPage({ navigate }: MembersPageProps) {
           </div>
         ) : null}
       </div>
+
+      {/* Gemini Digital ID Card Preview & Download Modal */}
+      {idCardMember ? (
+        <DigitalIdCardModal member={idCardMember} onClose={() => setIdCardMember(null)} />
+      ) : null}
     </section>
   );
 }
