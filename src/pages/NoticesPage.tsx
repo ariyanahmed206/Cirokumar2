@@ -1,0 +1,172 @@
+import { useMemo, useState } from 'react';
+import { Calendar, Clock, Download, FileText, MapPin, Search } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { formatBnDate, toBnDigits, triggerNoticeDownload } from '../utils/bengali';
+import { NoticeItem } from '../types';
+
+export function NoticesPage() {
+  const { state } = useStore();
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<NoticeItem | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return state.notices;
+    return state.notices.filter(
+      (n) =>
+        n.title.toLowerCase().includes(q) ||
+        n.description.toLowerCase().includes(q) ||
+        (n.location || '').toLowerCase().includes(q),
+    );
+  }, [state.notices, query]);
+
+  return (
+    <section className="py-12 lg:py-16">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-blue-700 tabular-nums">
+              মোট নোটিশ: {toBnDigits(state.notices.length)} টি
+            </p>
+            <h1 className="text-3xl font-bold text-slate-900 tracking-tight">নোটিশ বোর্ড</h1>
+            <p className="text-sm text-slate-600">
+              কেন্দ্রীয় কার্যনির্বাহী কমিটির অফিসিয়াল ঘোষণা ও নির্দেশাবলী।
+            </p>
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="নোটিশ খুঁজুন..."
+              className="w-full pl-10 pr-4 py-2.5 min-h-[42px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-12 text-center text-sm text-slate-600">
+            কোনো নোটিশ পাওয়া যায়নি
+          </div>
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-200">
+            {filtered.map((notice) => (
+              <article key={notice.id} className="p-6 space-y-3 hover:bg-slate-50/70 transition-colors">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
+                  <span>{formatBnDate(notice.date)}</span>
+                  {notice.time ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{notice.time}</span>
+                    </>
+                  ) : null}
+                  {notice.location ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{notice.location}</span>
+                    </>
+                  ) : null}
+                  {notice.pdfName ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
+                        <FileText className="w-3.5 h-3.5" />
+                        PDF সংযুক্ত
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+
+                <h2 className="text-xl font-bold text-slate-900">{notice.title}</h2>
+                <p className="text-sm sm:text-base text-slate-600 leading-relaxed whitespace-pre-line line-clamp-3">
+                  {notice.description}
+                </p>
+
+                <div className="pt-2 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelected(notice)}
+                    className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    বিস্তারিত দেখুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerNoticeDownload(notice)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>ডাউনলোড করুন</span>
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {selected ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="notice-modal-title"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setSelected(null)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 max-w-xl w-full p-6 sm:p-8 space-y-5 shadow-lg max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 tabular-nums">
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5" />
+                  {formatBnDate(selected.date)}
+                </span>
+                {selected.time ? (
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" />
+                    {selected.time}
+                  </span>
+                ) : null}
+                {selected.location ? (
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5" />
+                    {selected.location}
+                  </span>
+                ) : null}
+              </div>
+              <h3 id="notice-modal-title" className="text-xl font-bold text-slate-900">
+                {selected.title}
+              </h3>
+            </div>
+
+            <p className="text-sm sm:text-base text-slate-700 leading-relaxed whitespace-pre-line">
+              {selected.description}
+            </p>
+
+            <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => triggerNoticeDownload(selected)}
+                className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{selected.pdfName ? `ডাউনলোড (${selected.pdfName})` : 'ডাউনলোড করুন'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                বন্ধ করুন
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

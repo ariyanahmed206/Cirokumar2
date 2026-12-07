@@ -1,0 +1,925 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  Committee,
+  EventItem,
+  Member,
+  NoticeItem,
+  NotificationItem,
+  PaymentMethod,
+  SiteSettings,
+  StoreState,
+  ToastMessage,
+} from '../types';
+import { INITIAL_STORE_STATE } from '../data/seed';
+import { generateId, getTodayIso, hashPassword } from '../utils/bengali';
+
+const STORAGE_KEY = 'cksb_store_v1';
+const READ_NOTIFS_KEY = 'cksb_read_notifs_v1';
+const RSVP_EVENTS_KEY = 'cksb_rsvp_events_v1';
+
+interface StoreContextValue {
+  state: StoreState;
+  isCloudSynced: boolean;
+  hasAdmins: boolean;
+  currentAdmin: string | null;
+  toasts: ToastMessage[];
+  showToast: (text: string, kind?: ToastMessage['kind']) => void;
+  dismissToast: (id: string) => void;
+
+  // Members
+  addMember: (data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'>) => Promise<Member | null>;
+  updateMember: (id: string, data: Partial<Omit<Member, 'id'>>) => Promise<void>;
+  deleteMember: (id: string) => Promise<void>;
+
+  // Notices
+  addNotice: (data: Omit<NoticeItem, 'id'>) => Promise<void>;
+  deleteNotice: (id: string) => Promise<void>;
+
+  // Events
+  addEvent: (data: Omit<EventItem, 'id' | 'rsvpCount'>) => Promise<void>;
+  deleteEvent: (id: string) => Promise<void>;
+  toggleEventRsvp: (id: string) => Promise<void>;
+
+  // Committees
+  addCommittee: (data: Omit<Committee, 'id' | 'assignments'>) => Promise<void>;
+  deleteCommittee: (id: string) => Promise<void>;
+  assignCommitteeMember: (committeeId: string, memberId: string, role: string) => Promise<void>;
+  removeCommitteeMember: (committeeId: string, memberId: string) => Promise<void>;
+
+  // Notifications
+  addNotification: (data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>) => Promise<void>;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  deleteNotification: (id: string) => Promise<void>;
+
+  // Payments & Settings
+  updatePayment: (payment: PaymentMethod) => Promise<void>;
+  updateSettings: (partial: Partial<SiteSettings>) => Promise<void>;
+
+  // Contact
+  submitContactMessage: (name: string, email: string, message: string) => Promise<boolean>;
+  deleteContactMessage: (id: string) => Promise<void>;
+
+  // Admin auth (Bearer token stored strictly in React memory)
+  setupFirstAdmin: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginAdmin: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  logoutAdmin: () => void;
+  changeAdminPassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  createAdminAccount: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+
+  importBackupJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
+  resetAllData: () => void;
+}
+
+const StoreContext = createContext<StoreContextValue | null>(null);
+
+function loadStringArray(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadInitialLocalState(): StoreState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return INITIAL_STORE_STATE;
+    const parsed = JSON.parse(raw) as Partial<StoreState>;
+    return {
+      ...INITIAL_STORE_STATE,
+      ...parsed,
+      settings: {
+        ...INITIAL_STORE_STATE.settings,
+        ...(parsed.settings || {}),
+      },
+    };
+  } catch {
+    return INITIAL_STORE_STATE;
+  }
+}
+
+function getNextMemberNo(members: Member[]): string {
+  let max = 100;
+  for (const m of members) {
+    const match = m.memberNo.match(/(\d+)/);
+    if (match) {
+      const n = Number(match[1]);
+      if (n > max) max = n;
+    }
+  }
+  return `CKS-${max + 1}`;
+}
+
+export function StoreProvider({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<StoreState>(loadInitialLocalState);
+  const [isCloudSynced, setIsCloudSynced] = useState(false);
+  const [cloudHasAdmins, setCloudHasAdmins] = useState(false);
+  const [currentAdmin, setCurrentAdmin] = useState<string | null>(null);
+  // Keep admin session token strictly in memory (never in localStorage/sessionStorage)
+  const adminTokenRef = useRef<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback(
+    (text: string, kind: ToastMessage['kind'] = 'success') => {
+      const id = generateId('toast');
+      setToasts((prev) => [...prev.slice(-3), { id, text, kind }]);
+      window.setTimeout(() => {
+        dismissToast(id);
+      }, 3600);
+    },
+    [dismissToast],
+  );
+
+  const authHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (adminTokenRef.current) {
+      headers.Authorization = `Bearer ${adminTokenRef.current}`;
+    }
+    return headers;
+  }, []);
+
+  const refreshFromServer = useCallback(async () => {
+    try {
+      const res = await fetch('/api/bootstrap', {
+        headers: adminTokenRef.current
+          ? { Authorization: `Bearer ${adminTokenRef.current}` }
+          : undefined,
+      });
+      if (!res.ok) return;
+      const body = await res.json();
+      if (!body.configured || !body.data) {
+        setIsCloudSynced(false);
+        return;
+      }
+
+      const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
+      const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
+
+      setIsCloudSynced(true);
+      setCloudHasAdmins(Boolean(body.hasAdmins));
+      if (body.currentAdmin) {
+        setCurrentAdmin(body.currentAdmin);
+      }
+
+      setState({
+        members: body.data.members || [],
+        committees: body.data.committees || [],
+        events: body.data.events || [],
+        notices: body.data.notices || [],
+        notifications: (body.data.notifications || []).map((n: NotificationItem) => ({
+          ...n,
+          read: readIds.has(n.id),
+        })),
+        payments:
+          body.data.payments && body.data.payments.length > 0
+            ? body.data.payments
+            : INITIAL_STORE_STATE.payments,
+        contactMessages: body.data.contactMessages || [],
+        admins: [],
+        settings: {
+          ...INITIAL_STORE_STATE.settings,
+          ...(body.data.settings || {}),
+        },
+        rsvpEventIds: rsvpIds,
+      });
+    } catch {
+      // Backend unavailable; remain in local fallback mode gracefully
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshFromServer();
+  }, [refreshFromServer]);
+
+  // Persist local state only when running in offline/local fallback mode
+  useEffect(() => {
+    if (isCloudSynced) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore storage quota errors gracefully
+    }
+  }, [state, isCloudSynced]);
+
+  const addMember = useCallback(
+    async (data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'>): Promise<Member | null> => {
+      if (isCloudSynced) {
+        const res = await fetch('/api/members', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.member) {
+          showToast(body.error || 'বায়োডাটা জমা দিতে ত্রুটি হয়েছে', 'error');
+          return null;
+        }
+        await refreshFromServer();
+        return body.member as Member;
+      }
+
+      let created: Member = {
+        ...data,
+        id: generateId('mem'),
+        memberNo: 'CKS-109',
+        joinedAt: getTodayIso(),
+      };
+      setState((prev) => {
+        const nextNo = getNextMemberNo(prev.members);
+        created = { ...created, memberNo: nextNo };
+        const notif: NotificationItem = {
+          id: generateId('ntf'),
+          title: 'নতুন সদস্য যুক্ত হয়েছেন',
+          message: `${created.name} (${created.area}) চিরকুমার সংঘ বাংলাদেশ-এ নিবন্ধন করেছেন।`,
+          createdAt: getTodayIso(),
+          read: false,
+          link: `/member/${created.id}`,
+        };
+        return {
+          ...prev,
+          members: [created, ...prev.members],
+          notifications: [notif, ...prev.notifications],
+        };
+      });
+      return created;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, showToast],
+  );
+
+  const updateMember = useCallback(
+    async (id: string, data: Partial<Omit<Member, 'id'>>) => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/members/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        if (!res.ok) {
+          showToast('সদস্য আপডেট করতে ত্রুটি হয়েছে', 'error');
+          return;
+        }
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        members: prev.members.map((m) => (m.id === id ? { ...m, ...data } : m)),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, showToast],
+  );
+
+  const deleteMember = useCallback(
+    async (id: string) => {
+      if (isCloudSynced) {
+        await fetch(`/api/members/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        members: prev.members.filter((m) => m.id !== id),
+        committees: prev.committees.map((c) => ({
+          ...c,
+          assignments: c.assignments.filter((a) => a.memberId !== id),
+        })),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const addNotice = useCallback(
+    async (data: Omit<NoticeItem, 'id'>) => {
+      if (isCloudSynced) {
+        await fetch('/api/notices', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        await refreshFromServer();
+        return;
+      }
+      const newNotice: NoticeItem = { ...data, id: generateId('not') };
+      setState((prev) => ({
+        ...prev,
+        notices: [newNotice, ...prev.notices],
+        notifications: [
+          {
+            id: generateId('ntf'),
+            title: 'নতুন নোটিশ প্রকাশিত হয়েছে',
+            message: newNotice.title,
+            createdAt: getTodayIso(),
+            read: false,
+            link: '/notices',
+          },
+          ...prev.notifications,
+        ],
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const deleteNotice = useCallback(
+    async (id: string) => {
+      if (isCloudSynced) {
+        await fetch(`/api/notices/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        notices: prev.notices.filter((n) => n.id !== id),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const addEvent = useCallback(
+    async (data: Omit<EventItem, 'id' | 'rsvpCount'>) => {
+      if (isCloudSynced) {
+        await fetch('/api/events', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        await refreshFromServer();
+        return;
+      }
+      const newEvent: EventItem = { ...data, id: generateId('evt'), rsvpCount: 1 };
+      setState((prev) => ({
+        ...prev,
+        events: [newEvent, ...prev.events],
+        notifications: [
+          {
+            id: generateId('ntf'),
+            title: 'নতুন ইভেন্ট ঘোষণা',
+            message: `${newEvent.title} — ${newEvent.location}`,
+            createdAt: getTodayIso(),
+            read: false,
+            link: '/events',
+          },
+          ...prev.notifications,
+        ],
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const deleteEvent = useCallback(
+    async (id: string) => {
+      if (isCloudSynced) {
+        await fetch(`/api/events/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        events: prev.events.filter((e) => e.id !== id),
+        rsvpEventIds: prev.rsvpEventIds.filter((eid) => eid !== id),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const toggleEventRsvp = useCallback(
+    async (id: string) => {
+      const exists = state.rsvpEventIds.includes(id);
+      const nextRsvpIds = exists
+        ? state.rsvpEventIds.filter((eid) => eid !== id)
+        : [...state.rsvpEventIds, id];
+
+      try {
+        localStorage.setItem(RSVP_EVENTS_KEY, JSON.stringify(nextRsvpIds));
+      } catch {
+        // ignore
+      }
+
+      setState((prev) => ({
+        ...prev,
+        rsvpEventIds: nextRsvpIds,
+        events: prev.events.map((e) =>
+          e.id === id ? { ...e, rsvpCount: Math.max(0, e.rsvpCount + (exists ? -1 : 1)) } : e,
+        ),
+      }));
+
+      if (isCloudSynced) {
+        await fetch(`/api/events/${encodeURIComponent(id)}/rsvp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ delta: exists ? -1 : 1 }),
+        }).catch(() => undefined);
+      }
+    },
+    [state.rsvpEventIds, isCloudSynced],
+  );
+
+  const addCommittee = useCallback(
+    async (data: Omit<Committee, 'id' | 'assignments'>) => {
+      if (isCloudSynced) {
+        await fetch('/api/committees', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        committees: [...prev.committees, { ...data, id: generateId('com'), assignments: [] }],
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const deleteCommittee = useCallback(
+    async (id: string) => {
+      if (isCloudSynced) {
+        await fetch(`/api/committees/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.filter((c) => c.id !== id),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const assignCommitteeMember = useCallback(
+    async (committeeId: string, memberId: string, role: string) => {
+      if (isCloudSynced) {
+        await fetch(`/api/committees/${encodeURIComponent(committeeId)}/members`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ memberId, role }),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) => {
+          if (c.id !== committeeId) return c;
+          const filtered = c.assignments.filter((a) => a.memberId !== memberId);
+          return { ...c, assignments: [...filtered, { memberId, role: role.trim() || 'সদস্য' }] };
+        }),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const removeCommitteeMember = useCallback(
+    async (committeeId: string, memberId: string) => {
+      if (isCloudSynced) {
+        await fetch(
+          `/api/committees/${encodeURIComponent(committeeId)}/members/${encodeURIComponent(memberId)}`,
+          { method: 'DELETE', headers: authHeaders() },
+        );
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) =>
+          c.id === committeeId
+            ? { ...c, assignments: c.assignments.filter((a) => a.memberId !== memberId) }
+            : c,
+        ),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const addNotification = useCallback(
+    async (data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>) => {
+      if (isCloudSynced) {
+        await fetch('/api/notifications', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        notifications: [
+          { ...data, id: generateId('ntf'), createdAt: getTodayIso(), read: false },
+          ...prev.notifications,
+        ],
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const markNotificationRead = useCallback((id: string) => {
+    const existing = new Set(loadStringArray(READ_NOTIFS_KEY));
+    existing.add(id);
+    try {
+      localStorage.setItem(READ_NOTIFS_KEY, JSON.stringify(Array.from(existing)));
+    } catch {
+      // ignore
+    }
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
+    }));
+  }, []);
+
+  const markAllNotificationsRead = useCallback(() => {
+    setState((prev) => {
+      try {
+        localStorage.setItem(
+          READ_NOTIFS_KEY,
+          JSON.stringify(prev.notifications.map((n) => n.id)),
+        );
+      } catch {
+        // ignore
+      }
+      return {
+        ...prev,
+        notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+      };
+    });
+  }, []);
+
+  const deleteNotification = useCallback(
+    async (id: string) => {
+      if (isCloudSynced) {
+        await fetch(`/api/notifications/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        notifications: prev.notifications.filter((n) => n.id !== id),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const updatePayment = useCallback(
+    async (payment: PaymentMethod) => {
+      if (isCloudSynced) {
+        await fetch(`/api/payments/${encodeURIComponent(payment.id)}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(payment),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        payments: prev.payments.map((p) => (p.id === payment.id ? payment : p)),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const updateSettings = useCallback(
+    async (partial: Partial<SiteSettings>) => {
+      if (isCloudSynced) {
+        await fetch('/api/settings', {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(partial),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, ...partial },
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const submitContactMessage = useCallback(
+    async (name: string, email: string, message: string): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch('/api/contact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, email, message }),
+        });
+        if (!res.ok) {
+          showToast('বার্তা পাঠাতে সমস্যা হয়েছে', 'error');
+          return false;
+        }
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        contactMessages: [
+          {
+            id: generateId('msg'),
+            name: name.trim(),
+            email: email.trim(),
+            message: message.trim(),
+            createdAt: getTodayIso(),
+          },
+          ...prev.contactMessages,
+        ],
+      }));
+      return true;
+    },
+    [isCloudSynced, showToast],
+  );
+
+  const deleteContactMessage = useCallback(
+    async (id: string) => {
+      if (isCloudSynced) {
+        await fetch(`/api/contact/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        await refreshFromServer();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        contactMessages: prev.contactMessages.filter((m) => m.id !== id),
+      }));
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const setupFirstAdmin = useCallback(
+    async (username: string, password: string) => {
+      const cleanUser = username.trim();
+      if (!cleanUser || !password) {
+        return { ok: false, error: 'অনুগ্রহ করে সকল ক্ষেত্র পূরণ করুন' };
+      }
+      if (password.length < 4) {
+        return { ok: false, error: 'পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে' };
+      }
+
+      if (isCloudSynced) {
+        const res = await fetch('/api/admin/bootstrap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: cleanUser, password }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.token) {
+          return { ok: false, error: body.error || 'এডমিন তৈরি করা যায়নি' };
+        }
+        adminTokenRef.current = body.token;
+        setCurrentAdmin(body.username || cleanUser);
+        setCloudHasAdmins(true);
+        await refreshFromServer();
+        return { ok: true };
+      }
+
+      const passwordHash = await hashPassword(password);
+      setState((prev) => ({
+        ...prev,
+        admins: [
+          ...prev.admins,
+          { id: generateId('adm'), username: cleanUser, passwordHash, createdAt: getTodayIso() },
+        ],
+      }));
+      setCurrentAdmin(cleanUser);
+      return { ok: true };
+    },
+    [isCloudSynced, refreshFromServer],
+  );
+
+  const loginAdmin = useCallback(
+    async (username: string, password: string) => {
+      const cleanUser = username.trim();
+      if (!cleanUser || !password) {
+        return { ok: false, error: 'অনুগ্রহ করে সকল ক্ষেত্র পূরণ করুন' };
+      }
+
+      if (isCloudSynced) {
+        const res = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: cleanUser, password }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.token) {
+          return { ok: false, error: body.error || 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' };
+        }
+        adminTokenRef.current = body.token;
+        setCurrentAdmin(body.username || cleanUser);
+        await refreshFromServer();
+        return { ok: true };
+      }
+
+      const passwordHash = await hashPassword(password);
+      const found = state.admins.find(
+        (a) => a.username.toLowerCase() === cleanUser.toLowerCase() && a.passwordHash === passwordHash,
+      );
+      if (!found) {
+        return { ok: false, error: 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' };
+      }
+      setCurrentAdmin(found.username);
+      return { ok: true };
+    },
+    [isCloudSynced, state.admins, refreshFromServer],
+  );
+
+  const logoutAdmin = useCallback(() => {
+    adminTokenRef.current = null;
+    setCurrentAdmin(null);
+    if (isCloudSynced) {
+      refreshFromServer();
+    }
+  }, [isCloudSynced, refreshFromServer]);
+
+  const changeAdminPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      if (!currentAdmin) return { ok: false, error: 'লগইন করা নেই' };
+      if (isCloudSynced) {
+        const res = await fetch('/api/admin/password', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ currentPassword, newPassword }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: body.error || 'ত্রুটি হয়েছে' };
+        return { ok: true };
+      }
+
+      const currentHash = await hashPassword(currentPassword);
+      const target = state.admins.find((a) => a.username === currentAdmin);
+      if (!target || target.passwordHash !== currentHash) {
+        return { ok: false, error: 'বর্তমান পাসওয়ার্ড ভুল' };
+      }
+      const nextHash = await hashPassword(newPassword);
+      setState((prev) => ({
+        ...prev,
+        admins: prev.admins.map((a) =>
+          a.username === currentAdmin ? { ...a, passwordHash: nextHash } : a,
+        ),
+      }));
+      return { ok: true };
+    },
+    [currentAdmin, isCloudSynced, authHeaders, state.admins],
+  );
+
+  const createAdminAccount = useCallback(
+    async (username: string, password: string) => {
+      const cleanUser = username.trim();
+      if (!cleanUser || !password) {
+        return { ok: false, error: 'ইউজারনেম এবং পাসওয়ার্ড প্রয়োজন' };
+      }
+      if (isCloudSynced) {
+        const res = await fetch('/api/admin/accounts', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ username: cleanUser, password }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: body.error || 'ত্রুটি হয়েছে' };
+        return { ok: true };
+      }
+
+      if (state.admins.some((a) => a.username.toLowerCase() === cleanUser.toLowerCase())) {
+        return { ok: false, error: 'এই ইউজারনেম ইতিমধ্যে বিদ্যমান' };
+      }
+      const passwordHash = await hashPassword(password);
+      setState((prev) => ({
+        ...prev,
+        admins: [
+          ...prev.admins,
+          { id: generateId('adm'), username: cleanUser, passwordHash, createdAt: getTodayIso() },
+        ],
+      }));
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, state.admins],
+  );
+
+  const importBackupJson = useCallback(
+    async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const parsed = JSON.parse(rawJson) as Partial<StoreState>;
+        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.members)) {
+          return { ok: false, error: 'ব্যাকআপ ফাইলটি সঠিক ফরম্যাটে নেই' };
+        }
+        if (isCloudSynced) {
+          const res = await fetch('/api/admin/import', {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify(parsed),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) return { ok: false, error: body.error || 'ইমপোর্ট ব্যর্থ হয়েছে' };
+          await refreshFromServer();
+          return { ok: true };
+        }
+
+        setState((prev) => ({
+          ...prev,
+          members: parsed.members ?? prev.members,
+          committees: Array.isArray(parsed.committees) ? parsed.committees : prev.committees,
+          events: Array.isArray(parsed.events) ? parsed.events : prev.events,
+          notices: Array.isArray(parsed.notices) ? parsed.notices : prev.notices,
+          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : prev.notifications,
+          payments: Array.isArray(parsed.payments) ? parsed.payments : prev.payments,
+          contactMessages: Array.isArray(parsed.contactMessages)
+            ? parsed.contactMessages
+            : prev.contactMessages,
+          settings: parsed.settings
+            ? { ...prev.settings, ...parsed.settings }
+            : prev.settings,
+        }));
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'JSON ফাইল পড়া যায়নি' };
+      }
+    },
+    [isCloudSynced, authHeaders, refreshFromServer],
+  );
+
+  const resetAllData = useCallback(() => {
+    setState((prev) => ({
+      ...INITIAL_STORE_STATE,
+      admins: prev.admins,
+    }));
+  }, []);
+
+  const hasAdmins = isCloudSynced ? cloudHasAdmins : state.admins.length > 0;
+
+  return (
+    <StoreContext.Provider
+      value={{
+        state,
+        isCloudSynced,
+        hasAdmins,
+        currentAdmin,
+        toasts,
+        showToast,
+        dismissToast,
+        addMember,
+        updateMember,
+        deleteMember,
+        addNotice,
+        deleteNotice,
+        addEvent,
+        deleteEvent,
+        toggleEventRsvp,
+        addCommittee,
+        deleteCommittee,
+        assignCommitteeMember,
+        removeCommitteeMember,
+        addNotification,
+        markNotificationRead,
+        markAllNotificationsRead,
+        deleteNotification,
+        updatePayment,
+        updateSettings,
+        submitContactMessage,
+        deleteContactMessage,
+        setupFirstAdmin,
+        loginAdmin,
+        logoutAdmin,
+        changeAdminPassword,
+        createAdminAccount,
+        importBackupJson,
+        resetAllData,
+      }}
+    >
+      {children}
+    </StoreContext.Provider>
+  );
+}
+
+export function useStore(): StoreContextValue {
+  const ctx = useContext(StoreContext);
+  if (!ctx) throw new Error('useStore must be used inside StoreProvider');
+  return ctx;
+}
