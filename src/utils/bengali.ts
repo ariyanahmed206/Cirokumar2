@@ -85,7 +85,12 @@ function compressDataUrl(dataUrl: string, maxDim = 400, quality = 0.78): Promise
   });
 }
 
-export function readImageFile(file: File): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+export function readImageFile(
+  file: File,
+  options?: { maxDim?: number; quality?: number },
+): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+  const maxDim = options?.maxDim ?? 400;
+  const quality = options?.quality ?? 0.78;
   return new Promise((resolve) => {
     if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
       resolve({ ok: false, error: 'শুধুমাত্র JPG, PNG, GIF বা WebP ছবি আপলোড করুন' });
@@ -99,7 +104,9 @@ export function readImageFile(file: File): Promise<{ ok: true; dataUrl: string }
     reader.onload = async () => {
       if (typeof reader.result === 'string') {
         const output =
-          file.type === 'image/gif' ? reader.result : await compressDataUrl(reader.result);
+          file.type === 'image/gif'
+            ? reader.result
+            : await compressDataUrl(reader.result, maxDim, quality);
         resolve({ ok: true, dataUrl: output });
       } else {
         resolve({ ok: false, error: 'ছবি আপলোড করতে ত্রুটি হয়েছে' });

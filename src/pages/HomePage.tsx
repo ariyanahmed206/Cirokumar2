@@ -13,7 +13,13 @@ interface HomePageProps {
 export function HomePage({ navigate }: HomePageProps) {
   const { state, isBootstrapping } = useStore();
   const [sloganIndex, setSloganIndex] = useState(0);
+  const [heroSlideIndex, setHeroSlideIndex] = useState(0);
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
+
+  const heroSlides =
+    state.settings.heroImages && state.settings.heroImages.length > 0
+      ? state.settings.heroImages
+      : [ASSETS.hero];
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -22,7 +28,16 @@ export function HomePage({ navigate }: HomePageProps) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const upcomingEvents = state.events.slice(0, 2);
+  useEffect(() => {
+    setHeroSlideIndex(0);
+    if (heroSlides.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setHeroSlideIndex((prev) => (prev + 1) % heroSlides.length);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [heroSlides.length]);
+
+  const recentEvents = state.events.slice(0, 3);
   const recentNotices = state.notices.slice(0, 3);
 
   return (
@@ -102,19 +117,46 @@ export function HomePage({ navigate }: HomePageProps) {
 
             <div className="lg:col-span-6">
               <div className="relative h-72 sm:h-96 lg:h-full min-h-[340px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.hero}
-                  alt="চিরকুমার সংঘ বাংলাদেশের সদস্যদের সন্ধ্যাবেলার চা আড্ডা"
-                  fallbackLabel="চিরকুমার সংঘ বাংলাদেশ"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 sm:p-6">
-                  <p className="text-sm font-medium text-white">
-                    বন্ধুত্ব, ভ্রাতৃত্ব ও চিন্তার স্বাধীনতা
-                  </p>
-                  <p className="text-xs text-slate-200 mt-0.5">
-                    সাপ্তাহিক আড্ডা · বার্ষিক ভ্রমণ · সারাদেশব্যাপী নেটওয়ার্ক
-                  </p>
+                {heroSlides.map((src, idx) => (
+                  <div
+                    key={`${idx}-${src.slice(0, 32)}`}
+                    aria-hidden={idx !== heroSlideIndex}
+                    className={`absolute inset-0 transition-opacity duration-300 ${
+                      idx === heroSlideIndex ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
+                    }`}
+                  >
+                    <ResilientImage
+                      src={src}
+                      alt={`চিরকুমার সংঘ বাংলাদেশ — ছবি ${toBnDigits(idx + 1)}`}
+                      fallbackLabel="চিরকুমার সংঘ বাংলাদেশ"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                ))}
+                <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 sm:p-6 flex items-end justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-medium text-white">
+                      বন্ধুত্ব, ভ্রাতৃত্ব ও চিন্তার স্বাধীনতা
+                    </p>
+                    <p className="text-xs text-slate-200 mt-0.5">
+                      সাপ্তাহিক আড্ডা · বার্ষিক ভ্রমণ · সারাদেশব্যাপী নেটওয়ার্ক
+                    </p>
+                  </div>
+                  {heroSlides.length > 1 ? (
+                    <div className="flex items-center gap-1.5 shrink-0 pb-1">
+                      {heroSlides.map((_, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setHeroSlideIndex(idx)}
+                          aria-label={`ছবি ${toBnDigits(idx + 1)} দেখুন`}
+                          className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                            idx === heroSlideIndex ? 'w-5 bg-white' : 'w-1.5 bg-white/50 hover:bg-white/80'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -190,18 +232,21 @@ export function HomePage({ navigate }: HomePageProps) {
               onClick={() => navigate('/events')}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800 hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
             >
-              <span>সকল ইভেন্ট দেখুন</span>
+              <span>
+                সকল ইভেন্ট দেখুন
+                {state.events.length > 3 ? ` (${toBnDigits(state.events.length)})` : ''}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
 
-          {upcomingEvents.length === 0 ? (
+          {recentEvents.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-10 text-center text-sm text-slate-600">
               এখনও কোনো ইভেন্ট নির্ধারিত হয়নি
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              {upcomingEvents.map((evt) => (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {recentEvents.map((evt) => (
                 <article
                   key={evt.id}
                   onClick={() => navigate('/events')}
@@ -215,7 +260,7 @@ export function HomePage({ navigate }: HomePageProps) {
                       className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
                     />
                   </div>
-                  <div className="p-6 flex-1 flex flex-col justify-between space-y-4">
+                  <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
                         <span>{formatBnDate(evt.date)}</span>
@@ -224,7 +269,7 @@ export function HomePage({ navigate }: HomePageProps) {
                         <span aria-hidden="true">·</span>
                         <span>{toBnDigits(evt.rsvpCount)} জন আগ্রহী</span>
                       </div>
-                      <h3 className="text-xl font-bold text-slate-900 group-hover:text-blue-700 transition-colors">
+                      <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2">
                         {evt.title}
                       </h3>
                       <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
@@ -260,7 +305,10 @@ export function HomePage({ navigate }: HomePageProps) {
               onClick={() => navigate('/notices')}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800 hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
             >
-              <span>আরো নোটিশ দেখুন</span>
+              <span>
+                সকল নোটিশ দেখুন
+                {state.notices.length > 3 ? ` (${toBnDigits(state.notices.length)})` : ''}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

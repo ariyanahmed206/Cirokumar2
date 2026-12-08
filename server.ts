@@ -68,15 +68,24 @@ function verifyConstantTime(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-function signSessionToken(username: string): string {
+type StaffRole = 'admin' | 'moderator';
+
+interface StaffSession {
+  username: string;
+  role: StaffRole;
+}
+
+const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
+
+function signSessionToken(username: string, role: StaffRole = 'admin'): string {
   const payload = Buffer.from(
-    JSON.stringify({ sub: username, exp: Date.now() + SESSION_TTL_MS }),
+    JSON.stringify({ sub: username, role, exp: Date.now() + SESSION_TTL_MS }),
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token: string): string | null {
+function verifySessionToken(token: string): StaffSession | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -88,10 +97,12 @@ function verifySessionToken(token: string): string | null {
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       sub?: string;
+      role?: string;
       exp?: number;
     };
     if (!parsed.sub || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
-    return parsed.sub;
+    const role: StaffRole = parsed.role === 'moderator' ? 'moderator' : 'admin';
+    return { username: parsed.sub, role };
   } catch {
     return null;
   }
@@ -133,27 +144,166 @@ function clearSessionCookie(req: Request, res: Response) {
   );
 }
 
-function extractAdminUser(req: Request): string | null {
+function extractTokenSession(req: Request): { session: StaffSession; viaCookie: boolean } | null {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
-    const user = verifySessionToken(auth.slice(7).trim());
-    if (user) return user;
+    const session = verifySessionToken(auth.slice(7).trim());
+    if (session) return { session, viaCookie: false };
   }
   const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
   if (cookieToken) {
-    return verifySessionToken(cookieToken);
+    const session = verifySessionToken(cookieToken);
+    if (session) return { session, viaCookie: true };
   }
   return null;
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const user = extractAdminUser(req);
-  if (!user) {
+function isSameOriginAllowed(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!expectedHost) return true;
+  try {
+    return new URL(origin).host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveStaffSession(req: Request): Promise<StaffSession | null> {
+  const extracted = extractTokenSession(req);
+  if (!extracted) return null;
+  if (
+    extracted.viaCookie &&
+    req.method !== 'GET' &&
+    req.method !== 'HEAD' &&
+    !isSameOriginAllowed(req)
+  ) {
+    return null;
+  }
+  if (!supabase) return extracted.session;
+  const { data: row, error } = await supabase
+    .from('admins')
+    .select('*')
+    .eq('username', extracted.session.username)
+    .maybeSingle();
+  if (error) return extracted.session;
+  if (row) {
+    const role: StaffRole = row.role === 'moderator' ? 'moderator' : 'admin';
+    return { username: String(row.username), role };
+  }
+  // Account not in DB — only valid when logged in via server ENV_ADMIN_PASSWORD
+  if (ENV_ADMIN_PASSWORD && extracted.session.role === 'admin') {
+    return extracted.session;
+  }
+  return null;
+}
+
+async function requireStaff(req: Request, res: Response, next: NextFunction) {
+  const session = await resolveStaffSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'অনুমতি নেই। অনুগ্রহ করে লগইন করুন।' });
+    return;
+  }
+  res.locals.adminUser = session.username;
+  res.locals.adminRole = session.role;
+  next();
+}
+
+async function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
+  const session = await resolveStaffSession(req);
+  if (!session) {
     res.status(401).json({ error: 'অনুমতি নেই। অনুগ্রহ করে এডমিন লগইন করুন।' });
     return;
   }
-  res.locals.adminUser = user;
+  if (session.role !== 'admin') {
+    res.status(403).json({ error: 'এই কাজটি শুধুমাত্র এডমিন করতে পারবেন।' });
+    return;
+  }
+  res.locals.adminUser = session.username;
+  res.locals.adminRole = session.role;
   next();
+}
+
+function isMissingSchemaError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === '42P01' ||
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the')
+  );
+}
+
+async function recordModeratorActivity(
+  res: Response,
+  entry: {
+    action: 'create' | 'update' | 'delete' | 'bulk_add' | 'bulk_remove';
+    entityType:
+      | 'member'
+      | 'notice'
+      | 'event'
+      | 'committee'
+      | 'committee_member'
+      | 'notification'
+      | 'contact_message';
+    entityId: string;
+    summary: string;
+    beforeData?: Record<string, any> | null;
+    afterData?: Record<string, any> | null;
+  },
+  overrideSession?: StaffSession | null,
+) {
+  if (!supabase) return;
+  const role = overrideSession ? overrideSession.role : (res.locals.adminRole as StaffRole | undefined);
+  const username = overrideSession
+    ? overrideSession.username
+    : (res.locals.adminUser as string | undefined);
+  if (role !== 'moderator' || !username) return;
+
+  const now = Date.now();
+  const { error } = await supabase.from('moderator_activities').insert({
+    id: makeId('act'),
+    actor_username: username,
+    action: entry.action,
+    entity_type: entry.entityType,
+    entity_id: entry.entityId,
+    summary: entry.summary.slice(0, 300),
+    before_data: entry.beforeData ?? null,
+    after_data: entry.afterData ?? null,
+    created_at: new Date(now).toISOString(),
+    expires_at: new Date(now + SEVEN_DAYS_MS).toISOString(),
+  });
+  if (error && !isMissingSchemaError(error)) {
+    console.error('Moderator activity log error:', error.code, error.message);
+  }
+}
+
+function sanitizeActivitySnapshot(val: any): any {
+  if (!val || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.slice(0, 50).map(sanitizeActivitySnapshot);
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (k === 'pdf_data_url' && typeof v === 'string' && v.length > 0) {
+      out[k] = '[PDF সংরক্ষিত]';
+    } else if (
+      (k === 'photo_url' || k === 'image_url') &&
+      typeof v === 'string' &&
+      v.startsWith('data:image/')
+    ) {
+      out[k] = '[ছবি সংরক্ষিত]';
+    } else {
+      out[k] = sanitizeActivitySnapshot(v);
+    }
+  }
+  return out;
 }
 
 function requireSupabase(_req: Request, res: Response, next: NextFunction) {
@@ -208,7 +358,7 @@ function isSafeImageDataOrUrl(val: unknown): string | null {
     if (trimmed.length > 900_000) return null; // ~650KB max compressed image
     return trimmed;
   }
-  if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) return trimmed;
   if (isSafeHttpUrl(trimmed) && trimmed.length <= 500) return trimmed;
   return null;
 }
@@ -283,8 +433,8 @@ app.get('/api/bootstrap', async (req, res) => {
     res.json({ configured: false });
     return;
   }
-  const adminUser = extractAdminUser(req);
-  const isAdmin = Boolean(adminUser);
+  const staffSession = await resolveStaffSession(req);
+  const isStaff = Boolean(staffSession);
 
   try {
     const [
@@ -300,17 +450,17 @@ app.get('/api/bootstrap', async (req, res) => {
     ] = await Promise.all([
       supabase.from('members').select('*').order('created_at', { ascending: false }).limit(2000),
       supabase.from('committees').select('*').order('created_at', { ascending: true }).limit(200),
-      supabase.from('events').select('*').order('date', { ascending: true }).limit(200),
+      supabase.from('events').select('*').order('created_at', { ascending: false }).limit(200),
       supabase
         .from('notices')
         .select('id, title, description, date, time, location, pdf_name')
-        .order('date', { ascending: false })
+        .order('created_at', { ascending: false })
         .limit(300),
       supabase.from('notifications').select('*').order('inserted_at', { ascending: false }).limit(200),
       supabase.from('payments').select('*'),
       supabase.from('site_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('admins').select('id', { count: 'exact', head: true }),
-      isAdmin
+      isStaff
         ? supabase.from('contact_messages').select('*').order('inserted_at', { ascending: false }).limit(300)
         : Promise.resolve({ data: [], error: null }),
     ]);
@@ -333,13 +483,18 @@ app.get('/api/bootstrap', async (req, res) => {
     }
 
     const hasAdmins = Boolean(ENV_ADMIN_PASSWORD) || (adminsCountRes.count ?? 0) > 0;
+    const rawHeroImages = settingsRes.data?.hero_images;
+    const heroImages = Array.isArray(rawHeroImages)
+      ? rawHeroImages.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [];
 
     res.json({
       configured: true,
       hasAdmins,
-      currentAdmin: adminUser,
+      currentAdmin: staffSession?.username || null,
+      currentRole: staffSession?.role || null,
       data: {
-        members: (membersRes.data || []).map((r) => mapMemberRow(r, isAdmin)),
+        members: (membersRes.data || []).map((r) => mapMemberRow(r, isStaff)),
         committees: (committeesRes.data || []).map((c) => ({
           id: c.id,
           name: c.name,
@@ -381,7 +536,7 @@ app.get('/api/bootstrap', async (req, res) => {
           type: p.type,
           accentHex: p.accent_hex || '#1D4ED8',
         })),
-        contactMessages: isAdmin
+        contactMessages: isStaff
           ? (contactRes.data || []).map((m: Record<string, any>) => ({
               id: m.id,
               name: m.name,
@@ -393,6 +548,7 @@ app.get('/api/bootstrap', async (req, res) => {
         settings: settingsRes.data
           ? {
               logoUrl: settingsRes.data.logo_url || undefined,
+              heroImages,
               appDownloadUrl: settingsRes.data.app_download_url || '',
               facebookUrl:
                 settingsRes.data.facebook_url ||
@@ -400,6 +556,7 @@ app.get('/api/bootstrap', async (req, res) => {
               designerCredit: settingsRes.data.designer_credit || 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
             }
           : {
+              heroImages: [],
               appDownloadUrl: '',
               facebookUrl: 'https://www.facebook.com/profile.php?id=61576054679841',
               designerCredit: 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
@@ -464,23 +621,39 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
       return;
     }
 
+    const notifId = makeId('ntf');
     await supabase!.from('notifications').insert({
-      id: makeId('ntf'),
+      id: notifId,
       title: 'নতুন সদস্য যুক্ত হয়েছেন',
       message: `${name} (${area}) চিরকুমার সংঘ বাংলাদেশ-এ নিবন্ধন করেছেন।`,
       created_at: joinedAt,
       link: `/member/${id}`,
     });
 
-    res.status(201).json({ member: mapMemberRow(data, Boolean(extractAdminUser(req))) });
+    const caller = await resolveStaffSession(req);
+    if (caller?.role === 'moderator') {
+      await recordModeratorActivity(
+        res,
+        {
+          action: 'create',
+          entityType: 'member',
+          entityId: id,
+          summary: `নতুন সদস্য '${name}' (${memberNo}) যোগ করেছেন`,
+          afterData: { ...data, _autoNotificationId: notifId },
+        },
+        caller,
+      );
+    }
+
+    res.status(201).json({ member: mapMemberRow(data, Boolean(caller)) });
   } catch (err) {
     console.error('Insert member failed:', err);
     res.status(500).json({ error: 'সার্ভার ত্রুটি হয়েছে' });
   }
 });
 
-// Admin: Update / Delete member
-app.put('/api/members/:id', requireSupabase, requireAdmin, async (req, res) => {
+// Staff (Admin + Moderator): Update / Delete member
+app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   const id = cleanText(req.params.id, 80);
   const b = req.body || {};
   const updates: Record<string, any> = {};
@@ -511,6 +684,12 @@ app.put('/api/members/:id', requireSupabase, requireAdmin, async (req, res) => {
   if (b.photoVisible !== undefined) updates.photo_visible = Boolean(b.photoVisible);
   if (b.photoUrl !== undefined) updates.photo_url = isSafeImageDataOrUrl(b.photoUrl);
 
+  const { data: beforeRow } = await supabase!
+    .from('members')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
   const { data, error } = await supabase!
     .from('members')
     .update(updates)
@@ -522,31 +701,62 @@ app.put('/api/members/:id', requireSupabase, requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'সদস্য আপডেট করা যায়নি' });
     return;
   }
+
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'update',
+      entityType: 'member',
+      entityId: id,
+      summary: `সদস্য '${beforeRow.name}' (${beforeRow.member_no}) সম্পাদনা করেছেন`,
+      beforeData: beforeRow,
+      afterData: data,
+    });
+  }
+
   res.json({ member: mapMemberRow(data, true) });
 });
 
-app.delete('/api/members/:id', requireSupabase, requireAdmin, async (req, res) => {
+app.delete('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   const id = cleanText(req.params.id, 80);
+  const { data: beforeRow } = await supabase!
+    .from('members')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
   const { error } = await supabase!.from('members').delete().eq('id', id);
   if (error) {
     res.status(500).json({ error: 'সদস্য মুছে ফেলা যায়নি' });
     return;
   }
-  // Remove member from any committee assignments
+
+  const affectedCommittees: { id: string; assignments: any[] }[] = [];
   const { data: committees } = await supabase!.from('committees').select('id, assignments');
   for (const c of committees || []) {
     if (Array.isArray(c.assignments) && c.assignments.some((a: any) => a.memberId === id)) {
+      affectedCommittees.push({ id: c.id, assignments: c.assignments });
       await supabase!
         .from('committees')
         .update({ assignments: c.assignments.filter((a: any) => a.memberId !== id) })
         .eq('id', c.id);
     }
   }
+
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'delete',
+      entityType: 'member',
+      entityId: id,
+      summary: `সদস্য '${beforeRow.name}' (${beforeRow.member_no}) মুছে ফেলেছেন`,
+      beforeData: { member: beforeRow, affectedCommittees },
+    });
+  }
+
   res.json({ ok: true });
 });
 
-// Notices (Admin)
-app.post('/api/notices', requireSupabase, requireAdmin, async (req, res) => {
+// Notices (Staff: Admin + Moderator)
+app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
   const b = req.body || {};
   const title = cleanText(b.title, 200);
   const date = cleanText(b.date, 20);
@@ -574,13 +784,29 @@ app.post('/api/notices', requireSupabase, requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'নোটিশ যোগ করা যায়নি' });
     return;
   }
+  const notifId = makeId('ntf');
   await supabase!.from('notifications').insert({
-    id: makeId('ntf'),
+    id: notifId,
     title: 'নতুন নোটিশ প্রকাশিত হয়েছে',
     message: title,
     created_at: todayIso(),
     link: '/notices',
   });
+
+  await recordModeratorActivity(res, {
+    action: 'create',
+    entityType: 'notice',
+    entityId: id,
+    summary: `নতুন নোটিশ '${title}' যোগ করেছেন`,
+    afterData: {
+      id: data.id,
+      title: data.title,
+      date: data.date,
+      pdf_name: data.pdf_name,
+      _autoNotificationId: notifId,
+    },
+  });
+
   res.status(201).json({
     notice: {
       id: data.id,
@@ -590,7 +816,59 @@ app.post('/api/notices', requireSupabase, requireAdmin, async (req, res) => {
       time: data.time || undefined,
       location: data.location || undefined,
       pdfName: data.pdf_name || undefined,
-      pdfDataUrl: data.pdf_data_url || undefined,
+    },
+  });
+});
+
+app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const b = req.body || {};
+  const updates: Record<string, any> = {};
+  if (b.title !== undefined) updates.title = cleanText(b.title, 200);
+  if (b.description !== undefined) updates.description = cleanText(b.description, 4000);
+  if (b.date !== undefined) updates.date = cleanText(b.date, 20);
+  if (b.time !== undefined) updates.time = cleanText(b.time, 60) || null;
+  if (b.location !== undefined) updates.location = cleanText(b.location, 160) || null;
+  if (b.pdfName !== undefined) updates.pdf_name = cleanText(b.pdfName, 160) || null;
+  if (b.pdfDataUrl !== undefined) updates.pdf_data_url = isSafePdfDataUrl(b.pdfDataUrl);
+
+  const { data: beforeRow } = await supabase!
+    .from('notices')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { data, error } = await supabase!
+    .from('notices')
+    .update(updates)
+    .eq('id', id)
+    .select('id, title, description, date, time, location, pdf_name')
+    .single();
+  if (error) {
+    res.status(500).json({ error: 'নোটিশ আপডেট করা যায়নি' });
+    return;
+  }
+
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'update',
+      entityType: 'notice',
+      entityId: id,
+      summary: `নোটিশ '${beforeRow.title}' সম্পাদনা করেছেন`,
+      beforeData: beforeRow,
+      afterData: data,
+    });
+  }
+
+  res.json({
+    notice: {
+      id: data.id,
+      title: data.title,
+      description: data.description,
+      date: data.date,
+      time: data.time || undefined,
+      location: data.location || undefined,
+      pdfName: data.pdf_name || undefined,
     },
   });
 });
@@ -624,17 +902,33 @@ app.get('/api/notices/:id/pdf', requireSupabase, async (req, res) => {
   res.send(buf);
 });
 
-app.delete('/api/notices/:id', requireSupabase, requireAdmin, async (req, res) => {
-  const { error } = await supabase!.from('notices').delete().eq('id', cleanText(req.params.id, 80));
+app.delete('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data: beforeRow } = await supabase!
+    .from('notices')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { error } = await supabase!.from('notices').delete().eq('id', id);
   if (error) {
     res.status(500).json({ error: 'নোটিশ মুছে ফেলা যায়নি' });
     return;
   }
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'delete',
+      entityType: 'notice',
+      entityId: id,
+      summary: `নোটিশ '${beforeRow.title}' মুছে ফেলেছেন`,
+      beforeData: beforeRow,
+    });
+  }
   res.json({ ok: true });
 });
 
-// Events
-app.post('/api/events', requireSupabase, requireAdmin, async (req, res) => {
+// Events (Staff: Admin + Moderator)
+app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
   const b = req.body || {};
   const title = cleanText(b.title, 200);
   const date = cleanText(b.date, 20);
@@ -662,13 +956,23 @@ app.post('/api/events', requireSupabase, requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'ইভেন্ট যোগ করা যায়নি' });
     return;
   }
+  const notifId = makeId('ntf');
   await supabase!.from('notifications').insert({
-    id: makeId('ntf'),
+    id: notifId,
     title: 'নতুন ইভেন্ট ঘোষণা',
     message: `${title} — ${location}`,
     created_at: todayIso(),
     link: '/events',
   });
+
+  await recordModeratorActivity(res, {
+    action: 'create',
+    entityType: 'event',
+    entityId: id,
+    summary: `নতুন ইভেন্ট '${title}' যোগ করেছেন`,
+    afterData: { ...data, _autoNotificationId: notifId },
+  });
+
   res.status(201).json({
     event: {
       id: data.id,
@@ -683,11 +987,80 @@ app.post('/api/events', requireSupabase, requireAdmin, async (req, res) => {
   });
 });
 
-app.delete('/api/events/:id', requireSupabase, requireAdmin, async (req, res) => {
-  const { error } = await supabase!.from('events').delete().eq('id', cleanText(req.params.id, 80));
+app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const b = req.body || {};
+  const updates: Record<string, any> = {};
+  if (b.title !== undefined) updates.title = cleanText(b.title, 200);
+  if (b.description !== undefined) updates.description = cleanText(b.description, 3000);
+  if (b.date !== undefined) updates.date = cleanText(b.date, 20);
+  if (b.time !== undefined) updates.time = cleanText(b.time, 80);
+  if (b.location !== undefined) updates.location = cleanText(b.location, 200);
+  if (b.imageUrl !== undefined) updates.image_url = isSafeImageDataOrUrl(b.imageUrl);
+
+  const { data: beforeRow } = await supabase!
+    .from('events')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { data, error } = await supabase!
+    .from('events')
+    .update(updates)
+    .eq('id', id)
+    .select()
+    .single();
+  if (error) {
+    res.status(500).json({ error: 'ইভেন্ট আপডেট করা যায়নি' });
+    return;
+  }
+
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'update',
+      entityType: 'event',
+      entityId: id,
+      summary: `ইভেন্ট '${beforeRow.title}' সম্পাদনা করেছেন`,
+      beforeData: beforeRow,
+      afterData: data,
+    });
+  }
+
+  res.json({
+    event: {
+      id: data.id,
+      title: data.title,
+      description: data.description,
+      date: data.date,
+      time: data.time,
+      location: data.location,
+      imageUrl: data.image_url || undefined,
+      rsvpCount: Number(data.rsvp_count) || 0,
+    },
+  });
+});
+
+app.delete('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data: beforeRow } = await supabase!
+    .from('events')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { error } = await supabase!.from('events').delete().eq('id', id);
   if (error) {
     res.status(500).json({ error: 'ইভেন্ট মুছে ফেলা যায়নি' });
     return;
+  }
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'delete',
+      entityType: 'event',
+      entityId: id,
+      summary: `ইভেন্ট '${beforeRow.title}' মুছে ফেলেছেন`,
+      beforeData: beforeRow,
+    });
   }
   res.json({ ok: true });
 });
@@ -713,8 +1086,8 @@ app.post('/api/events/:id/rsvp', requireSupabase, rateLimit('rsvp', 40, 60_000),
   res.json({ rsvpCount: nextCount });
 });
 
-// Committees (Admin)
-app.post('/api/committees', requireSupabase, requireAdmin, async (req, res) => {
+// Committees (Staff: Admin + Moderator)
+app.post('/api/committees', requireSupabase, requireStaff, async (req, res) => {
   const b = req.body || {};
   const name = cleanText(b.name, 160);
   if (!name) {
@@ -737,6 +1110,15 @@ app.post('/api/committees', requireSupabase, requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'কমিটি যোগ করা যায়নি' });
     return;
   }
+
+  await recordModeratorActivity(res, {
+    action: 'create',
+    entityType: 'committee',
+    entityId: id,
+    summary: `নতুন কমিটি '${name}' তৈরি করেছেন`,
+    afterData: data,
+  });
+
   res.status(201).json({
     committee: {
       id: data.id,
@@ -748,19 +1130,32 @@ app.post('/api/committees', requireSupabase, requireAdmin, async (req, res) => {
   });
 });
 
-app.delete('/api/committees/:id', requireSupabase, requireAdmin, async (req, res) => {
-  const { error } = await supabase!
+app.delete('/api/committees/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data: beforeRow } = await supabase!
     .from('committees')
-    .delete()
-    .eq('id', cleanText(req.params.id, 80));
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { error } = await supabase!.from('committees').delete().eq('id', id);
   if (error) {
     res.status(500).json({ error: 'কমিটি মুছে ফেলা যায়নি' });
     return;
   }
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'delete',
+      entityType: 'committee',
+      entityId: id,
+      summary: `কমিটি '${beforeRow.name}' মুছে ফেলেছেন`,
+      beforeData: beforeRow,
+    });
+  }
   res.json({ ok: true });
 });
 
-app.post('/api/committees/:id/members', requireSupabase, requireAdmin, async (req, res) => {
+app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (req, res) => {
   const committeeId = cleanText(req.params.id, 80);
   const memberId = cleanText(req.body?.memberId, 80);
   const role = cleanText(req.body?.role, 80) || 'সদস্য';
@@ -770,7 +1165,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireAdmin, async (re
   }
   const { data: com, error: getErr } = await supabase!
     .from('committees')
-    .select('assignments')
+    .select('name, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (getErr || !com) {
@@ -791,10 +1186,23 @@ app.post('/api/committees/:id/members', requireSupabase, requireAdmin, async (re
     res.status(500).json({ error: 'সদস্য যুক্ত করা যায়নি' });
     return;
   }
+
+  await recordModeratorActivity(res, {
+    action: existsIdx >= 0 ? 'update' : 'create',
+    entityType: 'committee_member',
+    entityId: committeeId,
+    summary:
+      existsIdx >= 0
+        ? `'${com.name}' কমিটিতে সদস্যের পদ '${role}'-এ পরিবর্তন করেছেন`
+        : `'${com.name}' কমিটিতে সদস্য (${role}) যুক্ত করেছেন`,
+    beforeData: { committeeId, assignments: current },
+    afterData: { committeeId, assignments: next },
+  });
+
   res.json({ assignments: next });
 });
 
-app.post('/api/committees/:id/members/bulk', requireSupabase, requireAdmin, async (req, res) => {
+app.post('/api/committees/:id/members/bulk', requireSupabase, requireStaff, async (req, res) => {
   const committeeId = cleanText(req.params.id, 80);
   const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
   const items = rawItems
@@ -811,14 +1219,15 @@ app.post('/api/committees/:id/members/bulk', requireSupabase, requireAdmin, asyn
   }
   const { data: com, error: getErr } = await supabase!
     .from('committees')
-    .select('assignments')
+    .select('name, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (getErr || !com) {
     res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
     return;
   }
-  const current = Array.isArray(com.assignments) ? [...com.assignments] : [];
+  const beforeAssignments = Array.isArray(com.assignments) ? [...com.assignments] : [];
+  const current = [...beforeAssignments];
   const indexById = new Map<string, number>();
   current.forEach((a: any, idx: number) => {
     if (a?.memberId) indexById.set(a.memberId, idx);
@@ -840,10 +1249,20 @@ app.post('/api/committees/:id/members/bulk', requireSupabase, requireAdmin, asyn
     res.status(500).json({ error: 'সদস্যদের যুক্ত করা যায়নি' });
     return;
   }
+
+  await recordModeratorActivity(res, {
+    action: 'bulk_add',
+    entityType: 'committee_member',
+    entityId: committeeId,
+    summary: `'${com.name}' কমিটিতে একসাথে ${items.length} জন সদস্য যুক্ত/আপডেট করেছেন`,
+    beforeData: { committeeId, assignments: beforeAssignments },
+    afterData: { committeeId, assignments: current },
+  });
+
   res.json({ assignments: current });
 });
 
-app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireAdmin, async (req, res) => {
+app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireStaff, async (req, res) => {
   const committeeId = cleanText(req.params.id, 80);
   const rawIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
   const removeSet = new Set(
@@ -855,16 +1274,15 @@ app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireAdmi
   }
   const { data: com, error: getErr } = await supabase!
     .from('committees')
-    .select('assignments')
+    .select('name, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (getErr || !com) {
     res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
     return;
   }
-  const next = (Array.isArray(com.assignments) ? com.assignments : []).filter(
-    (a: any) => !removeSet.has(a?.memberId),
-  );
+  const beforeAssignments = Array.isArray(com.assignments) ? com.assignments : [];
+  const next = beforeAssignments.filter((a: any) => !removeSet.has(a?.memberId));
   const { error } = await supabase!
     .from('committees')
     .update({ assignments: next })
@@ -873,24 +1291,33 @@ app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireAdmi
     res.status(500).json({ error: 'সদস্যদের অপসারণ করা যায়নি' });
     return;
   }
+
+  await recordModeratorActivity(res, {
+    action: 'bulk_remove',
+    entityType: 'committee_member',
+    entityId: committeeId,
+    summary: `'${com.name}' কমিটি থেকে একসাথে ${removeSet.size} জন সদস্য সরিয়েছেন`,
+    beforeData: { committeeId, assignments: beforeAssignments },
+    afterData: { committeeId, assignments: next },
+  });
+
   res.json({ assignments: next });
 });
 
-app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireAdmin, async (req, res) => {
+app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireStaff, async (req, res) => {
   const committeeId = cleanText(req.params.id, 80);
   const memberId = cleanText(req.params.memberId, 80);
   const { data: com } = await supabase!
     .from('committees')
-    .select('assignments')
+    .select('name, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (!com) {
     res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
     return;
   }
-  const next = (Array.isArray(com.assignments) ? com.assignments : []).filter(
-    (a: any) => a.memberId !== memberId,
-  );
+  const beforeAssignments = Array.isArray(com.assignments) ? com.assignments : [];
+  const next = beforeAssignments.filter((a: any) => a.memberId !== memberId);
   const { error } = await supabase!
     .from('committees')
     .update({ assignments: next })
@@ -899,11 +1326,21 @@ app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireAdmi
     res.status(500).json({ error: 'সদস্যকে কমিটি থেকে সরানো যায়নি' });
     return;
   }
+
+  await recordModeratorActivity(res, {
+    action: 'delete',
+    entityType: 'committee_member',
+    entityId: committeeId,
+    summary: `'${com.name}' কমিটি থেকে একজন সদস্য সরিয়েছেন`,
+    beforeData: { committeeId, assignments: beforeAssignments },
+    afterData: { committeeId, assignments: next },
+  });
+
   res.json({ assignments: next });
 });
 
-// Notifications (Admin)
-app.post('/api/notifications', requireSupabase, requireAdmin, async (req, res) => {
+// Notifications (Staff: Admin + Moderator)
+app.post('/api/notifications', requireSupabase, requireStaff, async (req, res) => {
   const title = cleanText(req.body?.title, 180);
   const message = cleanText(req.body?.message, 1000);
   const link = cleanText(req.body?.link, 120);
@@ -913,36 +1350,94 @@ app.post('/api/notifications', requireSupabase, requireAdmin, async (req, res) =
   }
   const id = makeId('ntf');
   const createdAt = todayIso();
-  const { error } = await supabase!.from('notifications').insert({
+  const row = {
     id,
     title,
     message,
     created_at: createdAt,
     link: link.startsWith('/') ? link : null,
-  });
+  };
+  const { error } = await supabase!.from('notifications').insert(row);
   if (error) {
     res.status(500).json({ error: 'বিজ্ঞপ্তি পাঠানো যায়নি' });
     return;
   }
+
+  await recordModeratorActivity(res, {
+    action: 'create',
+    entityType: 'notification',
+    entityId: id,
+    summary: `নতুন বিজ্ঞপ্তি '${title}' প্রকাশ করেছেন`,
+    afterData: row,
+  });
+
   res.status(201).json({
     notification: { id, title, message, createdAt, read: false, link: link || undefined },
   });
 });
 
-app.delete('/api/notifications/:id', requireSupabase, requireAdmin, async (req, res) => {
-  const { error } = await supabase!
+app.put('/api/notifications/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const updates: Record<string, any> = {};
+  if (req.body?.title !== undefined) updates.title = cleanText(req.body.title, 180);
+  if (req.body?.message !== undefined) updates.message = cleanText(req.body.message, 1000);
+
+  const { data: beforeRow } = await supabase!
     .from('notifications')
-    .delete()
-    .eq('id', cleanText(req.params.id, 80));
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { data, error } = await supabase!
+    .from('notifications')
+    .update(updates)
+    .eq('id', id)
+    .select()
+    .single();
   if (error) {
-    res.status(500).json({ error: 'বিজ্ঞপ্তি মুছে ফেলা যায়নি' });
+    res.status(500).json({ error: 'বিজ্ঞপ্তি আপডেট করা যায়নি' });
     return;
+  }
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'update',
+      entityType: 'notification',
+      entityId: id,
+      summary: `বিজ্ঞপ্তি '${beforeRow.title}' সম্পাদনা করেছেন`,
+      beforeData: beforeRow,
+      afterData: data,
+    });
   }
   res.json({ ok: true });
 });
 
-// Payments (Admin)
-app.put('/api/payments/:id', requireSupabase, requireAdmin, async (req, res) => {
+app.delete('/api/notifications/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data: beforeRow } = await supabase!
+    .from('notifications')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { error } = await supabase!.from('notifications').delete().eq('id', id);
+  if (error) {
+    res.status(500).json({ error: 'বিজ্ঞপ্তি মুছে ফেলা যায়নি' });
+    return;
+  }
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'delete',
+      entityType: 'notification',
+      entityId: id,
+      summary: `বিজ্ঞপ্তি '${beforeRow.title}' মুছে ফেলেছেন`,
+      beforeData: beforeRow,
+    });
+  }
+  res.json({ ok: true });
+});
+
+// Payments (Super Admin ONLY)
+app.put('/api/payments/:id', requireSupabase, requireSuperAdmin, async (req, res) => {
   const id = cleanText(req.params.id, 20);
   if (!['bkash', 'nagad', 'rocket'].includes(id)) {
     res.status(400).json({ error: 'অবৈধ পেমেন্ট পদ্ধতি' });
@@ -965,11 +1460,22 @@ app.put('/api/payments/:id', requireSupabase, requireAdmin, async (req, res) => 
   res.json({ ok: true });
 });
 
-// Site Settings (Admin)
-app.put('/api/settings', requireSupabase, requireAdmin, async (req, res) => {
+// Site Settings (Super Admin ONLY — includes heroImages slideshow)
+app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) => {
   const b = req.body || {};
   const updates: Record<string, any> = { id: 1 };
   if (b.logoUrl !== undefined) updates.logo_url = isSafeImageDataOrUrl(b.logoUrl);
+  if (b.heroImages !== undefined) {
+    if (!Array.isArray(b.heroImages)) {
+      res.status(400).json({ error: 'স্লাইডশো ছবির তালিকা সঠিক নয়' });
+      return;
+    }
+    const sanitized = b.heroImages
+      .slice(0, 10)
+      .map((item: unknown) => isSafeImageDataOrUrl(item))
+      .filter((item: string | null): item is string => Boolean(item));
+    updates.hero_images = sanitized;
+  }
   if (b.appDownloadUrl !== undefined) {
     const url = cleanText(b.appDownloadUrl, 400);
     if (!isSafeHttpUrl(url)) {
@@ -991,6 +1497,13 @@ app.put('/api/settings', requireSupabase, requireAdmin, async (req, res) => {
   }
   const { error } = await supabase!.from('site_settings').upsert(updates);
   if (error) {
+    if (isMissingSchemaError(error)) {
+      res.status(400).json({
+        error: 'ডাটাবেস আপডেট প্রয়োজন — Supabase SQL Editor-এ নতুন SQL মাইগ্রেশন রান করুন',
+        schemaPending: true,
+      });
+      return;
+    }
     res.status(500).json({ error: 'সেটিংস সংরক্ষণ ব্যর্থ' });
     return;
   }
@@ -1020,14 +1533,27 @@ app.post('/api/contact', requireSupabase, rateLimit('contact', 10, 60_000), asyn
   res.status(201).json({ ok: true });
 });
 
-app.delete('/api/contact/:id', requireSupabase, requireAdmin, async (req, res) => {
-  const { error } = await supabase!
+app.delete('/api/contact/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data: beforeRow } = await supabase!
     .from('contact_messages')
-    .delete()
-    .eq('id', cleanText(req.params.id, 80));
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { error } = await supabase!.from('contact_messages').delete().eq('id', id);
   if (error) {
     res.status(500).json({ error: 'বার্তা মুছে ফেলা যায়নি' });
     return;
+  }
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'delete',
+      entityType: 'contact_message',
+      entityId: id,
+      summary: `'${beforeRow.name}'-এর যোগাযোগ বার্তা মুছে ফেলেছেন`,
+      beforeData: beforeRow,
+    });
   }
   res.json({ ok: true });
 });
@@ -1059,9 +1585,9 @@ app.post('/api/admin/bootstrap', requireSupabase, rateLimit('auth', 10, 60_000),
     res.status(409).json({ error: 'এডমিন তৈরি করা যায়নি' });
     return;
   }
-  const token = signSessionToken(username);
+  const token = signSessionToken(username, 'admin');
   setSessionCookie(req, res, token);
-  res.status(201).json({ token, username });
+  res.status(201).json({ token, username, role: 'admin' });
 });
 
 app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), async (req, res) => {
@@ -1074,13 +1600,13 @@ app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), asy
 
   // Env override check
   if (ENV_ADMIN_PASSWORD && verifyConstantTime(password, ENV_ADMIN_PASSWORD)) {
-    const token = signSessionToken(username);
+    const token = signSessionToken(username, 'admin');
     setSessionCookie(req, res, token);
-    res.json({ token, username });
+    res.json({ token, username, role: 'admin' });
     return;
   }
 
-  const { data: rows } = await supabase!.from('admins').select('username, password_hash');
+  const { data: rows } = await supabase!.from('admins').select('*');
   const target = (rows || []).find(
     (r) => String(r.username).toLowerCase() === username.toLowerCase(),
   );
@@ -1088,9 +1614,10 @@ app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), asy
     res.status(401).json({ error: 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' });
     return;
   }
-  const token = signSessionToken(target.username);
+  const role: StaffRole = target.role === 'moderator' ? 'moderator' : 'admin';
+  const token = signSessionToken(target.username, role);
   setSessionCookie(req, res, token);
-  res.json({ token, username: target.username });
+  res.json({ token, username: target.username, role });
 });
 
 app.post('/api/admin/logout', (req, res) => {
@@ -1098,7 +1625,7 @@ app.post('/api/admin/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/admin/password', requireSupabase, requireAdmin, async (req, res) => {
+app.post('/api/admin/password', requireSupabase, requireStaff, async (req, res) => {
   const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
   if (!currentPassword || newPassword.length < 4) {
@@ -1118,7 +1645,7 @@ app.post('/api/admin/password', requireSupabase, requireAdmin, async (req, res) 
       });
       return;
     }
-    res.status(400).json({ error: 'এডমিন অ্যাকাউন্ট পাওয়া যায়নি' });
+    res.status(400).json({ error: 'অ্যাকাউন্ট পাওয়া যায়নি' });
     return;
   }
   if (!verifyPasswordScrypt(currentPassword, row.password_hash)) {
@@ -1136,11 +1663,27 @@ app.post('/api/admin/password', requireSupabase, requireAdmin, async (req, res) 
   res.json({ ok: true });
 });
 
-app.post('/api/admin/accounts', requireSupabase, requireAdmin, async (req, res) => {
+app.get('/api/admin/accounts', requireSupabase, requireSuperAdmin, async (_req, res) => {
+  const { data, error } = await supabase!.from('admins').select('*').order('created_at', { ascending: true });
+  if (error) {
+    res.status(500).json({ error: 'অ্যাকাউন্ট তালিকা লোড করা যায়নি' });
+    return;
+  }
+  const accounts = (data || []).map((r: any) => ({
+    id: r.id,
+    username: r.username,
+    role: r.role === 'moderator' ? 'moderator' : 'admin',
+    createdAt: r.created_at,
+  }));
+  res.json({ accounts });
+});
+
+app.post('/api/admin/accounts', requireSupabase, requireSuperAdmin, async (req, res) => {
   const username = cleanText(req.body?.username, 60);
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const role: StaffRole = req.body?.role === 'moderator' ? 'moderator' : 'admin';
   if (!username || password.length < 4) {
-    res.status(400).json({ error: 'ইউজারনেম এবং পাসওয়ার্ড প্রয়োজন' });
+    res.status(400).json({ error: 'ইউজারনেম এবং কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড প্রয়োজন' });
     return;
   }
   const { data: existing } = await supabase!.from('admins').select('username');
@@ -1148,21 +1691,206 @@ app.post('/api/admin/accounts', requireSupabase, requireAdmin, async (req, res) 
     res.status(409).json({ error: 'এই ইউজারনেম ইতিমধ্যে বিদ্যমান' });
     return;
   }
-  const { error } = await supabase!.from('admins').insert({
-    id: makeId('adm'),
+  const payload: Record<string, any> = {
+    id: makeId(role === 'moderator' ? 'mod' : 'adm'),
     username,
     password_hash: hashPasswordScrypt(password),
+    role,
     created_at: todayIso(),
-  });
+  };
+  let { error } = await supabase!.from('admins').insert(payload);
+  if (error && isMissingSchemaError(error)) {
+    if (role === 'moderator') {
+      res.status(400).json({
+        error: 'মডারেটর যোগ করতে Supabase SQL Editor-এ নতুন মাইগ্রেশন SQL রান করুন',
+        schemaPending: true,
+      });
+      return;
+    }
+    delete payload.role;
+    ({ error } = await supabase!.from('admins').insert(payload));
+  }
   if (error) {
-    res.status(500).json({ error: 'এডমিন যোগ করা যায়নি' });
+    res.status(500).json({ error: 'অ্যাকাউন্ট যোগ করা যায়নি' });
     return;
   }
   res.status(201).json({ ok: true });
 });
 
-// Admin: Bulk import JSON backup into Supabase
-app.post('/api/admin/import', requireSupabase, requireAdmin, async (req, res) => {
+app.delete('/api/admin/accounts/:id', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const currentUsername = res.locals.adminUser as string;
+  const { data: all } = await supabase!.from('admins').select('*');
+  const rows = all || [];
+  const target = rows.find((r: any) => r.id === id);
+  if (!target) {
+    res.status(404).json({ error: 'অ্যাকাউন্ট পাওয়া যায়নি' });
+    return;
+  }
+  if (String(target.username).toLowerCase() === currentUsername.toLowerCase()) {
+    res.status(400).json({ error: 'নিজের অ্যাকাউন্ট মুছে ফেলা যাবে না' });
+    return;
+  }
+  const targetRole: StaffRole = target.role === 'moderator' ? 'moderator' : 'admin';
+  const adminCount = rows.filter((r: any) => (r.role === 'moderator' ? 'moderator' : 'admin') === 'admin').length;
+  if (targetRole === 'admin' && adminCount <= 1 && !ENV_ADMIN_PASSWORD) {
+    res.status(400).json({ error: 'কমপক্ষে একজন এডমিন থাকতে হবে' });
+    return;
+  }
+  const { error } = await supabase!.from('admins').delete().eq('id', id);
+  if (error) {
+    res.status(500).json({ error: 'অ্যাকাউন্ট মুছে ফেলা যায়নি' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// Moderator Activity Log & 7-Day One-Click Undo (Super Admin ONLY)
+app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req, res) => {
+  const { data, error } = await supabase!
+    .from('moderator_activities')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (error) {
+    if (isMissingSchemaError(error)) {
+      res.json({ activities: [], schemaPending: true });
+      return;
+    }
+    res.status(500).json({ error: 'অ্যাক্টিভিটি লগ লোড করা যায়নি' });
+    return;
+  }
+
+  const activities = (data || []).map((r: any) => ({
+    id: r.id,
+    actorUsername: r.actor_username,
+    action: r.action,
+    entityType: r.entity_type,
+    entityId: r.entity_id,
+    summary: r.summary,
+    beforeData: sanitizeActivitySnapshot(r.before_data),
+    afterData: sanitizeActivitySnapshot(r.after_data),
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    restoredAt: r.restored_at || null,
+    restoredBy: r.restored_by || null,
+  }));
+
+  res.json({ activities, schemaPending: false });
+});
+
+app.post('/api/admin/activities/:id/restore', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const adminUsername = res.locals.adminUser as string;
+
+  const { data: act, error: fetchErr } = await supabase!
+    .from('moderator_activities')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (fetchErr) {
+    if (isMissingSchemaError(fetchErr)) {
+      res.status(400).json({ error: 'ডাটাবেস আপডেট প্রয়োজন', schemaPending: true });
+      return;
+    }
+    res.status(500).json({ error: 'অ্যাক্টিভিটি পাওয়া যায়নি' });
+    return;
+  }
+  if (!act) {
+    res.status(404).json({ error: 'অ্যাক্টিভিটি পাওয়া যায়নি' });
+    return;
+  }
+  if (act.restored_at) {
+    res.status(409).json({ error: 'এই পরিবর্তনটি ইতিমধ্যে রিস্টোর করা হয়েছে' });
+    return;
+  }
+  if (new Date(act.expires_at).getTime() < Date.now()) {
+    res.status(410).json({ error: '৭ দিনের সময়সীমা শেষ হয়ে গেছে — রিস্টোর করা যাবে না' });
+    return;
+  }
+
+  const tableByEntity: Record<string, string> = {
+    member: 'members',
+    notice: 'notices',
+    event: 'events',
+    committee: 'committees',
+    notification: 'notifications',
+    contact_message: 'contact_messages',
+  };
+
+  try {
+    const entityType = String(act.entity_type);
+    const action = String(act.action);
+    const beforeData = act.before_data;
+    const afterData = act.after_data;
+
+    if (entityType === 'committee_member') {
+      const committeeId = beforeData?.committeeId || act.entity_id;
+      const prevAssignments = Array.isArray(beforeData?.assignments) ? beforeData.assignments : [];
+      const { error } = await supabase!
+        .from('committees')
+        .update({ assignments: prevAssignments })
+        .eq('id', committeeId);
+      if (error) throw error;
+    } else if (entityType === 'member' && action === 'delete') {
+      const memberRow = beforeData?.member || beforeData;
+      if (!memberRow?.id) throw new Error('Missing member snapshot');
+      const { error } = await supabase!.from('members').upsert(memberRow);
+      if (error) throw error;
+      if (Array.isArray(beforeData?.affectedCommittees)) {
+        for (const ac of beforeData.affectedCommittees) {
+          if (ac?.id && Array.isArray(ac.assignments)) {
+            await supabase!
+              .from('committees')
+              .update({ assignments: ac.assignments })
+              .eq('id', ac.id);
+          }
+        }
+      }
+    } else {
+      const table = tableByEntity[entityType];
+      if (!table) {
+        res.status(400).json({ error: 'অজানা অ্যাক্টিভিটি ধরন' });
+        return;
+      }
+      if (action === 'create') {
+        const { error } = await supabase!.from(table).delete().eq('id', act.entity_id);
+        if (error) throw error;
+        if (afterData?._autoNotificationId) {
+          await supabase!
+            .from('notifications')
+            .delete()
+            .eq('id', String(afterData._autoNotificationId));
+        }
+      } else if (action === 'update' || action === 'delete') {
+        if (!beforeData || typeof beforeData !== 'object') {
+          res.status(400).json({ error: 'আগের অবস্থার স্ন্যাপশট পাওয়া যায়নি' });
+          return;
+        }
+        const { error } = await supabase!.from(table).upsert(beforeData);
+        if (error) throw error;
+      }
+    }
+
+    await supabase!
+      .from('moderator_activities')
+      .update({
+        restored_at: new Date().toISOString(),
+        restored_by: adminUsername,
+      })
+      .eq('id', id);
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Restore activity error:', err);
+    res.status(500).json({ error: 'আগের অবস্থায় ফিরিয়ে আনা যায়নি' });
+  }
+});
+
+// Admin: Bulk import JSON backup into Supabase (Super Admin ONLY)
+app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, res) => {
   const b = req.body || {};
   if (!Array.isArray(b.members)) {
     res.status(400).json({ error: 'সঠিক ব্যাকআপ ফাইল নয়' });

@@ -77,15 +77,57 @@ export interface ContactMessage {
   createdAt: string;
 }
 
+export type StaffRole = 'admin' | 'moderator';
+
 export interface AdminAccount {
   id: string;
   username: string;
   passwordHash: string;
+  role?: StaffRole;
   createdAt: string;
+}
+
+export interface StaffAccountSummary {
+  id: string;
+  username: string;
+  role: StaffRole;
+  createdAt: string;
+}
+
+export type ModeratorActionType =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'bulk_add'
+  | 'bulk_remove';
+
+export type ModeratorEntityType =
+  | 'member'
+  | 'notice'
+  | 'event'
+  | 'committee'
+  | 'committee_member'
+  | 'notification'
+  | 'contact_message';
+
+export interface ModeratorActivity {
+  id: string;
+  actorUsername: string;
+  action: ModeratorActionType;
+  entityType: ModeratorEntityType;
+  entityId: string;
+  summary: string;
+  beforeData?: Record<string, any> | null;
+  afterData?: Record<string, any> | null;
+  createdAt: string; // ISO timestamp
+  expiresAt: string; // ISO timestamp (createdAt + 7 days)
+  restoredAt?: string | null;
+  restoredBy?: string | null;
 }
 
 export interface SiteSettings {
   logoUrl?: string;
+  heroImages?: string[];
   appDownloadUrl: string;
   facebookUrl: string;
   designerCredit: string;
@@ -106,6 +148,7 @@ export interface StoreState {
   payments: PaymentMethod[];
   contactMessages: ContactMessage[];
   admins: AdminAccount[];
+  moderatorActivities?: ModeratorActivity[];
   settings: SiteSettings;
   rsvpEventIds: string[];
 }

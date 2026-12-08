@@ -3,15 +3,20 @@ import {
   Committee,
   EventItem,
   Member,
+  ModeratorActivity,
   NoticeItem,
   NotificationItem,
   PaymentMethod,
   SiteSettings,
+  StaffAccountSummary,
+  StaffRole,
   StoreState,
   ToastMessage,
 } from '../types';
 import { INITIAL_STORE_STATE } from '../data/seed';
 import { generateId, getTodayIso, hashPassword } from '../utils/bengali';
+
+const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
 
 const STORAGE_KEY = 'cksb_store_v1';
 const READ_NOTIFS_KEY = 'cksb_read_notifs_v1';
@@ -23,6 +28,10 @@ interface StoreContextValue {
   isCloudSynced: boolean;
   hasAdmins: boolean;
   currentAdmin: string | null;
+  currentRole: StaffRole | null;
+  schemaPending: boolean;
+  staffAccounts: StaffAccountSummary[];
+  moderatorActivities: ModeratorActivity[];
   toasts: ToastMessage[];
   showToast: (text: string, kind?: ToastMessage['kind']) => void;
   dismissToast: (id: string) => void;
@@ -34,10 +43,12 @@ interface StoreContextValue {
 
   // Notices
   addNotice: (data: Omit<NoticeItem, 'id'>) => Promise<boolean>;
+  updateNotice: (id: string, data: Partial<Omit<NoticeItem, 'id'>>) => Promise<boolean>;
   deleteNotice: (id: string) => Promise<boolean>;
 
   // Events
   addEvent: (data: Omit<EventItem, 'id' | 'rsvpCount'>) => Promise<boolean>;
+  updateEvent: (id: string, data: Partial<Omit<EventItem, 'id' | 'rsvpCount'>>) => Promise<boolean>;
   deleteEvent: (id: string) => Promise<boolean>;
   toggleEventRsvp: (id: string) => Promise<void>;
 
@@ -54,6 +65,10 @@ interface StoreContextValue {
 
   // Notifications
   addNotification: (data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>) => Promise<boolean>;
+  updateNotification: (
+    id: string,
+    data: Partial<Pick<NotificationItem, 'title' | 'message'>>,
+  ) => Promise<boolean>;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
   deleteNotification: (id: string) => Promise<boolean>;
@@ -66,7 +81,7 @@ interface StoreContextValue {
   submitContactMessage: (name: string, email: string, message: string) => Promise<boolean>;
   deleteContactMessage: (id: string) => Promise<boolean>;
 
-  // Admin auth (Bearer token stored strictly in React memory)
+  // Admin & Moderator auth (Bearer token stored strictly in React memory)
   setupFirstAdmin: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   loginAdmin: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   logoutAdmin: () => void;
@@ -74,7 +89,17 @@ interface StoreContextValue {
     currentPassword: string,
     newPassword: string,
   ) => Promise<{ ok: boolean; error?: string }>;
-  createAdminAccount: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  createAdminAccount: (
+    username: string,
+    password: string,
+    role?: StaffRole,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteStaffAccount: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  refreshStaffAccounts: () => Promise<void>;
+
+  // Moderator activity log & 7-day one-click undo (Admin only)
+  refreshModeratorActivities: () => Promise<void>;
+  restoreModeratorActivity: (id: string) => Promise<{ ok: boolean; error?: string }>;
 
   importBackupJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
   resetAllData: () => void;
@@ -142,6 +167,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [isCloudSynced, setIsCloudSynced] = useState(false);
   const [cloudHasAdmins, setCloudHasAdmins] = useState(false);
   const [currentAdmin, setCurrentAdmin] = useState<string | null>(null);
+  const [currentRole, setCurrentRole] = useState<StaffRole | null>(null);
+  const [schemaPending, setSchemaPending] = useState(false);
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
+  const [moderatorActivities, setModeratorActivities] = useState<ModeratorActivity[]>([]);
   // Keep admin session token strictly in memory (never in localStorage/sessionStorage)
   const adminTokenRef = useRef<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -174,14 +203,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (res.status === 401) {
         adminTokenRef.current = null;
         setCurrentAdmin(null);
-        showToast('এডমিন সেশন শেষ হয়েছে — অনুগ্রহ করে পুনরায় লগইন করুন', 'error');
+        setCurrentRole(null);
+        showToast('সেশন শেষ হয়েছে — অনুগ্রহ করে পুনরায় লগইন করুন', 'error');
         return;
       }
       if (res.status === 413) {
-        showToast('ফাইলটি অনেক বড় (সর্বোচ্চ ৩ MB PDF দিন)', 'error');
+        showToast('ফাইলটি অনেক বড় (সর্বোচ্চ ৩ MB PDF বা ছোট ছবি দিন)', 'error');
         return;
       }
       const body = await res.json().catch(() => ({}));
+      if (body.schemaPending) {
+        setSchemaPending(true);
+      }
       showToast(body.error || fallbackMsg, 'error');
     },
     [showToast],
@@ -211,6 +244,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setIsCloudSynced(true);
       setCloudHasAdmins(Boolean(body.hasAdmins));
       setCurrentAdmin(body.currentAdmin || null);
+      setCurrentRole(
+        body.currentAdmin
+          ? body.currentRole === 'moderator'
+            ? 'moderator'
+            : 'admin'
+          : null,
+      );
 
       setState({
         members: body.data.members || [],
@@ -230,6 +270,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         settings: {
           ...INITIAL_STORE_STATE.settings,
           ...(body.data.settings || {}),
+          heroImages: Array.isArray(body.data.settings?.heroImages)
+            ? body.data.settings.heroImages
+            : [],
         },
         rsvpEventIds: rsvpIds,
       });
@@ -387,6 +430,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
+  const updateNotice = useCallback(
+    async (id: string, data: Partial<Omit<NoticeItem, 'id'>>): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/notices/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'নোটিশ আপডেট করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        notices: prev.notices.map((n) => (n.id === id ? { ...n, ...data } : n)),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
   const deleteNotice = useCallback(
     async (id: string): Promise<boolean> => {
       if (isCloudSynced) {
@@ -440,6 +507,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
           ...prev.notifications,
         ],
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const updateEvent = useCallback(
+    async (id: string, data: Partial<Omit<EventItem, 'id' | 'rsvpCount'>>): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/events/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'ইভেন্ট আপডেট করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        events: prev.events.map((e) => (e.id === id ? { ...e, ...data } : e)),
       }));
       return true;
     },
@@ -750,6 +841,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const updateNotification = useCallback(
+    async (
+      id: string,
+      data: Partial<Pick<NotificationItem, 'title' | 'message'>>,
+    ): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/notifications/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'বিজ্ঞপ্তি আপডেট করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) => (n.id === id ? { ...n, ...data } : n)),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
   const deleteNotification = useCallback(
     async (id: string): Promise<boolean> => {
       if (isCloudSynced) {
@@ -898,6 +1016,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         adminTokenRef.current = body.token;
         setCurrentAdmin(body.username || cleanUser);
+        setCurrentRole('admin');
         setCloudHasAdmins(true);
         await refreshFromServer();
         return { ok: true };
@@ -908,10 +1027,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         admins: [
           ...prev.admins,
-          { id: generateId('adm'), username: cleanUser, passwordHash, createdAt: getTodayIso() },
+          {
+            id: generateId('adm'),
+            username: cleanUser,
+            passwordHash,
+            role: 'admin',
+            createdAt: getTodayIso(),
+          },
         ],
       }));
       setCurrentAdmin(cleanUser);
+      setCurrentRole('admin');
       return { ok: true };
     },
     [isCloudSynced, refreshFromServer],
@@ -936,6 +1062,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         adminTokenRef.current = body.token;
         setCurrentAdmin(body.username || cleanUser);
+        setCurrentRole(body.role === 'moderator' ? 'moderator' : 'admin');
         await refreshFromServer();
         return { ok: true };
       }
@@ -948,6 +1075,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' };
       }
       setCurrentAdmin(found.username);
+      setCurrentRole(found.role === 'moderator' ? 'moderator' : 'admin');
       return { ok: true };
     },
     [isCloudSynced, state.admins, refreshFromServer],
@@ -956,6 +1084,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const logoutAdmin = useCallback(() => {
     adminTokenRef.current = null;
     setCurrentAdmin(null);
+    setCurrentRole(null);
+    setStaffAccounts([]);
+    setModeratorActivities([]);
     if (isCloudSynced) {
       fetch('/api/admin/logout', { method: 'POST' })
         .catch(() => undefined)
@@ -996,8 +1127,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [currentAdmin, isCloudSynced, authHeaders, state.admins],
   );
 
+  const refreshStaffAccounts = useCallback(async () => {
+    if (!currentAdmin || currentRole !== 'admin') {
+      setStaffAccounts([]);
+      return;
+    }
+    if (isCloudSynced) {
+      try {
+        const res = await fetch('/api/admin/accounts', {
+          headers: adminTokenRef.current
+            ? { Authorization: `Bearer ${adminTokenRef.current}` }
+            : undefined,
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        setStaffAccounts(Array.isArray(body.accounts) ? body.accounts : []);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    setStaffAccounts(
+      state.admins.map((a) => ({
+        id: a.id,
+        username: a.username,
+        role: a.role === 'moderator' ? 'moderator' : 'admin',
+        createdAt: a.createdAt,
+      })),
+    );
+  }, [currentAdmin, currentRole, isCloudSynced, state.admins]);
+
   const createAdminAccount = useCallback(
-    async (username: string, password: string) => {
+    async (username: string, password: string, role: StaffRole = 'admin') => {
       const cleanUser = username.trim();
       if (!cleanUser || !password) {
         return { ok: false, error: 'ইউজারনেম এবং পাসওয়ার্ড প্রয়োজন' };
@@ -1006,10 +1167,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch('/api/admin/accounts', {
           method: 'POST',
           headers: authHeaders(),
-          body: JSON.stringify({ username: cleanUser, password }),
+          body: JSON.stringify({ username: cleanUser, password, role }),
         });
         const body = await res.json().catch(() => ({}));
+        if (body.schemaPending) setSchemaPending(true);
         if (!res.ok) return { ok: false, error: body.error || 'ত্রুটি হয়েছে' };
+        await refreshStaffAccounts();
         return { ok: true };
       }
 
@@ -1017,17 +1180,126 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'এই ইউজারনেম ইতিমধ্যে বিদ্যমান' };
       }
       const passwordHash = await hashPassword(password);
+      const nextAdmin = {
+        id: generateId(role === 'moderator' ? 'mod' : 'adm'),
+        username: cleanUser,
+        passwordHash,
+        role,
+        createdAt: getTodayIso(),
+      };
       setState((prev) => ({
         ...prev,
-        admins: [
-          ...prev.admins,
-          { id: generateId('adm'), username: cleanUser, passwordHash, createdAt: getTodayIso() },
-        ],
+        admins: [...prev.admins, nextAdmin],
+      }));
+      setStaffAccounts((prev) => [
+        ...prev,
+        { id: nextAdmin.id, username: nextAdmin.username, role, createdAt: nextAdmin.createdAt },
+      ]);
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, state.admins, refreshStaffAccounts],
+  );
+
+  const deleteStaffAccount = useCallback(
+    async (id: string) => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/admin/accounts/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: body.error || 'অ্যাকাউন্ট মুছে ফেলা যায়নি' };
+        await refreshStaffAccounts();
+        return { ok: true };
+      }
+      const target = state.admins.find((a) => a.id === id);
+      if (!target) return { ok: false, error: 'অ্যাকাউন্ট পাওয়া যায়নি' };
+      if (target.username === currentAdmin) {
+        return { ok: false, error: 'নিজের অ্যাকাউন্ট মুছে ফেলা যাবে না' };
+      }
+      setState((prev) => ({
+        ...prev,
+        admins: prev.admins.filter((a) => a.id !== id),
+      }));
+      setStaffAccounts((prev) => prev.filter((a) => a.id !== id));
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, refreshStaffAccounts, state.admins, currentAdmin],
+  );
+
+  const refreshModeratorActivities = useCallback(async () => {
+    if (!currentAdmin || currentRole !== 'admin') {
+      setModeratorActivities([]);
+      return;
+    }
+    if (isCloudSynced) {
+      try {
+        const res = await fetch('/api/admin/activities', {
+          headers: adminTokenRef.current
+            ? { Authorization: `Bearer ${adminTokenRef.current}` }
+            : undefined,
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (body.schemaPending) {
+          setSchemaPending(true);
+        }
+        setModeratorActivities(Array.isArray(body.activities) ? body.activities : []);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    setModeratorActivities(state.moderatorActivities || []);
+  }, [currentAdmin, currentRole, isCloudSynced, state.moderatorActivities]);
+
+  const restoreModeratorActivity = useCallback(
+    async (id: string): Promise<{ ok: boolean; error?: string }> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/admin/activities/${encodeURIComponent(id)}/restore`, {
+          method: 'POST',
+          headers: authHeaders(),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (body.schemaPending) setSchemaPending(true);
+        if (!res.ok) return { ok: false, error: body.error || 'রিস্টোর করা যায়নি' };
+        await Promise.all([refreshFromServer(), refreshModeratorActivities()]);
+        return { ok: true };
+      }
+      const now = Date.now();
+      const target = (state.moderatorActivities || []).find((a) => a.id === id);
+      if (!target) return { ok: false, error: 'অ্যাক্টিভিটি পাওয়া যায়নি' };
+      if (target.restoredAt) return { ok: false, error: 'ইতিমধ্যে রিস্টোর করা হয়েছে' };
+      if (new Date(target.expiresAt || now + SEVEN_DAYS_MS).getTime() < now) {
+        return { ok: false, error: '৭ দিনের সময়সীমা শেষ হয়ে গেছে' };
+      }
+      setState((prev) => ({
+        ...prev,
+        moderatorActivities: (prev.moderatorActivities || []).map((a) =>
+          a.id === id
+            ? { ...a, restoredAt: new Date(now).toISOString(), restoredBy: currentAdmin || 'admin' }
+            : a,
+        ),
       }));
       return { ok: true };
     },
-    [isCloudSynced, authHeaders, state.admins],
+    [
+      isCloudSynced,
+      authHeaders,
+      refreshFromServer,
+      refreshModeratorActivities,
+      state.moderatorActivities,
+      currentAdmin,
+    ],
   );
+
+  // Auto-load staff accounts & moderator activities when a super admin signs in
+  useEffect(() => {
+    if (currentAdmin && currentRole === 'admin') {
+      refreshStaffAccounts();
+      refreshModeratorActivities();
+    }
+  }, [currentAdmin, currentRole, refreshStaffAccounts, refreshModeratorActivities]);
 
   const importBackupJson = useCallback(
     async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
@@ -1088,6 +1360,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         isCloudSynced,
         hasAdmins,
         currentAdmin,
+        currentRole,
+        schemaPending,
+        staffAccounts,
+        moderatorActivities,
         toasts,
         showToast,
         dismissToast,
@@ -1095,8 +1371,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateMember,
         deleteMember,
         addNotice,
+        updateNotice,
         deleteNotice,
         addEvent,
+        updateEvent,
         deleteEvent,
         toggleEventRsvp,
         addCommittee,
@@ -1106,6 +1384,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         removeCommitteeMember,
         bulkRemoveCommitteeMembers,
         addNotification,
+        updateNotification,
         markNotificationRead,
         markAllNotificationsRead,
         deleteNotification,
@@ -1118,6 +1397,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         logoutAdmin,
         changeAdminPassword,
         createAdminAccount,
+        deleteStaffAccount,
+        refreshStaffAccounts,
+        refreshModeratorActivities,
+        restoreModeratorActivity,
         importBackupJson,
         resetAllData,
       }}

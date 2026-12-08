@@ -6,6 +6,7 @@ import {
   Download,
   FileText,
   Globe,
+  History,
   LogOut,
   Pencil,
   Plus,
@@ -18,7 +19,7 @@ import {
   UsersRound,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { Member, PaymentAccountType, PaymentMethod } from '../types';
+import { Member, PaymentAccountType, PaymentMethod, StaffRole } from '../types';
 import {
   downloadFullBackupJson,
   downloadMembersCsv,
@@ -31,6 +32,8 @@ import {
 } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
 import { AdminCommitteeManager } from '../components/AdminCommitteeManager';
+import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActivityLog';
+import { HeroSlideshowManager } from '../components/HeroSlideshowManager';
 import { ASSETS } from '../data/seed';
 
 interface AdminDashboardPageProps {
@@ -44,18 +47,25 @@ type AdminTab =
   | 'committees'
   | 'donations'
   | 'notifications'
+  | 'activities'
   | 'admins'
   | 'settings';
 
-const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const TABS: {
+  id: AdminTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  adminOnly?: boolean;
+}[] = [
   { id: 'members', label: 'সদস্য ব্যবস্থাপনা', icon: Users },
   { id: 'notices', label: 'নোটিশ ব্যবস্থাপনা', icon: FileText },
   { id: 'events', label: 'ইভেন্ট ব্যবস্থাপনা', icon: Calendar },
   { id: 'committees', label: 'কমিটি ব্যবস্থাপনা', icon: UsersRound },
-  { id: 'donations', label: 'ডোনেশন ব্যবস্থাপনা', icon: CreditCard },
   { id: 'notifications', label: 'বিজ্ঞপ্তি ও বার্তা', icon: Bell },
-  { id: 'admins', label: 'এডমিন সেটিংস', icon: ShieldCheck },
-  { id: 'settings', label: 'সাইট সেটিংস', icon: Globe },
+  { id: 'donations', label: 'ডোনেশন ব্যবস্থাপনা', icon: CreditCard, adminOnly: true },
+  { id: 'activities', label: 'মডারেটর অ্যাক্টিভিটি', icon: History, adminOnly: true },
+  { id: 'admins', label: 'এডমিন সেটিংস', icon: ShieldCheck, adminOnly: true },
+  { id: 'settings', label: 'সাইট সেটিংস', icon: Globe, adminOnly: true },
 ];
 
 export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
@@ -64,25 +74,40 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     isBootstrapping,
     isCloudSynced,
     currentAdmin,
+    currentRole,
+    schemaPending,
+    staffAccounts,
+    moderatorActivities,
     logoutAdmin,
     showToast,
     addMember,
     updateMember,
     deleteMember,
     addNotice,
+    updateNotice,
     deleteNotice,
     addEvent,
+    updateEvent,
     deleteEvent,
     addNotification,
+    updateNotification,
     deleteNotification,
     deleteContactMessage,
     updatePayment,
     updateSettings,
     changeAdminPassword,
     createAdminAccount,
+    deleteStaffAccount,
+    refreshModeratorActivities,
     importBackupJson,
     resetAllData,
   } = useStore();
+
+  const isSuperAdmin = currentRole !== 'moderator';
+  const visibleTabs = TABS.filter((item) => isSuperAdmin || !item.adminOnly);
+  const activeUndoCount = moderatorActivities.filter(
+    (a) => !a.restoredAt && new Date(a.expiresAt).getTime() > Date.now(),
+  ).length;
 
   const [tab, setTab] = useState<AdminTab>('members');
 
@@ -125,12 +150,34 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [ntfTitle, setNtfTitle] = useState('');
   const [ntfMsg, setNtfMsg] = useState('');
 
+  // Notice inline edit state
+  const [editingNoticeId, setEditingNoticeId] = useState<string | null>(null);
+  const [enTitle, setEnTitle] = useState('');
+  const [enDesc, setEnDesc] = useState('');
+  const [enDate, setEnDate] = useState('');
+  const [enTime, setEnTime] = useState('');
+  const [enLoc, setEnLoc] = useState('');
+
+  // Event inline edit state
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [eeTitle, setEeTitle] = useState('');
+  const [eeDesc, setEeDesc] = useState('');
+  const [eeDate, setEeDate] = useState('');
+  const [eeTime, setEeTime] = useState('');
+  const [eeLoc, setEeLoc] = useState('');
+
+  // Notification inline edit state
+  const [editingNotifId, setEditingNotifId] = useState<string | null>(null);
+  const [entfTitle, setEntfTitle] = useState('');
+  const [entfMsg, setEntfMsg] = useState('');
+
   // Admin password/create state
   const [currPass, setCurrPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [confirmNewPass, setConfirmNewPass] = useState('');
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<StaffRole>('moderator');
 
   // Site settings state
   const [appLink, setAppLink] = useState(state.settings.appDownloadUrl);
@@ -160,6 +207,12 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setFbLink(state.settings.facebookUrl);
     setDesignerCredit(state.settings.designerCredit);
   }, [state.settings]);
+
+  useEffect(() => {
+    if (!isSuperAdmin && TABS.some((t) => t.id === tab && t.adminOnly)) {
+      setTab('members');
+    }
+  }, [isSuperAdmin, tab]);
 
   if (isBootstrapping) {
     return (
@@ -434,14 +487,18 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await createAdminAccount(newAdminUser, newAdminPass);
+    const res = await createAdminAccount(newAdminUser, newAdminPass, newAdminRole);
     if (!res.ok) {
       showToast(res.error || 'ত্রুটি হয়েছে', 'error');
       return;
     }
     setNewAdminUser('');
     setNewAdminPass('');
-    showToast('নতুন এডমিন যোগ করা হয়েছে');
+    showToast(
+      newAdminRole === 'moderator'
+        ? 'নতুন মডারেটর যোগ করা হয়েছে'
+        : 'নতুন এডমিন যোগ করা হয়েছে',
+    );
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -464,9 +521,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
         {/* Top bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
           <div>
-            <p className="text-xs font-medium text-blue-700">লগইনকৃত: {currentAdmin}</p>
+            <p className="text-xs font-medium text-blue-700">
+              লগইনকৃত: {currentAdmin} · {isSuperAdmin ? 'এডমিন' : 'মডারেটর'}
+            </p>
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-              এডমিন ড্যাশবোর্ড
+              {isSuperAdmin ? 'এডমিন ড্যাশবোর্ড' : 'মডারেটর ড্যাশবোর্ড'}
             </h1>
           </div>
           <button
@@ -486,22 +545,38 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Sidebar Navigation */}
           <aside className="lg:col-span-3 rounded-xl border border-slate-200 bg-white p-2 space-y-1">
-            {TABS.map((item) => {
+            {visibleTabs.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 min-h-[42px] rounded-lg text-sm font-medium text-left transition-colors cursor-pointer ${
+                  onClick={() => {
+                    setTab(item.id);
+                    if (item.id === 'activities') {
+                      refreshModeratorActivities();
+                    }
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[42px] rounded-lg text-sm font-medium text-left transition-colors cursor-pointer ${
                     active
                       ? 'bg-blue-700 text-white font-semibold'
                       : 'text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.id === 'activities' && activeUndoCount > 0 ? (
+                    <span
+                      className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                        active ? 'text-blue-100' : 'text-blue-700'
+                      }`}
+                    >
+                      {toBnDigits(activeUndoCount)}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -509,6 +584,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
           {/* Content Panel */}
           <div className="lg:col-span-9 space-y-6">
+            {isSuperAdmin && schemaPending && tab !== 'activities' ? (
+              <SchemaMigrationNotice />
+            ) : null}
             {/* 1. Members */}
             {tab === 'members' ? (
               <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-6">
@@ -520,41 +598,45 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      ref={csvRef}
-                      type="file"
-                      accept=".csv,text/csv"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = async () => {
-                          if (typeof reader.result !== 'string') return;
-                          const parsed = parseMembersCsv(reader.result);
-                          if (parsed.length === 0) {
-                            showToast('CSV ফাইলে কোনো বৈধ সদস্য পাওয়া যায়নি', 'error');
-                          } else {
-                            const res = await importBackupJson(JSON.stringify({ members: parsed }));
-                            if (!res.ok) {
-                              showToast(res.error || 'CSV ইমপোর্ট ব্যর্থ হয়েছে', 'error');
-                            } else {
-                              showToast(`${toBnDigits(parsed.length)} জন সদস্য সফলভাবে ইমপোর্ট হয়েছে!`);
-                            }
-                          }
-                          if (csvRef.current) csvRef.current.value = '';
-                        };
-                        reader.readAsText(file, 'utf-8');
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => csvRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>CSV ইমপোর্ট</span>
-                    </button>
+                    {isSuperAdmin ? (
+                      <>
+                        <input
+                          ref={csvRef}
+                          type="file"
+                          accept=".csv,text/csv"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = async () => {
+                              if (typeof reader.result !== 'string') return;
+                              const parsed = parseMembersCsv(reader.result);
+                              if (parsed.length === 0) {
+                                showToast('CSV ফাইলে কোনো বৈধ সদস্য পাওয়া যায়নি', 'error');
+                              } else {
+                                const res = await importBackupJson(JSON.stringify({ members: parsed }));
+                                if (!res.ok) {
+                                  showToast(res.error || 'CSV ইমপোর্ট ব্যর্থ হয়েছে', 'error');
+                                } else {
+                                  showToast(`${toBnDigits(parsed.length)} জন সদস্য সফলভাবে ইমপোর্ট হয়েছে!`);
+                                }
+                              }
+                              if (csvRef.current) csvRef.current.value = '';
+                            };
+                            reader.readAsText(file, 'utf-8');
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => csvRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>CSV ইমপোর্ট</span>
+                        </button>
+                      </>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => {
@@ -763,28 +845,136 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <p className="text-sm text-slate-500">কোনো নোটিশ নেই</p>
                   ) : (
                     <ul className="divide-y divide-slate-100">
-                      {state.notices.map((n) => (
-                        <li key={n.id} className="py-3 flex items-start justify-between gap-4">
-                          <div className="space-y-0.5">
-                            <p className="text-sm font-semibold text-slate-900">{n.title}</p>
-                            <p className="text-xs text-slate-500 tabular-nums">
-                              {formatBnDate(n.date)}
-                              {n.pdfName ? ` · PDF: ${n.pdfName}` : ''}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const ok = await deleteNotice(n.id);
-                              if (ok) showToast('নোটিশ মুছে ফেলা হয়েছে', 'info');
-                            }}
-                            aria-label="নোটিশ মুছুন"
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </li>
-                      ))}
+                      {state.notices.map((n) => {
+                        const isEditing = editingNoticeId === n.id;
+                        return (
+                          <li key={n.id} className="py-3 space-y-3">
+                            <div className="flex items-start justify-between gap-4">
+                              <div className="space-y-0.5 min-w-0">
+                                <p className="text-sm font-semibold text-slate-900">{n.title}</p>
+                                <p className="text-xs text-slate-500 tabular-nums">
+                                  {formatBnDate(n.date)}
+                                  {n.time ? ` · ${n.time}` : ''}
+                                  {n.pdfName ? ` · PDF: ${n.pdfName}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditing) {
+                                      setEditingNoticeId(null);
+                                    } else {
+                                      setEditingNoticeId(n.id);
+                                      setEnTitle(n.title);
+                                      setEnDesc(n.description);
+                                      setEnDate(n.date);
+                                      setEnTime(n.time || '');
+                                      setEnLoc(n.location || '');
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
+                                    isEditing
+                                      ? 'bg-blue-700 text-white'
+                                      : 'text-blue-700 hover:bg-blue-50'
+                                  }`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>{isEditing ? 'বন্ধ' : 'সম্পাদন'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const ok = await deleteNotice(n.id);
+                                    if (ok) {
+                                      if (isEditing) setEditingNoticeId(null);
+                                      showToast('নোটিশ মুছে ফেলা হয়েছে', 'info');
+                                    }
+                                  }}
+                                  aria-label="নোটিশ মুছুন"
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                            {isEditing ? (
+                              <form
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  if (!enTitle.trim() || !enDate.trim()) return;
+                                  const ok = await updateNotice(n.id, {
+                                    title: enTitle.trim(),
+                                    description: enDesc.trim(),
+                                    date: enDate,
+                                    time: enTime.trim() || undefined,
+                                    location: enLoc.trim() || undefined,
+                                  });
+                                  if (ok) {
+                                    setEditingNoticeId(null);
+                                    showToast('নোটিশ আপডেট করা হয়েছে');
+                                  }
+                                }}
+                                className="p-4 rounded-lg border border-blue-200 bg-blue-50/50 space-y-3"
+                              >
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <input
+                                    type="text"
+                                    required
+                                    value={enTitle}
+                                    onChange={(e) => setEnTitle(e.target.value)}
+                                    placeholder="শিরোনাম *"
+                                    className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                  <input
+                                    type="date"
+                                    required
+                                    value={enDate}
+                                    onChange={(e) => setEnDate(e.target.value)}
+                                    className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={enTime}
+                                    onChange={(e) => setEnTime(e.target.value)}
+                                    placeholder="সময়"
+                                    className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={enLoc}
+                                    onChange={(e) => setEnLoc(e.target.value)}
+                                    placeholder="স্থান"
+                                    className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                  <textarea
+                                    rows={3}
+                                    value={enDesc}
+                                    onChange={(e) => setEnDesc(e.target.value)}
+                                    placeholder="বিবরণ"
+                                    className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                </div>
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingNoticeId(null)}
+                                    className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                                  >
+                                    বাতিল
+                                  </button>
+                                  <button
+                                    type="submit"
+                                    className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                                  >
+                                    সংরক্ষণ করুন
+                                  </button>
+                                </div>
+                              </form>
+                            ) : null}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -853,27 +1043,134 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <p className="text-sm text-slate-500">কোনো ইভেন্ট নেই</p>
                   ) : (
                     <ul className="divide-y divide-slate-100">
-                      {state.events.map((ev) => (
-                        <li key={ev.id} className="py-3 flex items-start justify-between gap-4">
-                          <div className="space-y-0.5">
-                            <p className="text-sm font-semibold text-slate-900">{ev.title}</p>
-                            <p className="text-xs text-slate-500 tabular-nums">
-                              {formatBnDate(ev.date)} · {ev.time} · {ev.location}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const ok = await deleteEvent(ev.id);
-                              if (ok) showToast('ইভেন্ট মুছে ফেলা হয়েছে', 'info');
-                            }}
-                            aria-label="ইভেন্ট মুছুন"
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </li>
-                      ))}
+                      {state.events.map((ev) => {
+                        const isEditing = editingEventId === ev.id;
+                        return (
+                          <li key={ev.id} className="py-3 space-y-3">
+                            <div className="flex items-start justify-between gap-4">
+                              <div className="space-y-0.5 min-w-0">
+                                <p className="text-sm font-semibold text-slate-900">{ev.title}</p>
+                                <p className="text-xs text-slate-500 tabular-nums">
+                                  {formatBnDate(ev.date)} · {ev.time} · {ev.location}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditing) {
+                                      setEditingEventId(null);
+                                    } else {
+                                      setEditingEventId(ev.id);
+                                      setEeTitle(ev.title);
+                                      setEeDesc(ev.description);
+                                      setEeDate(ev.date);
+                                      setEeTime(ev.time);
+                                      setEeLoc(ev.location);
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
+                                    isEditing
+                                      ? 'bg-blue-700 text-white'
+                                      : 'text-blue-700 hover:bg-blue-50'
+                                  }`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>{isEditing ? 'বন্ধ' : 'সম্পাদন'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const ok = await deleteEvent(ev.id);
+                                    if (ok) {
+                                      if (isEditing) setEditingEventId(null);
+                                      showToast('ইভেন্ট মুছে ফেলা হয়েছে', 'info');
+                                    }
+                                  }}
+                                  aria-label="ইভেন্ট মুছুন"
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                            {isEditing ? (
+                              <form
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  if (!eeTitle.trim() || !eeDate.trim()) return;
+                                  const ok = await updateEvent(ev.id, {
+                                    title: eeTitle.trim(),
+                                    description: eeDesc.trim(),
+                                    date: eeDate,
+                                    time: eeTime.trim() || 'বিকাল ৪:০০ মিনিট',
+                                    location: eeLoc.trim() || 'ঢাকা',
+                                  });
+                                  if (ok) {
+                                    setEditingEventId(null);
+                                    showToast('ইভেন্ট আপডেট করা হয়েছে');
+                                  }
+                                }}
+                                className="p-4 rounded-lg border border-blue-200 bg-blue-50/50 space-y-3"
+                              >
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <input
+                                    type="text"
+                                    required
+                                    value={eeTitle}
+                                    onChange={(e) => setEeTitle(e.target.value)}
+                                    placeholder="ইভেন্টের নাম *"
+                                    className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                  <input
+                                    type="date"
+                                    required
+                                    value={eeDate}
+                                    onChange={(e) => setEeDate(e.target.value)}
+                                    className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={eeTime}
+                                    onChange={(e) => setEeTime(e.target.value)}
+                                    placeholder="সময়"
+                                    className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={eeLoc}
+                                    onChange={(e) => setEeLoc(e.target.value)}
+                                    placeholder="স্থান"
+                                    className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                  <textarea
+                                    rows={3}
+                                    value={eeDesc}
+                                    onChange={(e) => setEeDesc(e.target.value)}
+                                    placeholder="বিবরণ"
+                                    className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                  />
+                                </div>
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingEventId(null)}
+                                    className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                                  >
+                                    বাতিল
+                                  </button>
+                                  <button
+                                    type="submit"
+                                    className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                                  >
+                                    সংরক্ষণ করুন
+                                  </button>
+                                </div>
+                              </form>
+                            ) : null}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -883,8 +1180,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             {/* 4. Committees */}
             {tab === 'committees' ? <AdminCommitteeManager /> : null}
 
-            {/* 5. Donations */}
-            {tab === 'donations' ? (
+            {/* 5. Donations (Admin only) */}
+            {tab === 'donations' && isSuperAdmin ? (
               <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-6">
                 <h2 className="text-lg font-bold text-slate-900">পেমেন্ট পদ্ধতি</h2>
                 <div className="space-y-5 divide-y divide-slate-200">
@@ -992,25 +1289,102 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <p className="text-sm text-slate-500">কোনো বিজ্ঞপ্তি নেই</p>
                   ) : (
                     <ul className="divide-y divide-slate-100">
-                      {state.notifications.map((n) => (
-                        <li key={n.id} className="py-3 flex items-start justify-between gap-4">
-                          <div>
-                            <p className="text-sm font-semibold text-slate-900">{n.title}</p>
-                            <p className="text-xs text-slate-600">{n.message}</p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const ok = await deleteNotification(n.id);
-                              if (ok) showToast('বিজ্ঞপ্তি মুছে ফেলা হয়েছে', 'info');
-                            }}
-                            aria-label="মুছুন"
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </li>
-                      ))}
+                      {state.notifications.map((n) => {
+                        const isEditing = editingNotifId === n.id;
+                        return (
+                          <li key={n.id} className="py-3 space-y-2.5">
+                            <div className="flex items-start justify-between gap-4">
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-slate-900">{n.title}</p>
+                                <p className="text-xs text-slate-600">{n.message}</p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditing) {
+                                      setEditingNotifId(null);
+                                    } else {
+                                      setEditingNotifId(n.id);
+                                      setEntfTitle(n.title);
+                                      setEntfMsg(n.message);
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
+                                    isEditing
+                                      ? 'bg-blue-700 text-white'
+                                      : 'text-blue-700 hover:bg-blue-50'
+                                  }`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>{isEditing ? 'বন্ধ' : 'সম্পাদন'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const ok = await deleteNotification(n.id);
+                                    if (ok) {
+                                      if (isEditing) setEditingNotifId(null);
+                                      showToast('বিজ্ঞপ্তি মুছে ফেলা হয়েছে', 'info');
+                                    }
+                                  }}
+                                  aria-label="মুছুন"
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                            {isEditing ? (
+                              <form
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  if (!entfTitle.trim() || !entfMsg.trim()) return;
+                                  const ok = await updateNotification(n.id, {
+                                    title: entfTitle.trim(),
+                                    message: entfMsg.trim(),
+                                  });
+                                  if (ok) {
+                                    setEditingNotifId(null);
+                                    showToast('বিজ্ঞপ্তি আপডেট করা হয়েছে');
+                                  }
+                                }}
+                                className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/50 space-y-2.5"
+                              >
+                                <input
+                                  type="text"
+                                  required
+                                  value={entfTitle}
+                                  onChange={(e) => setEntfTitle(e.target.value)}
+                                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                />
+                                <textarea
+                                  rows={2}
+                                  required
+                                  value={entfMsg}
+                                  onChange={(e) => setEntfMsg(e.target.value)}
+                                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                                />
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingNotifId(null)}
+                                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                                  >
+                                    বাতিল
+                                  </button>
+                                  <button
+                                    type="submit"
+                                    className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                                  >
+                                    সংরক্ষণ করুন
+                                  </button>
+                                </div>
+                              </form>
+                            ) : null}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -1053,81 +1427,189 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
               </div>
             ) : null}
 
-            {/* 7. Admin Settings */}
-            {tab === 'admins' ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <form
-                  onSubmit={handlePasswordChange}
-                  className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
-                >
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">পাসওয়ার্ড পরিবর্তন করুন</h2>
-                    <p className="text-xs text-slate-500">আপনার এডমিন পাসওয়ার্ড পরিবর্তন করুন।</p>
-                  </div>
-                  <input
-                    type="password"
-                    value={currPass}
-                    onChange={(e) => setCurrPass(e.target.value)}
-                    placeholder="বর্তমান পাসওয়ার্ড"
-                    className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                  />
-                  <input
-                    type="password"
-                    value={newPass}
-                    onChange={(e) => setNewPass(e.target.value)}
-                    placeholder="নতুন পাসওয়ার্ড"
-                    className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                  />
-                  <input
-                    type="password"
-                    value={confirmNewPass}
-                    onChange={(e) => setConfirmNewPass(e.target.value)}
-                    placeholder="নতুন পাসওয়ার্ড নিশ্চিত করুন"
-                    className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full px-4 py-2 min-h-[42px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
-                  >
-                    পাসওয়ার্ড পরিবর্তন করুন
-                  </button>
-                </form>
+            {/* 6.5. Moderator Activity Log (Admin only) */}
+            {tab === 'activities' && isSuperAdmin ? <AdminActivityLog /> : null}
 
-                <form
-                  onSubmit={handleCreateAdmin}
-                  className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
-                >
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">নতুন এডমিন যোগ করুন</h2>
-                    <p className="text-xs text-slate-500">নতুন এডমিন ব্যবহারকারী তৈরি করুন।</p>
-                  </div>
-                  <input
-                    type="text"
-                    value={newAdminUser}
-                    onChange={(e) => setNewAdminUser(e.target.value)}
-                    placeholder="এডমিন ইউজারনেম"
-                    className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                  />
-                  <input
-                    type="password"
-                    value={newAdminPass}
-                    onChange={(e) => setNewAdminPass(e.target.value)}
-                    placeholder="এডমিন পাসওয়ার্ড"
-                    className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full px-4 py-2 min-h-[42px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+            {/* 7. Admin Settings (Admin only) */}
+            {tab === 'admins' && isSuperAdmin ? (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <form
+                    onSubmit={handlePasswordChange}
+                    className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
                   >
-                    এডমিন যোগ করুন
-                  </button>
-                </form>
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">পাসওয়ার্ড পরিবর্তন করুন</h2>
+                      <p className="text-xs text-slate-500">আপনার এডমিন পাসওয়ার্ড পরিবর্তন করুন।</p>
+                    </div>
+                    <input
+                      type="password"
+                      value={currPass}
+                      onChange={(e) => setCurrPass(e.target.value)}
+                      placeholder="বর্তমান পাসওয়ার্ড"
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="password"
+                      value={newPass}
+                      onChange={(e) => setNewPass(e.target.value)}
+                      placeholder="নতুন পাসওয়ার্ড"
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="password"
+                      value={confirmNewPass}
+                      onChange={(e) => setConfirmNewPass(e.target.value)}
+                      placeholder="নতুন পাসওয়ার্ড নিশ্চিত করুন"
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="submit"
+                      className="w-full px-4 py-2 min-h-[42px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                    >
+                      পাসওয়ার্ড পরিবর্তন করুন
+                    </button>
+                  </form>
+
+                  <form
+                    onSubmit={handleCreateAdmin}
+                    className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+                  >
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        নতুন এডমিন বা মডারেটর যোগ করুন
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        মডারেটর শুধুমাত্র সদস্য, নোটিশ, ইভেন্ট, কমিটি এবং বিজ্ঞপ্তি ও বার্তা পরিচালনা করতে পারবে।
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                        ভূমিকা (রোল) নির্বাচন করুন
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNewAdminRole('moderator')}
+                          className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                            newAdminRole === 'moderator'
+                              ? 'bg-blue-700 text-white border-blue-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          মডারেটর
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewAdminRole('admin')}
+                          className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                            newAdminRole === 'admin'
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          এডমিন
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={newAdminUser}
+                      onChange={(e) => setNewAdminUser(e.target.value)}
+                      placeholder={newAdminRole === 'moderator' ? 'মডারেটর ইউজারনেম' : 'এডমিন ইউজারনেম'}
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={4}
+                      value={newAdminPass}
+                      onChange={(e) => setNewAdminPass(e.target.value)}
+                      placeholder="পাসওয়ার্ড (কমপক্ষে ৪ অক্ষর)"
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="submit"
+                      className="w-full px-4 py-2 min-h-[42px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                    >
+                      {newAdminRole === 'moderator' ? 'মডারেটর যোগ করুন' : 'এডমিন যোগ করুন'}
+                    </button>
+                  </form>
+                </div>
+
+                {/* Staff accounts list */}
+                <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      বর্তমান এডমিন ও মডারেটর তালিকা ({toBnDigits(staffAccounts.length)})
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      কোনো মডারেটর বা এডমিনকে সরিয়ে দিলে তার অ্যাক্সেস সাথে সাথেই বন্ধ হয়ে যাবে।
+                    </p>
+                  </div>
+                  {staffAccounts.length === 0 ? (
+                    <p className="text-sm text-slate-500">কোনো অ্যাকাউন্ট পাওয়া যায়নি</p>
+                  ) : (
+                    <ul className="divide-y divide-slate-100">
+                      {staffAccounts.map((acc) => {
+                        const isSelf =
+                          acc.username.toLowerCase() === (currentAdmin || '').toLowerCase();
+                        return (
+                          <li
+                            key={acc.id}
+                            className="py-3 flex items-center justify-between gap-4"
+                          >
+                            <div className="space-y-0.5">
+                              <p className="text-sm font-semibold text-slate-900">
+                                {acc.username}
+                                {isSelf ? (
+                                  <span className="text-xs font-normal text-slate-500"> (আপনি)</span>
+                                ) : null}
+                              </p>
+                              <p className="text-xs text-slate-500 tabular-nums">
+                                <span
+                                  className={`font-semibold ${
+                                    acc.role === 'admin' ? 'text-slate-900' : 'text-blue-700'
+                                  }`}
+                                >
+                                  {acc.role === 'admin' ? 'এডমিন' : 'মডারেটর'}
+                                </span>
+                                {' · '}যুক্ত: {formatBnDate(acc.createdAt)}
+                              </p>
+                            </div>
+                            {!isSelf ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await deleteStaffAccount(acc.id);
+                                  if (!res.ok) {
+                                    showToast(res.error || 'মুছে ফেলা যায়নি', 'error');
+                                    return;
+                                  }
+                                  showToast(`'${acc.username}' অ্যাকাউন্ট মুছে ফেলা হয়েছে`, 'info');
+                                }}
+                                aria-label={`${acc.username} মুছুন`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>সরান</span>
+                              </button>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
               </div>
             ) : null}
 
-            {/* 8. Site Settings */}
-            {tab === 'settings' ? (
+            {/* 8. Site Settings (Admin only) */}
+            {tab === 'settings' && isSuperAdmin ? (
               <div className="space-y-6">
+                <HeroSlideshowManager />
+
                 <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
                   <div>
                     <h2 className="text-base font-bold text-slate-900">লোগো আপলোড করুন</h2>

@@ -82,22 +82,44 @@ create table if not exists public.admins (
   id text primary key,
   username text not null unique,
   password_hash text not null,
+  role text not null default 'admin' check (role in ('admin', 'moderator')),
   created_at text not null
 );
 
 create table if not exists public.site_settings (
   id integer primary key check (id = 1),
   logo_url text,
+  hero_images jsonb not null default '[]'::jsonb,
   app_download_url text not null default '',
   facebook_url text not null default 'https://www.facebook.com/profile.php?id=61576054679841',
   designer_credit text not null default 'ডিজাইনারঃ মোঃ নাজমুল সেখ'
 );
 
+create table if not exists public.moderator_activities (
+  id text primary key,
+  actor_username text not null,
+  action text not null check (action in ('create', 'update', 'delete', 'bulk_add', 'bulk_remove')),
+  entity_type text not null,
+  entity_id text not null,
+  summary text not null,
+  before_data jsonb,
+  after_data jsonb,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '7 days'),
+  restored_at timestamptz,
+  restored_by text
+);
+
+-- Safe idempotent upgrades for existing databases
+alter table public.admins add column if not exists role text not null default 'admin';
+alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
+
 -- Indexes for fast 500+ member search & sorting
 create index if not exists idx_members_area on public.members (area);
 create index if not exists idx_members_created_at on public.members (created_at desc);
-create index if not exists idx_notices_date on public.notices (date desc);
-create index if not exists idx_events_date on public.events (date asc);
+create index if not exists idx_notices_created_at on public.notices (created_at desc);
+create index if not exists idx_events_created_at on public.events (created_at desc);
+create index if not exists idx_mod_activities_created_at on public.moderator_activities (created_at desc);
 
 -- Enable Row Level Security (RLS) on every table.
 -- With no public anon policies, direct browser access is blocked and only
@@ -111,6 +133,7 @@ alter table public.payments enable row level security;
 alter table public.contact_messages enable row level security;
 alter table public.admins enable row level security;
 alter table public.site_settings enable row level security;
+alter table public.moderator_activities enable row level security;
 
 -- Seed default payment rows & site settings safely
 insert into public.payments (id, label, number, type, accent_hex) values
