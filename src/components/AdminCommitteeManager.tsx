@@ -162,12 +162,13 @@ export function AdminCommitteeManager() {
       return;
     }
     setBusy(true);
-    await addCommittee({
+    const ok = await addCommittee({
       name: newName.trim(),
       description: newDesc.trim(),
       term: newTerm.trim() || undefined,
     });
     setBusy(false);
+    if (!ok) return;
     setNewName('');
     setNewDesc('');
     setCreateFormOpen(false);
@@ -176,9 +177,10 @@ export function AdminCommitteeManager() {
 
   const handleDeleteCommittee = async (id: string) => {
     setBusy(true);
-    await deleteCommittee(id);
+    const ok = await deleteCommittee(id);
     setBusy(false);
     setConfirmDeleteId(null);
+    if (!ok) return;
     if (selectedCommitteeId === id) {
       closeCommittee();
     }
@@ -271,12 +273,13 @@ export function AdminCommitteeManager() {
       return;
     }
     setBusy(true);
-    await assignCommitteeMember(
+    const ok = await assignCommitteeMember(
       selectedCommittee.id,
       singleMemberId,
       singleRole.trim() || 'সদস্য',
     );
     setBusy(false);
+    if (!ok) return;
     showToast('সদস্য কমিটিতে যুক্ত হয়েছে');
     setSingleMemberId('');
     setSingleRole('');
@@ -286,12 +289,13 @@ export function AdminCommitteeManager() {
   const handleSaveInlineRole = async (memberId: string) => {
     if (!selectedCommittee) return;
     setBusy(true);
-    await assignCommitteeMember(
+    const ok = await assignCommitteeMember(
       selectedCommittee.id,
       memberId,
       editingRole.trim() || 'সদস্য',
     );
     setBusy(false);
+    if (!ok) return;
     setEditingMemberId(null);
     setEditingRole('');
     showToast('পদবি আপডেট করা হয়েছে');
@@ -971,9 +975,12 @@ export function AdminCommitteeManager() {
                           disabled={busy}
                           onClick={async () => {
                             setBusy(true);
-                            await removeCommitteeMember(selectedCommittee.id, assignment.memberId);
+                            const ok = await removeCommitteeMember(
+                              selectedCommittee.id,
+                              assignment.memberId,
+                            );
                             setBusy(false);
-                            showToast('সদস্য কমিটি থেকে সরানো হয়েছে', 'info');
+                            if (ok) showToast('সদস্য কমিটি থেকে সরানো হয়েছে', 'info');
                           }}
                           aria-label={`${mem?.name || 'সদস্য'} কে সরান`}
                           className="p-2 text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"

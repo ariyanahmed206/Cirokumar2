@@ -301,6 +301,7 @@ export function readPdfFile(file: File): Promise<{ ok: true; dataUrl: string; na
 }
 
 export function triggerNoticeDownload(notice: {
+  id?: string;
   title: string;
   description: string;
   date: string;
@@ -313,6 +314,14 @@ export function triggerNoticeDownload(notice: {
   if (notice.pdfDataUrl) {
     link.href = notice.pdfDataUrl;
     link.download = notice.pdfName || `${notice.title}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return;
+  }
+  if (notice.pdfName && notice.id) {
+    link.href = `/api/notices/${encodeURIComponent(notice.id)}/pdf`;
+    link.download = notice.pdfName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

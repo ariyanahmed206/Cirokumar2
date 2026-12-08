@@ -11,7 +11,7 @@ interface HomePageProps {
 }
 
 export function HomePage({ navigate }: HomePageProps) {
-  const { state } = useStore();
+  const { state, isBootstrapping } = useStore();
   const [sloganIndex, setSloganIndex] = useState(0);
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
 
@@ -129,7 +129,7 @@ export function HomePage({ navigate }: HomePageProps) {
             <div className="py-7 pr-4 sm:px-6 first:pl-0">
               <p className="text-xs font-medium text-slate-500">মোট সদস্য</p>
               <p className="mt-1.5 text-3xl sm:text-4xl font-bold text-slate-900 tabular-nums">
-                {toBnDigits(state.members.length)}
+                {isBootstrapping ? '…' : toBnDigits(state.members.length)}
               </p>
               <button
                 type="button"
@@ -160,7 +160,7 @@ export function HomePage({ navigate }: HomePageProps) {
             <div className="py-7 pl-4 sm:px-6 last:pr-0">
               <p className="text-xs font-medium text-slate-500">মোট কমিটি</p>
               <p className="mt-1.5 text-3xl sm:text-4xl font-bold text-slate-900 tabular-nums">
-                {toBnDigits(state.committees.length)}
+                {isBootstrapping ? '…' : toBnDigits(state.committees.length)}
               </p>
               <button
                 type="button"

@@ -20,7 +20,8 @@ const SESSION_SECRET =
         .update('cksb-admin-session-v1')
         .digest('hex')
     : crypto.randomBytes(32).toString('hex'));
-const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const SESSION_COOKIE_NAME = 'cksb_admin_session';
 
 const supabase: SupabaseClient | null =
   SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
@@ -96,10 +97,53 @@ function verifySessionToken(token: string): string | null {
   }
 }
 
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const part of pairs) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  return IS_PROD || Boolean(process.env.VERCEL) || proto === 'https' || req.secure;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const securePart = isSecureRequest(req) ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${securePart}`,
+  );
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const securePart = isSecureRequest(req) ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${securePart}`,
+  );
+}
+
 function extractAdminUser(req: Request): string | null {
   const auth = req.headers.authorization;
-  if (!auth || !auth.startsWith('Bearer ')) return null;
-  return verifySessionToken(auth.slice(7).trim());
+  if (auth && auth.startsWith('Bearer ')) {
+    const user = verifySessionToken(auth.slice(7).trim());
+    if (user) return user;
+  }
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    return verifySessionToken(cookieToken);
+  }
+  return null;
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
@@ -257,7 +301,11 @@ app.get('/api/bootstrap', async (req, res) => {
       supabase.from('members').select('*').order('created_at', { ascending: false }).limit(2000),
       supabase.from('committees').select('*').order('created_at', { ascending: true }).limit(200),
       supabase.from('events').select('*').order('date', { ascending: true }).limit(200),
-      supabase.from('notices').select('*').order('date', { ascending: false }).limit(300),
+      supabase
+        .from('notices')
+        .select('id, title, description, date, time, location, pdf_name')
+        .order('date', { ascending: false })
+        .limit(300),
       supabase.from('notifications').select('*').order('inserted_at', { ascending: false }).limit(200),
       supabase.from('payments').select('*'),
       supabase.from('site_settings').select('*').eq('id', 1).maybeSingle(),
@@ -317,7 +365,6 @@ app.get('/api/bootstrap', async (req, res) => {
           time: n.time || undefined,
           location: n.location || undefined,
           pdfName: n.pdf_name || undefined,
-          pdfDataUrl: n.pdf_data_url || undefined,
         })),
         notifications: (notifsRes.data || []).map((n) => ({
           id: n.id,
@@ -546,6 +593,35 @@ app.post('/api/notices', requireSupabase, requireAdmin, async (req, res) => {
       pdfDataUrl: data.pdf_data_url || undefined,
     },
   });
+});
+
+// Public: On-demand notice PDF download (keeps /api/bootstrap tiny & fast)
+app.get('/api/notices/:id/pdf', requireSupabase, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data, error } = await supabase!
+    .from('notices')
+    .select('title, pdf_name, pdf_data_url')
+    .eq('id', id)
+    .maybeSingle();
+  if (error || !data || !data.pdf_data_url) {
+    res.status(404).json({ error: 'PDF ফাইল পাওয়া যায়নি' });
+    return;
+  }
+  const match = String(data.pdf_data_url).match(/^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) {
+    res.status(404).json({ error: 'বৈধ PDF ফাইল পাওয়া যায়নি' });
+    return;
+  }
+  const buf = Buffer.from(match[1], 'base64');
+  const rawName = (data.pdf_name || `${data.title || 'notice'}.pdf`).replace(/[\r\n"]/g, '');
+  const asciiFallback = rawName.replace(/[^\x20-\x7E]/g, '_') || 'notice.pdf';
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(rawName)}`,
+  );
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(buf);
 });
 
 app.delete('/api/notices/:id', requireSupabase, requireAdmin, async (req, res) => {
@@ -815,7 +891,14 @@ app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireAdmi
   const next = (Array.isArray(com.assignments) ? com.assignments : []).filter(
     (a: any) => a.memberId !== memberId,
   );
-  await supabase!.from('committees').update({ assignments: next }).eq('id', committeeId);
+  const { error } = await supabase!
+    .from('committees')
+    .update({ assignments: next })
+    .eq('id', committeeId);
+  if (error) {
+    res.status(500).json({ error: 'সদস্যকে কমিটি থেকে সরানো যায়নি' });
+    return;
+  }
   res.json({ assignments: next });
 });
 
@@ -847,7 +930,14 @@ app.post('/api/notifications', requireSupabase, requireAdmin, async (req, res) =
 });
 
 app.delete('/api/notifications/:id', requireSupabase, requireAdmin, async (req, res) => {
-  await supabase!.from('notifications').delete().eq('id', cleanText(req.params.id, 80));
+  const { error } = await supabase!
+    .from('notifications')
+    .delete()
+    .eq('id', cleanText(req.params.id, 80));
+  if (error) {
+    res.status(500).json({ error: 'বিজ্ঞপ্তি মুছে ফেলা যায়নি' });
+    return;
+  }
   res.json({ ok: true });
 });
 
@@ -931,11 +1021,18 @@ app.post('/api/contact', requireSupabase, rateLimit('contact', 10, 60_000), asyn
 });
 
 app.delete('/api/contact/:id', requireSupabase, requireAdmin, async (req, res) => {
-  await supabase!.from('contact_messages').delete().eq('id', cleanText(req.params.id, 80));
+  const { error } = await supabase!
+    .from('contact_messages')
+    .delete()
+    .eq('id', cleanText(req.params.id, 80));
+  if (error) {
+    res.status(500).json({ error: 'বার্তা মুছে ফেলা যায়নি' });
+    return;
+  }
   res.json({ ok: true });
 });
 
-// Admin Auth Routes (scrypt + HMAC Bearer tokens)
+// Admin Auth Routes (scrypt + HMAC HttpOnly cookie + Bearer token)
 app.post('/api/admin/bootstrap', requireSupabase, rateLimit('auth', 10, 60_000), async (req, res) => {
   if (ENV_ADMIN_PASSWORD) {
     res.status(403).json({ error: 'এডমিন পাসওয়ার্ড ইতিমধ্যে সার্ভার থেকে নির্ধারিত আছে' });
@@ -962,7 +1059,9 @@ app.post('/api/admin/bootstrap', requireSupabase, rateLimit('auth', 10, 60_000),
     res.status(409).json({ error: 'এডমিন তৈরি করা যায়নি' });
     return;
   }
-  res.status(201).json({ token: signSessionToken(username), username });
+  const token = signSessionToken(username);
+  setSessionCookie(req, res, token);
+  res.status(201).json({ token, username });
 });
 
 app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), async (req, res) => {
@@ -975,7 +1074,9 @@ app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), asy
 
   // Env override check
   if (ENV_ADMIN_PASSWORD && verifyConstantTime(password, ENV_ADMIN_PASSWORD)) {
-    res.json({ token: signSessionToken(username), username });
+    const token = signSessionToken(username);
+    setSessionCookie(req, res, token);
+    res.json({ token, username });
     return;
   }
 
@@ -987,7 +1088,14 @@ app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), asy
     res.status(401).json({ error: 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' });
     return;
   }
-  res.json({ token: signSessionToken(target.username), username: target.username });
+  const token = signSessionToken(target.username);
+  setSessionCookie(req, res, token);
+  res.json({ token, username: target.username });
+});
+
+app.post('/api/admin/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
 });
 
 app.post('/api/admin/password', requireSupabase, requireAdmin, async (req, res) => {
@@ -1003,14 +1111,28 @@ app.post('/api/admin/password', requireSupabase, requireAdmin, async (req, res) 
     .select('id, password_hash')
     .eq('username', adminUser)
     .maybeSingle();
-  if (!row || !verifyPasswordScrypt(currentPassword, row.password_hash)) {
+  if (!row) {
+    if (ENV_ADMIN_PASSWORD) {
+      res.status(400).json({
+        error: 'এই পাসওয়ার্ডটি সার্ভারের ADMIN_PASSWORD থেকে আসছে — নতুন ডাটাবেস এডমিন তৈরি করুন অথবা ভার্সেল থেকে পরিবর্তন করুন',
+      });
+      return;
+    }
+    res.status(400).json({ error: 'এডমিন অ্যাকাউন্ট পাওয়া যায়নি' });
+    return;
+  }
+  if (!verifyPasswordScrypt(currentPassword, row.password_hash)) {
     res.status(400).json({ error: 'বর্তমান পাসওয়ার্ড ভুল' });
     return;
   }
-  await supabase!
+  const { error } = await supabase!
     .from('admins')
     .update({ password_hash: hashPasswordScrypt(newPassword) })
     .eq('id', row.id);
+  if (error) {
+    res.status(500).json({ error: 'পাসওয়ার্ড পরিবর্তন করা যায়নি' });
+    return;
+  }
   res.json({ ok: true });
 });
 

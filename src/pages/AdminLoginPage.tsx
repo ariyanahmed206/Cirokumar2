@@ -7,7 +7,15 @@ interface AdminLoginPageProps {
 }
 
 export function AdminLoginPage({ navigate }: AdminLoginPageProps) {
-  const { hasAdmins, currentAdmin, setupFirstAdmin, loginAdmin, showToast } = useStore();
+  const {
+    isBootstrapping,
+    isCloudSynced,
+    hasAdmins,
+    currentAdmin,
+    setupFirstAdmin,
+    loginAdmin,
+    showToast,
+  } = useStore();
   const isFirstSetup = !hasAdmins;
 
   const [username, setUsername] = useState('');
@@ -50,6 +58,19 @@ export function AdminLoginPage({ navigate }: AdminLoginPageProps) {
     showToast(isFirstSetup ? 'এডমিন অ্যাকাউন্ট তৈরি ও লগইন সফল হয়েছে!' : 'সফলভাবে লগইন হয়েছেন!');
     navigate('/admin');
   };
+
+  if (isBootstrapping) {
+    return (
+      <section className="py-16 lg:py-24 bg-slate-50">
+        <div className="max-w-md mx-auto px-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-3">
+            <div className="w-8 h-8 border-2 border-blue-700 border-t-transparent rounded-full animate-spin mx-auto" />
+            <p className="text-sm text-slate-600">ডাটাবেস যাচাই করা হচ্ছে...</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="py-16 lg:py-24 bg-slate-50">
@@ -140,7 +161,9 @@ export function AdminLoginPage({ navigate }: AdminLoginPageProps) {
           </form>
 
           <p className="text-xs text-slate-500 text-center leading-relaxed">
-            তথ্যসমূহ নিরাপদে এই ব্রাউজারের লোকাল স্টোরেজে সংরক্ষিত থাকে।
+            {isCloudSynced
+              ? 'এডমিন অ্যাকাউন্ট ও সকল তথ্য নিরাপদে Supabase ক্লাউড ডাটাবেসে সংরক্ষিত থাকে।'
+              : 'অফলাইন মোড: ক্লাউড ডাটাবেস সংযুক্ত না থাকায় তথ্য এই ব্রাউজারে সংরক্ষিত হচ্ছে।'}
           </p>
         </div>
       </div>

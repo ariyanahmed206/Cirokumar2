@@ -61,6 +61,8 @@ const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className
 export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const {
     state,
+    isBootstrapping,
+    isCloudSynced,
     currentAdmin,
     logoutAdmin,
     showToast,
@@ -140,10 +142,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const csvRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!currentAdmin) {
+    if (!isBootstrapping && !currentAdmin) {
       navigate('/admin/login');
     }
-  }, [currentAdmin, navigate]);
+  }, [isBootstrapping, currentAdmin, navigate]);
 
   useEffect(() => {
     const map: Record<string, PaymentMethod> = {};
@@ -152,6 +154,23 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     });
     setPaymentDrafts(map);
   }, [state.payments]);
+
+  useEffect(() => {
+    setAppLink(state.settings.appDownloadUrl);
+    setFbLink(state.settings.facebookUrl);
+    setDesignerCredit(state.settings.designerCredit);
+  }, [state.settings]);
+
+  if (isBootstrapping) {
+    return (
+      <section className="py-20 bg-slate-50 min-h-[75vh] flex items-center justify-center">
+        <div className="text-center space-y-3">
+          <div className="w-8 h-8 border-2 border-blue-700 border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm text-slate-600">এডমিন সেশন যাচাই করা হচ্ছে...</p>
+        </div>
+      </section>
+    );
+  }
 
   if (!currentAdmin) return null;
 
@@ -185,7 +204,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setMemberFormOpen(true);
   };
 
-  const saveMember = (e: React.FormEvent) => {
+  const saveMember = async (e: React.FormEvent) => {
     e.preventDefault();
     const ageNum = Number(mAge);
     if (!mName.trim() || !mAge.trim() || !mProf.trim() || !mArea.trim() || Number.isNaN(ageNum)) {
@@ -205,10 +224,12 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       photoVisible: mPhotoVisible,
     };
     if (editingMemberId) {
-      updateMember(editingMemberId, payload);
+      const ok = await updateMember(editingMemberId, payload);
+      if (!ok) return;
       showToast('সদস্য আপডেট করা হয়েছে');
     } else {
-      addMember(payload);
+      const created = await addMember(payload);
+      if (!created) return;
       showToast('সদস্য যোগ করা হয়েছে');
     }
     setMemberFormOpen(false);
@@ -431,8 +452,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('লোগো আপলোড ব্যর্থ', 'error');
       return;
     }
-    updateSettings({ logoUrl: res.dataUrl });
-    showToast('লোগো আপলোড সফল');
+    const ok = await updateSettings({ logoUrl: res.dataUrl });
+    if (ok) {
+      showToast('লোগো আপলোড সফল');
+    }
   };
 
   return (
@@ -629,12 +652,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => {
+                                    onClick={async () => {
+                                      const ok = await deleteMember(m.id);
+                                      if (!ok) return;
                                       if (isEditingThis) {
                                         setMemberFormOpen(false);
                                         setEditingMemberId(null);
                                       }
-                                      deleteMember(m.id);
                                       showToast('সদস্য মুছে ফেলা হয়েছে', 'info');
                                     }}
                                     aria-label={`${m.name} মুছুন`}
@@ -750,9 +774,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                           </div>
                           <button
                             type="button"
-                            onClick={() => {
-                              deleteNotice(n.id);
-                              showToast('নোটিশ মুছে ফেলা হয়েছে', 'info');
+                            onClick={async () => {
+                              const ok = await deleteNotice(n.id);
+                              if (ok) showToast('নোটিশ মুছে ফেলা হয়েছে', 'info');
                             }}
                             aria-label="নোটিশ মুছুন"
                             className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
@@ -839,9 +863,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                           </div>
                           <button
                             type="button"
-                            onClick={() => {
-                              deleteEvent(ev.id);
-                              showToast('ইভেন্ট মুছে ফেলা হয়েছে', 'info');
+                            onClick={async () => {
+                              const ok = await deleteEvent(ev.id);
+                              if (ok) showToast('ইভেন্ট মুছে ফেলা হয়েছে', 'info');
                             }}
                             aria-label="ইভেন্ট মুছুন"
                             className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
@@ -901,9 +925,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            updatePayment(draft);
-                            showToast(`${pm.label} তথ্য সংরক্ষিত হয়েছে`);
+                          onClick={async () => {
+                            const ok = await updatePayment(draft);
+                            if (ok) showToast(`${pm.label} তথ্য সংরক্ষিত হয়েছে`);
                           }}
                           className="px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
                         >
@@ -920,13 +944,17 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             {tab === 'notifications' ? (
               <div className="space-y-6">
                 <form
-                  onSubmit={(e) => {
+                  onSubmit={async (e) => {
                     e.preventDefault();
                     if (!ntfTitle.trim() || !ntfMsg.trim()) {
                       showToast('অনুগ্রহ করে সকল ক্ষেত্র পূরণ করুন', 'error');
                       return;
                     }
-                    addNotification({ title: ntfTitle.trim(), message: ntfMsg.trim() });
+                    const ok = await addNotification({
+                      title: ntfTitle.trim(),
+                      message: ntfMsg.trim(),
+                    });
+                    if (!ok) return;
                     setNtfTitle('');
                     setNtfMsg('');
                     showToast('নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে');
@@ -972,7 +1000,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                           </div>
                           <button
                             type="button"
-                            onClick={() => deleteNotification(n.id)}
+                            onClick={async () => {
+                              const ok = await deleteNotification(n.id);
+                              if (ok) showToast('বিজ্ঞপ্তি মুছে ফেলা হয়েছে', 'info');
+                            }}
                             aria-label="মুছুন"
                             className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
                           >
@@ -1005,7 +1036,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                           </div>
                           <button
                             type="button"
-                            onClick={() => deleteContactMessage(msg.id)}
+                            onClick={async () => {
+                              const ok = await deleteContactMessage(msg.id);
+                              if (ok) showToast('বার্তা মুছে ফেলা হয়েছে', 'info');
+                            }}
                             aria-label="বার্তা মুছুন"
                             className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
                           >
@@ -1129,14 +1163,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                 </div>
 
                 <form
-                  onSubmit={(e) => {
+                  onSubmit={async (e) => {
                     e.preventDefault();
-                    updateSettings({
+                    const ok = await updateSettings({
                       appDownloadUrl: appLink.trim(),
                       facebookUrl: fbLink.trim() || state.settings.facebookUrl,
                       designerCredit: designerCredit.trim(),
                     });
-                    showToast('লিংক সংরক্ষিত');
+                    if (ok) showToast('লিংক সংরক্ষিত হয়েছে');
                   }}
                   className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
                 >
@@ -1247,45 +1281,47 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-red-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">ডেমো ডেটা রিসেট</h2>
-                    <p className="text-xs text-slate-600">
-                      সদস্য, নোটিশ, ইভেন্ট ও কমিটি প্রাথমিক অবস্থায় ফিরিয়ে আনুন (এডমিন অ্যাকাউন্ট থাকবে)।
-                    </p>
-                  </div>
-                  {confirmReset ? (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setConfirmReset(false)}
-                        className="px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
-                      >
-                        বাতিল
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          resetAllData();
-                          setConfirmReset(false);
-                          showToast('তথ্য প্রাথমিক অবস্থায় ফিরিয়ে আনা হয়েছে', 'info');
-                        }}
-                        className="px-3 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
-                      >
-                        নিশ্চিত রিসেট
-                      </button>
+                {!isCloudSynced ? (
+                  <div className="rounded-xl border border-red-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">ডেমো ডেটা রিসেট</h2>
+                      <p className="text-xs text-slate-600">
+                        সদস্য, নোটিশ, ইভেন্ট ও কমিটি প্রাথমিক অবস্থায় ফিরিয়ে আনুন (এডমিন অ্যাকাউন্ট থাকবে)।
+                      </p>
                     </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmReset(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-red-700 border border-red-200 bg-red-50 rounded-lg hover:bg-red-100 whitespace-nowrap cursor-pointer self-start sm:self-auto"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>রিসেট করুন</span>
-                    </button>
-                  )}
-                </div>
+                    {confirmReset ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmReset(false)}
+                          className="px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                        >
+                          বাতিল
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetAllData();
+                            setConfirmReset(false);
+                            showToast('তথ্য প্রাথমিক অবস্থায় ফিরিয়ে আনা হয়েছে', 'info');
+                          }}
+                          className="px-3 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
+                        >
+                          নিশ্চিত রিসেট
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReset(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-red-700 border border-red-200 bg-red-50 rounded-lg hover:bg-red-100 whitespace-nowrap cursor-pointer self-start sm:self-auto"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>রিসেট করুন</span>
+                      </button>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
