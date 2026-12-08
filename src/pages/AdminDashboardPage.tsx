@@ -343,13 +343,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     showToast('PDF ফাইল সংযুক্ত হয়েছে');
   };
 
-  const saveNotice = (e: React.FormEvent) => {
+  const saveNotice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nTitle.trim() || !nDate.trim()) {
       showToast('অনুগ্রহ করে শিরোনাম ও তারিখ পূরণ করুন', 'error');
       return;
     }
-    addNotice({
+    const ok = await addNotice({
       title: nTitle.trim(),
       description: nDesc.trim() || 'বিস্তারিত তথ্যের জন্য সংযুক্ত ফাইল দেখুন।',
       date: nDate,
@@ -358,6 +358,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       pdfName: nPdfName,
       pdfDataUrl: nPdfData,
     });
+    if (!ok) return;
     setNTitle('');
     setNDesc('');
     setNTime('');
@@ -368,19 +369,20 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     showToast('নতুন নোটিশ যোগ করা হয়েছে');
   };
 
-  const saveEvent = (e: React.FormEvent) => {
+  const saveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!eTitle.trim() || !eDate.trim()) {
       showToast('অনুগ্রহ করে ইভেন্টের নাম ও তারিখ পূরণ করুন', 'error');
       return;
     }
-    addEvent({
+    const ok = await addEvent({
       title: eTitle.trim(),
       description: eDesc.trim() || 'সকল সদস্যের উপস্থিতি কাম্য।',
       date: eDate,
       time: eTime.trim() || 'বিকাল ৪:০০ মিনিট',
       location: eLoc.trim() || 'ঢাকা',
     });
+    if (!ok) return;
     setETitle('');
     setEDesc('');
     setETime('');

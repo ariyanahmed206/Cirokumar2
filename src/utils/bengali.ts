@@ -283,8 +283,8 @@ export function readPdfFile(file: File): Promise<{ ok: true; dataUrl: string; na
       resolve({ ok: false, error: 'শুধুমাত্র PDF ফাইল আপলোড করুন' });
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      resolve({ ok: false, error: 'PDF ফাইলের সাইজ ৮ MB এর কম হতে হবে' });
+    if (file.size > 3 * 1024 * 1024) {
+      resolve({ ok: false, error: 'PDF ফাইলের সাইজ ৩ MB এর কম হতে হবে' });
       return;
     }
     const reader = new FileReader();

@@ -32,12 +32,12 @@ interface StoreContextValue {
   deleteMember: (id: string) => Promise<void>;
 
   // Notices
-  addNotice: (data: Omit<NoticeItem, 'id'>) => Promise<void>;
-  deleteNotice: (id: string) => Promise<void>;
+  addNotice: (data: Omit<NoticeItem, 'id'>) => Promise<boolean>;
+  deleteNotice: (id: string) => Promise<boolean>;
 
   // Events
-  addEvent: (data: Omit<EventItem, 'id' | 'rsvpCount'>) => Promise<void>;
-  deleteEvent: (id: string) => Promise<void>;
+  addEvent: (data: Omit<EventItem, 'id' | 'rsvpCount'>) => Promise<boolean>;
+  deleteEvent: (id: string) => Promise<boolean>;
   toggleEventRsvp: (id: string) => Promise<void>;
 
   // Committees
@@ -153,6 +153,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     return headers;
   }, []);
+
+  const reportAdminError = useCallback(
+    async (res: Response, fallbackMsg: string) => {
+      if (res.status === 401) {
+        adminTokenRef.current = null;
+        setCurrentAdmin(null);
+        showToast('এডমিন সেশন শেষ হয়েছে — অনুগ্রহ করে পুনরায় লগইন করুন', 'error');
+        return;
+      }
+      if (res.status === 413) {
+        showToast('ফাইলটি অনেক বড় (সর্বোচ্চ ৩ MB PDF দিন)', 'error');
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      showToast(body.error || fallbackMsg, 'error');
+    },
+    [showToast],
+  );
 
   const refreshFromServer = useCallback(async () => {
     try {
@@ -308,15 +326,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addNotice = useCallback(
-    async (data: Omit<NoticeItem, 'id'>) => {
+    async (data: Omit<NoticeItem, 'id'>): Promise<boolean> => {
       if (isCloudSynced) {
-        await fetch('/api/notices', {
+        const res = await fetch('/api/notices', {
           method: 'POST',
           headers: authHeaders(),
           body: JSON.stringify(data),
         });
+        if (!res.ok) {
+          await reportAdminError(res, 'নোটিশ যোগ করা যায়নি');
+          return false;
+        }
         await refreshFromServer();
-        return;
+        return true;
       }
       const newNotice: NoticeItem = { ...data, id: generateId('not') };
       setState((prev) => ({
@@ -334,38 +356,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...prev.notifications,
         ],
       }));
+      return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
   const deleteNotice = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<boolean> => {
       if (isCloudSynced) {
-        await fetch(`/api/notices/${encodeURIComponent(id)}`, {
+        const res = await fetch(`/api/notices/${encodeURIComponent(id)}`, {
           method: 'DELETE',
           headers: authHeaders(),
         });
+        if (!res.ok) {
+          await reportAdminError(res, 'নোটিশ মুছে ফেলা যায়নি');
+          return false;
+        }
         await refreshFromServer();
-        return;
+        return true;
       }
       setState((prev) => ({
         ...prev,
         notices: prev.notices.filter((n) => n.id !== id),
       }));
+      return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
   const addEvent = useCallback(
-    async (data: Omit<EventItem, 'id' | 'rsvpCount'>) => {
+    async (data: Omit<EventItem, 'id' | 'rsvpCount'>): Promise<boolean> => {
       if (isCloudSynced) {
-        await fetch('/api/events', {
+        const res = await fetch('/api/events', {
           method: 'POST',
           headers: authHeaders(),
           body: JSON.stringify(data),
         });
+        if (!res.ok) {
+          await reportAdminError(res, 'ইভেন্ট যোগ করা যায়নি');
+          return false;
+        }
         await refreshFromServer();
-        return;
+        return true;
       }
       const newEvent: EventItem = { ...data, id: generateId('evt'), rsvpCount: 1 };
       setState((prev) => ({
@@ -383,27 +415,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...prev.notifications,
         ],
       }));
+      return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
   const deleteEvent = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<boolean> => {
       if (isCloudSynced) {
-        await fetch(`/api/events/${encodeURIComponent(id)}`, {
+        const res = await fetch(`/api/events/${encodeURIComponent(id)}`, {
           method: 'DELETE',
           headers: authHeaders(),
         });
+        if (!res.ok) {
+          await reportAdminError(res, 'ইভেন্ট মুছে ফেলা যায়নি');
+          return false;
+        }
         await refreshFromServer();
-        return;
+        return true;
       }
       setState((prev) => ({
         ...prev,
         events: prev.events.filter((e) => e.id !== id),
         rsvpEventIds: prev.rsvpEventIds.filter((eid) => eid !== id),
       }));
+      return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
   const toggleEventRsvp = useCallback(

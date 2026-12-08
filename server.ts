@@ -8,12 +8,19 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
-
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
 const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
+// Keep session tokens valid across Vercel serverless cold starts/instances
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET || '').trim() ||
+  (SUPABASE_SERVICE_ROLE_KEY
+    ? crypto
+        .createHmac('sha256', SUPABASE_SERVICE_ROLE_KEY)
+        .update('cksb-admin-session-v1')
+        .digest('hex')
+    : crypto.randomBytes(32).toString('hex'));
+const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
 const supabase: SupabaseClient | null =
   SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
@@ -516,6 +523,7 @@ app.post('/api/notices', requireSupabase, requireAdmin, async (req, res) => {
     .select()
     .single();
   if (error) {
+    console.error('Notice insert error:', error.code, error.message);
     res.status(500).json({ error: 'নোটিশ যোগ করা যায়নি' });
     return;
   }
