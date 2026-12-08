@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
+import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 
 interface LayoutProps {
   currentPath: string;
@@ -103,8 +104,9 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action (desktop) + mobile menu button */}
+          {/* Zone 3: 1 primary action (desktop) + optional PWA install + mobile menu button */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" className="hidden lg:inline-flex min-h-[40px]" />
             <button
               type="button"
               onClick={() => navigate('/biodata')}
@@ -152,6 +154,9 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
                 </a>
               );
             })}
+            <div className="pt-2 border-t border-slate-100">
+              <PWAInstallButton variant="mobile" />
+            </div>
             {state.settings.appDownloadUrl ? (
               <a
                 href={state.settings.appDownloadUrl}
@@ -186,8 +191,9 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
               <p className="text-sm leading-relaxed text-slate-600 max-w-sm">
                 যারা স্বাধীনতাকে ভালোবাসেন, তাদের জন্য একটি বিশেষ প্ল্যাটফর্ম। প্রতিষ্ঠিত ২০২৫ সালে — অবিবাহিত ও চিরকুমার থাকার অঙ্গীকারে আবদ্ধ একটি সৌহার্দ্যপূর্ণ সংগঠন।
               </p>
-              {state.settings.appDownloadUrl ? (
-                <div className="pt-1">
+              <div className="pt-2 flex flex-wrap items-center gap-3">
+                <PWAInstallButton variant="footer" />
+                {state.settings.appDownloadUrl ? (
                   <a
                     href={state.settings.appDownloadUrl}
                     target="_blank"
@@ -197,8 +203,8 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
                     <Download className="w-4 h-4" />
                     <span>ডাউনলোড অ্যাপ</span>
                   </a>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
 
             <div className="md:col-span-3 space-y-3">
@@ -334,6 +340,7 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
           </div>
         ))}
       </div>
+      <OfflineIndicator />
     </div>
   );
 }

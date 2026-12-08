@@ -322,7 +322,8 @@ export function HomePage({ navigate }: HomePageProps) {
               {recentNotices.map((notice) => (
                 <div
                   key={notice.id}
-                  className="p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                  onClick={() => setActiveNotice(notice)}
+                  className="group p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors cursor-pointer"
                 >
                   <div className="space-y-1.5 max-w-3xl">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
@@ -340,13 +341,17 @@ export function HomePage({ navigate }: HomePageProps) {
                         </>
                       ) : null}
                     </div>
-                    <h3 className="text-lg font-semibold text-slate-900">{notice.title}</h3>
-                    <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">
-                      {notice.description}
-                    </p>
+                    <h3 className="text-lg font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+                      {notice.title}
+                    </h3>
+                    {notice.description?.trim() ? (
+                      <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed whitespace-pre-line break-words">
+                        {notice.description}
+                      </p>
+                    ) : null}
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-3 shrink-0" onClick={(e) => e.stopPropagation()}>
                     <button
                       type="button"
                       onClick={() => setActiveNotice(notice)}
@@ -465,9 +470,20 @@ export function HomePage({ navigate }: HomePageProps) {
               </h3>
             </div>
 
-            <p className="text-sm sm:text-base text-slate-700 leading-relaxed whitespace-pre-line">
-              {activeNotice.description}
-            </p>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2 max-h-[50vh] overflow-y-auto">
+              <p className="text-xs font-semibold text-slate-500">বিবরণ</p>
+              {activeNotice.description?.trim() ? (
+                <p className="text-sm sm:text-base text-slate-800 leading-relaxed whitespace-pre-line break-words">
+                  {activeNotice.description}
+                </p>
+              ) : (
+                <p className="text-sm text-slate-500 italic">
+                  {activeNotice.pdfName
+                    ? 'এই নোটিশের বিস্তারিত তথ্য সংযুক্ত PDF ফাইলে রয়েছে।'
+                    : 'এই নোটিশের কোনো অতিরিক্ত বিবরণ যুক্ত করা হয়নি।'}
+                </p>
+              )}
+            </div>
 
             <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <button

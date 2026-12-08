@@ -4,6 +4,7 @@ import {
   Loader2,
   Printer,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   Upload,
@@ -331,6 +332,71 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
     window.print();
   };
 
+  const handleShareCard = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const safeNo = member.memberNo.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const filename = `CKS_ID_${safeNo || member.id}.png`;
+    const profileUrl = `${window.location.origin}/#/member/${encodeURIComponent(member.id)}`;
+    const shareTitle = `${member.name} — ডিজিটাল আইডি কার্ড`;
+    const shareText = `${member.name} (${member.memberNo}) — চিরকুমার সংঘ বাংলাদেশ`;
+
+    try {
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png'),
+      );
+
+      if (blob && typeof File !== 'undefined') {
+        const file = new File([blob], filename, { type: 'image/png' });
+        if (
+          typeof navigator.canShare === 'function' &&
+          navigator.canShare({ files: [file] }) &&
+          typeof navigator.share === 'function'
+        ) {
+          await navigator.share({
+            files: [file],
+            title: shareTitle,
+            text: shareText,
+          });
+          setStatusNote('আইডি কার্ড সফলভাবে শেয়ার করা হয়েছে।');
+          return;
+        }
+      }
+
+      if (typeof navigator.share === 'function') {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: profileUrl,
+        });
+        setStatusNote('প্রোফাইল লিংক শেয়ার করা হয়েছে।');
+        return;
+      }
+
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(profileUrl);
+        setStatusNote('প্রোফাইল লিংক কপি হয়েছে — কার্ডের ছবি শেয়ার করতে ডাউনলোড বাটন ব্যবহার করুন।');
+      } else {
+        handleDownloadPng();
+        setStatusNote('ব্রাউজারে সরাসরি শেয়ার সমর্থিত নয় — কার্ডের ছবি ডাউনলোড করা হয়েছে।');
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(profileUrl);
+          setStatusNote('প্রোফাইল লিংক কপি হয়েছে — ছবি শেয়ার করতে ডাউনলোড করুন।');
+          return;
+        }
+      } catch {
+        // fall through
+      }
+      setStatusNote('শেয়ার করা যায়নি — ডাউনলোড বাটন দিয়ে কার্ড সংরক্ষণ করে শেয়ার করুন।');
+    }
+  };
+
   const handleLocalUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -504,25 +570,34 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
               </div>
             ) : null}
 
-            {/* Download & Print Buttons */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            {/* Download, Print & Share Buttons */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={!templateImg || loadingCrop}
                 onClick={handleDownloadPng}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
-                <Download className="w-4 h-4" />
-                <span>আইডি কার্ড ডাউনলোড</span>
+                <Download className="w-4 h-4 shrink-0" />
+                <span>ডাউনলোড</span>
               </button>
               <button
                 type="button"
                 disabled={!templateImg || loadingCrop}
                 onClick={handlePrintCard}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
-                <Printer className="w-4 h-4" />
+                <Printer className="w-4 h-4 shrink-0" />
                 <span>প্রিন্ট করুন</span>
+              </button>
+              <button
+                type="button"
+                disabled={!templateImg || loadingCrop}
+                onClick={handleShareCard}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>শেয়ার করুন</span>
               </button>
             </div>
           </div>

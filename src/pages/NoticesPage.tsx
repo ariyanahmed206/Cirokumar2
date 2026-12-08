@@ -53,7 +53,11 @@ export function NoticesPage() {
         ) : (
           <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-200">
             {filtered.map((notice) => (
-              <article key={notice.id} className="p-6 space-y-3 hover:bg-slate-50/70 transition-colors">
+              <article
+                key={notice.id}
+                onClick={() => setSelected(notice)}
+                className="group p-6 space-y-3 hover:bg-slate-50/70 transition-colors cursor-pointer"
+              >
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
                   <span>{formatBnDate(notice.date)}</span>
                   {notice.time ? (
@@ -79,12 +83,19 @@ export function NoticesPage() {
                   ) : null}
                 </div>
 
-                <h2 className="text-xl font-bold text-slate-900">{notice.title}</h2>
-                <p className="text-sm sm:text-base text-slate-600 leading-relaxed whitespace-pre-line line-clamp-3">
-                  {notice.description}
-                </p>
+                <h2 className="text-xl font-bold text-slate-900 group-hover:text-blue-700 transition-colors">
+                  {notice.title}
+                </h2>
+                {notice.description?.trim() ? (
+                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed whitespace-pre-line break-words line-clamp-3">
+                    {notice.description}
+                  </p>
+                ) : null}
 
-                <div className="pt-2 flex flex-wrap items-center gap-3">
+                <div
+                  className="pt-2 flex flex-wrap items-center gap-3"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   <button
                     type="button"
                     onClick={() => setSelected(notice)}
@@ -143,9 +154,20 @@ export function NoticesPage() {
               </h3>
             </div>
 
-            <p className="text-sm sm:text-base text-slate-700 leading-relaxed whitespace-pre-line">
-              {selected.description}
-            </p>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+              <p className="text-xs font-semibold text-slate-500">বিবরণ</p>
+              {selected.description?.trim() ? (
+                <p className="text-sm sm:text-base text-slate-800 leading-relaxed whitespace-pre-line break-words">
+                  {selected.description}
+                </p>
+              ) : (
+                <p className="text-sm text-slate-500 italic">
+                  {selected.pdfName
+                    ? 'এই নোটিশের বিস্তারিত তথ্য সংযুক্ত PDF ফাইলে রয়েছে।'
+                    : 'এই নোটিশের কোনো অতিরিক্ত বিবরণ যুক্ত করা হয়নি।'}
+                </p>
+              )}
+            </div>
 
             <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <button
