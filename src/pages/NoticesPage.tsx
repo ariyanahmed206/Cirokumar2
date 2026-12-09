@@ -1,13 +1,66 @@
-import { useMemo, useState } from 'react';
-import { Calendar, Clock, Download, FileText, MapPin, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Calendar,
+  Clock,
+  Download,
+  Eye,
+  FileText,
+  Image as ImageIcon,
+  MapPin,
+  Search,
+  Share2,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { formatBnDate, toBnDigits, triggerNoticeDownload } from '../utils/bengali';
+import {
+  formatBnDate,
+  toBnDigits,
+  triggerImageDownload,
+  triggerNoticeDownload,
+} from '../utils/bengali';
 import { NoticeItem } from '../types';
+import { ResilientImage } from '../components/ResilientImage';
+import { AttachmentPreviewModal, ShareModal } from '../components/ShareAndPreview';
 
-export function NoticesPage() {
-  const { state } = useStore();
+interface NoticesPageProps {
+  selectedNoticeId?: string;
+  navigate?: (path: string) => void;
+}
+
+export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
+  const { state, isBootstrapping } = useStore();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<NoticeItem | null>(null);
+  const [shareTarget, setShareTarget] = useState<NoticeItem | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<NoticeItem | null>(null);
+
+  useEffect(() => {
+    if (!selectedNoticeId) {
+      setSelected(null);
+      return;
+    }
+    const found = state.notices.find((n) => n.id === selectedNoticeId) || null;
+    setSelected(found);
+  }, [selectedNoticeId, state.notices]);
+
+  useEffect(() => {
+    if (selected?.title) {
+      document.title = `${selected.title} — চিরকুমার সংঘ বাংলাদেশ`;
+    }
+  }, [selected]);
+
+  const openNotice = (notice: NoticeItem) => {
+    setSelected(notice);
+    if (navigate) {
+      navigate(`/notices/${encodeURIComponent(notice.id)}`);
+    }
+  };
+
+  const closeNotice = () => {
+    setSelected(null);
+    if (navigate && selectedNoticeId) {
+      navigate('/notices');
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -19,6 +72,18 @@ export function NoticesPage() {
         (n.location || '').toLowerCase().includes(q),
     );
   }, [state.notices, query]);
+
+  const getNoticeShareUrl = (notice: NoticeItem) =>
+    `${window.location.origin}/notices/${encodeURIComponent(notice.id)}`;
+
+  const getNoticePdfInlineUrl = (notice: NoticeItem) => {
+    if (notice.pdfDataUrl) return notice.pdfDataUrl;
+    if (notice.pdfName) return `/api/notices/${encodeURIComponent(notice.id)}/pdf?inline=1`;
+    return undefined;
+  };
+
+  const hasAttachment = (notice: NoticeItem) =>
+    Boolean(notice.imageUrl || notice.pdfName || notice.pdfDataUrl);
 
   return (
     <section className="py-12 lg:py-16">
@@ -46,6 +111,19 @@ export function NoticesPage() {
           </div>
         </div>
 
+        {selectedNoticeId && !selected && !isBootstrapping ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-amber-900">এই লিংকের নোটিশটি খুঁজে পাওয়া যায়নি বা মুছে ফেলা হয়েছে।</p>
+            <button
+              type="button"
+              onClick={closeNotice}
+              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+            >
+              সকল নোটিশ দেখুন
+            </button>
+          </div>
+        ) : null}
+
         {filtered.length === 0 ? (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-12 text-center text-sm text-slate-600">
             কোনো নোটিশ পাওয়া যায়নি
@@ -55,7 +133,7 @@ export function NoticesPage() {
             {filtered.map((notice) => (
               <article
                 key={notice.id}
-                onClick={() => setSelected(notice)}
+                onClick={() => openNotice(notice)}
                 className="group p-6 space-y-3 hover:bg-slate-50/70 transition-colors cursor-pointer"
               >
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
@@ -81,35 +159,75 @@ export function NoticesPage() {
                       </span>
                     </>
                   ) : null}
+                  {notice.imageUrl ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        ছবি সংযুক্ত
+                      </span>
+                    </>
+                  ) : null}
                 </div>
 
-                <h2 className="text-xl font-bold text-slate-900 group-hover:text-blue-700 transition-colors">
-                  {notice.title}
-                </h2>
-                {notice.description?.trim() ? (
-                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed whitespace-pre-line break-words line-clamp-3">
-                    {notice.description}
-                  </p>
-                ) : null}
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <h2 className="text-xl font-bold text-slate-900 group-hover:text-blue-700 transition-colors">
+                      {notice.title}
+                    </h2>
+                    {notice.description?.trim() ? (
+                      <p className="text-sm sm:text-base text-slate-600 leading-relaxed whitespace-pre-line break-words line-clamp-3">
+                        {notice.description}
+                      </p>
+                    ) : null}
+                  </div>
+                  {notice.imageUrl ? (
+                    <div className="w-full sm:w-36 aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                      <ResilientImage
+                        src={notice.imageUrl}
+                        alt={notice.title}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : null}
+                </div>
 
                 <div
-                  className="pt-2 flex flex-wrap items-center gap-3"
+                  className="pt-2 flex flex-wrap items-center gap-2.5"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"
-                    onClick={() => setSelected(notice)}
+                    onClick={() => openNotice(notice)}
                     className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     বিস্তারিত দেখুন
                   </button>
+                  {hasAttachment(notice) ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTarget(notice)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>প্রিভিউ</span>
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => triggerNoticeDownload(notice)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>ডাউনলোড করুন</span>
+                    <span>ডাউনলোড</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShareTarget(notice)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>শেয়ার</span>
                   </button>
                 </div>
               </article>
@@ -118,16 +236,17 @@ export function NoticesPage() {
         )}
       </div>
 
+      {/* Notice Detail Modal */}
       {selected ? (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="notice-modal-title"
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setSelected(null)}
+          onClick={closeNotice}
         >
           <div
-            className="bg-white rounded-xl border border-slate-200 max-w-xl w-full p-6 sm:p-8 space-y-5 shadow-lg max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full p-6 sm:p-8 space-y-5 shadow-lg max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="space-y-2">
@@ -154,6 +273,19 @@ export function NoticesPage() {
               </h3>
             </div>
 
+            {selected.imageUrl ? (
+              <div
+                onClick={() => setPreviewTarget(selected)}
+                className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-zoom-in"
+              >
+                <ResilientImage
+                  src={selected.imageUrl}
+                  alt={selected.title}
+                  className="w-full max-h-72 object-contain mx-auto bg-slate-50"
+                />
+              </div>
+            ) : null}
+
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
               <p className="text-xs font-semibold text-slate-500">বিবরণ</p>
               {selected.description?.trim() ? (
@@ -169,18 +301,52 @@ export function NoticesPage() {
               )}
             </div>
 
-            <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {hasAttachment(selected) ? (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTarget(selected)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>প্রিভিউ দেখুন</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => triggerNoticeDownload(selected)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{selected.pdfName ? 'PDF ডাউনলোড' : selected.imageUrl ? 'ছবি ডাউনলোড' : 'ডাউনলোড'}</span>
+                </button>
+
+                {selected.pdfName && selected.imageUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => triggerImageDownload(selected.imageUrl!, selected.title)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-white rounded-lg hover:bg-blue-50 cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>ছবি ডাউনলোড</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => setShareTarget(selected)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-emerald-700 border border-emerald-200 bg-emerald-50 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>শেয়ার করুন</span>
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => triggerNoticeDownload(selected)}
-                className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{selected.pdfName ? `ডাউনলোড (${selected.pdfName})` : 'ডাউনলোড করুন'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
+                onClick={closeNotice}
                 className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
               >
                 বন্ধ করুন
@@ -189,6 +355,33 @@ export function NoticesPage() {
           </div>
         </div>
       ) : null}
+
+      <ShareModal
+        isOpen={Boolean(shareTarget)}
+        onClose={() => setShareTarget(null)}
+        title={shareTarget?.title || ''}
+        summary={shareTarget?.description?.slice(0, 140)}
+        url={shareTarget ? getNoticeShareUrl(shareTarget) : ''}
+      />
+
+      <AttachmentPreviewModal
+        isOpen={Boolean(previewTarget)}
+        onClose={() => setPreviewTarget(null)}
+        title={previewTarget?.title || ''}
+        imageUrl={previewTarget?.imageUrl}
+        pdfUrl={previewTarget ? getNoticePdfInlineUrl(previewTarget) : undefined}
+        pdfName={previewTarget?.pdfName}
+        onDownloadImage={
+          previewTarget?.imageUrl
+            ? () => triggerImageDownload(previewTarget.imageUrl!, previewTarget.title)
+            : undefined
+        }
+        onDownloadPdf={
+          previewTarget && (previewTarget.pdfName || previewTarget.pdfDataUrl)
+            ? () => triggerNoticeDownload({ ...previewTarget, imageUrl: undefined })
+            : undefined
+        }
+      />
     </section>
   );
 }

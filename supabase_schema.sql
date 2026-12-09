@@ -36,6 +36,8 @@ create table if not exists public.events (
   time text not null default '',
   location text not null default '',
   image_url text,
+  pdf_name text,
+  pdf_data_url text,
   rsvp_count integer not null default 0 check (rsvp_count >= 0),
   created_at timestamptz not null default now()
 );
@@ -47,8 +49,21 @@ create table if not exists public.notices (
   date text not null,
   time text,
   location text,
+  image_url text,
   pdf_name text,
   pdf_data_url text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.news (
+  id text primary key,
+  title text not null,
+  summary text not null default '',
+  content text not null default '',
+  category text not null default 'সংবাদ',
+  author text not null default '',
+  image_url text,
+  published_at text not null,
   created_at timestamptz not null default now()
 );
 
@@ -113,12 +128,16 @@ create table if not exists public.moderator_activities (
 -- Safe idempotent upgrades for existing databases
 alter table public.admins add column if not exists role text not null default 'admin';
 alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
+alter table public.notices add column if not exists image_url text;
+alter table public.events add column if not exists pdf_name text;
+alter table public.events add column if not exists pdf_data_url text;
 
 -- Indexes for fast 500+ member search & sorting
 create index if not exists idx_members_area on public.members (area);
 create index if not exists idx_members_created_at on public.members (created_at desc);
 create index if not exists idx_notices_created_at on public.notices (created_at desc);
 create index if not exists idx_events_created_at on public.events (created_at desc);
+create index if not exists idx_news_created_at on public.news (created_at desc);
 create index if not exists idx_mod_activities_created_at on public.moderator_activities (created_at desc);
 
 -- Enable Row Level Security (RLS) on every table.
@@ -128,6 +147,7 @@ alter table public.members enable row level security;
 alter table public.committees enable row level security;
 alter table public.events enable row level security;
 alter table public.notices enable row level security;
+alter table public.news enable row level security;
 alter table public.notifications enable row level security;
 alter table public.payments enable row level security;
 alter table public.contact_messages enable row level security;

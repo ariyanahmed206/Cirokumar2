@@ -1,9 +1,25 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Download, MapPin, Clock } from 'lucide-react';
+import {
+  ArrowRight,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Download,
+  Eye,
+  MapPin,
+  Share2,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ASSETS, OFFICIAL_SLOGANS, ORGANIZATION_RULES } from '../data/seed';
-import { formatBnDate, toBnDigits, triggerNoticeDownload } from '../utils/bengali';
+import {
+  formatBnDate,
+  toBnDigits,
+  triggerImageDownload,
+  triggerNoticeDownload,
+} from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
+import { AttachmentPreviewModal, ShareModal } from '../components/ShareAndPreview';
 import { NoticeItem } from '../types';
 
 interface HomePageProps {
@@ -15,6 +31,8 @@ export function HomePage({ navigate }: HomePageProps) {
   const [sloganIndex, setSloganIndex] = useState(0);
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
+  const [shareNotice, setShareNotice] = useState<NoticeItem | null>(null);
+  const [previewNotice, setPreviewNotice] = useState<NoticeItem | null>(null);
 
   const heroSlides =
     state.settings.heroImages && state.settings.heroImages.length > 0
@@ -39,6 +57,16 @@ export function HomePage({ navigate }: HomePageProps) {
 
   const recentEvents = state.events.slice(0, 3);
   const recentNotices = state.notices.slice(0, 3);
+  const recentNews = (state.news || []).slice(0, 3);
+
+  const hasNoticeAttachment = (notice: NoticeItem) =>
+    Boolean(notice.imageUrl || notice.pdfName || notice.pdfDataUrl);
+
+  const getNoticePdfInlineUrl = (notice: NoticeItem) => {
+    if (notice.pdfDataUrl) return notice.pdfDataUrl;
+    if (notice.pdfName) return `/api/notices/${encodeURIComponent(notice.id)}/pdf?inline=1`;
+    return undefined;
+  };
 
   return (
     <div>
@@ -63,7 +91,7 @@ export function HomePage({ navigate }: HomePageProps) {
                   চিরকুমার সংঘ এর অফিসিয়াল ওয়েবসাইটে আপনাকে স্বাগতম। যারা স্বাধীনতাকে ভালোবাসেন, তাদের জন্য একটি বিশেষ প্ল্যাটফর্ম।
                 </p>
 
-                {/* Rotating Official Slogan Box — clean hairline border, zero thick left bar */}
+                {/* Rotating Official Slogan Box */}
                 <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-5">
                   <div className="flex items-center justify-between gap-4 mb-2">
                     <span className="text-xs font-medium text-slate-500">
@@ -164,7 +192,7 @@ export function HomePage({ navigate }: HomePageProps) {
         </div>
       </section>
 
-      {/* Full-Width 4-Column KPI Strip directly below hero split */}
+      {/* Full-Width 4-Column KPI Strip */}
       <section className="border-b border-slate-200 bg-slate-50">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
@@ -249,7 +277,7 @@ export function HomePage({ navigate }: HomePageProps) {
               {recentEvents.map((evt) => (
                 <article
                   key={evt.id}
-                  onClick={() => navigate('/events')}
+                  onClick={() => navigate(`/events/${encodeURIComponent(evt.id)}`)}
                   className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
                 >
                   <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
@@ -290,8 +318,75 @@ export function HomePage({ navigate }: HomePageProps) {
         </div>
       </section>
 
+      {/* Recent News Section */}
+      {recentNews.length > 0 ? (
+        <section className="py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+              <div>
+                <p className="text-xs font-medium text-blue-700 mb-1.5">সংবাদ ও প্রতিবেদন</p>
+                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  সাম্প্রতিক নিউজ
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/news')}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800 hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+              >
+                <span>
+                  সকল নিউজ দেখুন
+                  {state.news.length > 3 ? ` (${toBnDigits(state.news.length)})` : ''}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {recentNews.map((post) => (
+                <article
+                  key={post.id}
+                  onClick={() => navigate(`/news/${encodeURIComponent(post.id)}`)}
+                  className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
+                >
+                  <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                    <ResilientImage
+                      src={post.imageUrl || ASSETS.hero}
+                      alt={post.title}
+                      fallbackLabel={post.title}
+                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                    />
+                  </div>
+                  <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+                        <span className="font-semibold text-blue-700">{post.category || 'সংবাদ'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatBnDate(post.publishedAt)}</span>
+                      </div>
+                      <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2">
+                        {post.title}
+                      </h3>
+                      <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
+                        {post.summary || post.content}
+                      </p>
+                    </div>
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                      <span className="truncate pr-3">{post.author || 'সংবাদ ডেস্ক'}</span>
+                      <span className="font-semibold text-blue-700 whitespace-nowrap shrink-0">
+                        পুরোটা পড়ুন →
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : null}
+
       {/* Recent Notices */}
-      <section className="py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
+      <section className={`py-16 lg:py-20 ${recentNews.length > 0 ? 'bg-white' : 'bg-slate-50'} border-b border-slate-200`}>
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
             <div>
@@ -368,7 +463,7 @@ export function HomePage({ navigate }: HomePageProps) {
       </section>
 
       {/* Organization Rules — Editorial 2-column layout */}
-      <section className="py-16 lg:py-20 bg-white border-b border-slate-200">
+      <section className="py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
             <div className="lg:col-span-4 space-y-5">
@@ -443,7 +538,7 @@ export function HomePage({ navigate }: HomePageProps) {
           onClick={() => setActiveNotice(null)}
         >
           <div
-            className="bg-white rounded-xl border border-slate-200 max-w-xl w-full p-6 sm:p-8 space-y-5 shadow-lg"
+            className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full p-6 sm:p-8 space-y-5 shadow-lg max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="space-y-2">
@@ -470,7 +565,20 @@ export function HomePage({ navigate }: HomePageProps) {
               </h3>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2 max-h-[50vh] overflow-y-auto">
+            {activeNotice.imageUrl ? (
+              <div
+                onClick={() => setPreviewNotice(activeNotice)}
+                className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-zoom-in"
+              >
+                <ResilientImage
+                  src={activeNotice.imageUrl}
+                  alt={activeNotice.title}
+                  className="w-full max-h-64 object-contain mx-auto bg-slate-50"
+                />
+              </div>
+            ) : null}
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2 max-h-[40vh] overflow-y-auto">
               <p className="text-xs font-semibold text-slate-500">বিবরণ</p>
               {activeNotice.description?.trim() ? (
                 <p className="text-sm sm:text-base text-slate-800 leading-relaxed whitespace-pre-line break-words">
@@ -485,15 +593,43 @@ export function HomePage({ navigate }: HomePageProps) {
               )}
             </div>
 
-            <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => triggerNoticeDownload(activeNotice)}
-                className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{activeNotice.pdfName ? 'PDF ডাউনলোড করুন' : 'ডাউনলোড করুন'}</span>
-              </button>
+            <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {hasNoticeAttachment(activeNotice) ? (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewNotice(activeNotice)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>প্রিভিউ দেখুন</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => triggerNoticeDownload(activeNotice)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {activeNotice.pdfName
+                      ? 'PDF ডাউনলোড'
+                      : activeNotice.imageUrl
+                        ? 'ছবি ডাউনলোড'
+                        : 'ডাউনলোড'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShareNotice(activeNotice)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-emerald-700 border border-emerald-200 bg-emerald-50 rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>শেয়ার করুন</span>
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveNotice(null)}
@@ -505,6 +641,37 @@ export function HomePage({ navigate }: HomePageProps) {
           </div>
         </div>
       ) : null}
+
+      <ShareModal
+        isOpen={Boolean(shareNotice)}
+        onClose={() => setShareNotice(null)}
+        title={shareNotice?.title || ''}
+        summary={shareNotice?.description?.slice(0, 140)}
+        url={
+          shareNotice
+            ? `${window.location.origin}/notices/${encodeURIComponent(shareNotice.id)}`
+            : ''
+        }
+      />
+
+      <AttachmentPreviewModal
+        isOpen={Boolean(previewNotice)}
+        onClose={() => setPreviewNotice(null)}
+        title={previewNotice?.title || ''}
+        imageUrl={previewNotice?.imageUrl}
+        pdfUrl={previewNotice ? getNoticePdfInlineUrl(previewNotice) : undefined}
+        pdfName={previewNotice?.pdfName}
+        onDownloadImage={
+          previewNotice?.imageUrl
+            ? () => triggerImageDownload(previewNotice.imageUrl!, previewNotice.title)
+            : undefined
+        }
+        onDownloadPdf={
+          previewNotice && (previewNotice.pdfName || previewNotice.pdfDataUrl)
+            ? () => triggerNoticeDownload({ ...previewNotice, imageUrl: undefined })
+            : undefined
+        }
+      />
     </div>
   );
 }

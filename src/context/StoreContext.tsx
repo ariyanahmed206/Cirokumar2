@@ -4,6 +4,7 @@ import {
   EventItem,
   Member,
   ModeratorActivity,
+  NewsItem,
   NoticeItem,
   NotificationItem,
   PaymentMethod,
@@ -51,6 +52,11 @@ interface StoreContextValue {
   updateEvent: (id: string, data: Partial<Omit<EventItem, 'id' | 'rsvpCount'>>) => Promise<boolean>;
   deleteEvent: (id: string) => Promise<boolean>;
   toggleEventRsvp: (id: string) => Promise<void>;
+
+  // News
+  addNews: (data: Omit<NewsItem, 'id'>) => Promise<boolean>;
+  updateNews: (id: string, data: Partial<Omit<NewsItem, 'id'>>) => Promise<boolean>;
+  deleteNews: (id: string) => Promise<boolean>;
 
   // Committees
   addCommittee: (data: Omit<Committee, 'id' | 'assignments'>) => Promise<boolean>;
@@ -153,6 +159,7 @@ const EMPTY_BOOT_STATE: StoreState = {
   committees: [],
   events: [],
   notices: [],
+  news: [],
   notifications: [],
   payments: INITIAL_STORE_STATE.payments,
   contactMessages: [],
@@ -243,6 +250,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       setIsCloudSynced(true);
       setCloudHasAdmins(Boolean(body.hasAdmins));
+      setSchemaPending(Boolean(body.schemaPending));
       setCurrentAdmin(body.currentAdmin || null);
       setCurrentRole(
         body.currentAdmin
@@ -257,6 +265,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         committees: body.data.committees || [],
         events: body.data.events || [],
         notices: body.data.notices || [],
+        news: body.data.news || [],
         notifications: (body.data.notifications || []).map((n: NotificationItem) => ({
           ...n,
           read: readIds.has(n.id),
@@ -420,7 +429,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             message: newNotice.title,
             createdAt: getTodayIso(),
             read: false,
-            link: '/notices',
+            link: `/notices/${newNotice.id}`,
           },
           ...prev.notifications,
         ],
@@ -503,7 +512,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             message: `${newEvent.title} — ${newEvent.location}`,
             createdAt: getTodayIso(),
             read: false,
-            link: '/events',
+            link: `/events/${newEvent.id}`,
           },
           ...prev.notifications,
         ],
@@ -591,6 +600,89 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [state.rsvpEventIds, isCloudSynced],
+  );
+
+  const addNews = useCallback(
+    async (data: Omit<NewsItem, 'id'>): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch('/api/news', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'নিউজ যোগ করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      const created: NewsItem = { ...data, id: generateId('nws') };
+      setState((prev) => ({
+        ...prev,
+        news: [created, ...(prev.news || [])],
+        notifications: [
+          {
+            id: generateId('ntf'),
+            title: 'নতুন নিউজ প্রকাশিত হয়েছে',
+            message: created.title,
+            createdAt: getTodayIso(),
+            read: false,
+            link: `/news/${created.id}`,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const updateNews = useCallback(
+    async (id: string, data: Partial<Omit<NewsItem, 'id'>>): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/news/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'নিউজ আপডেট করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        news: (prev.news || []).map((n) => (n.id === id ? { ...n, ...data } : n)),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const deleteNews = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/news/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'নিউজ মুছে ফেলা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        news: (prev.news || []).filter((n) => n.id !== id),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
   const addCommittee = useCallback(
@@ -1326,6 +1418,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           committees: Array.isArray(parsed.committees) ? parsed.committees : prev.committees,
           events: Array.isArray(parsed.events) ? parsed.events : prev.events,
           notices: Array.isArray(parsed.notices) ? parsed.notices : prev.notices,
+          news: Array.isArray(parsed.news) ? parsed.news : prev.news,
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : prev.notifications,
           payments: Array.isArray(parsed.payments) ? parsed.payments : prev.payments,
           contactMessages: Array.isArray(parsed.contactMessages)
@@ -1377,6 +1470,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateEvent,
         deleteEvent,
         toggleEventRsvp,
+        addNews,
+        updateNews,
+        deleteNews,
         addCommittee,
         deleteCommittee,
         assignCommitteeMember,

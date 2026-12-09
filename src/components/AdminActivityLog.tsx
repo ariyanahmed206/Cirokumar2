@@ -6,6 +6,25 @@ import { toBnDigits } from '../utils/bengali';
 
 export const SUPABASE_MIGRATION_SQL = `alter table public.admins add column if not exists role text not null default 'admin';
 alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
+alter table public.notices add column if not exists image_url text;
+alter table public.events add column if not exists pdf_name text;
+alter table public.events add column if not exists pdf_data_url text;
+
+create table if not exists public.news (
+  id text primary key,
+  title text not null,
+  summary text not null default '',
+  content text not null default '',
+  category text not null default 'সংবাদ',
+  author text not null default '',
+  image_url text,
+  published_at text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_news_created_at on public.news (created_at desc);
+alter table public.news enable row level security;
+grant all privileges on table public.news to service_role;
 
 create table if not exists public.moderator_activities (
   id text primary key,
@@ -39,6 +58,7 @@ const ENTITY_LABEL: Record<ModeratorEntityType, string> = {
   member: 'সদস্য',
   notice: 'নোটিশ',
   event: 'ইভেন্ট',
+  news: 'নিউজ',
   committee: 'কমিটি',
   committee_member: 'কমিটি সদস্য',
   notification: 'বিজ্ঞপ্তি',

@@ -58,10 +58,20 @@ export async function hashPassword(password: string): Promise<string> {
   return hash.toString(16).padStart(8, '0');
 }
 
-const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|bmp|svg|avif|heic|heif|ico|tiff?|jfif|pjpeg|pjp|apng)$/i;
 
-function compressDataUrl(dataUrl: string, maxDim = 400, quality = 0.78): Promise<string> {
+function isImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  return IMAGE_EXT_RE.test(file.name);
+}
+
+function compressDataUrl(
+  dataUrl: string,
+  maxDim = 800,
+  quality = 0.8,
+  mimeOut: 'image/jpeg' | 'image/png' = 'image/jpeg',
+): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -76,9 +86,13 @@ function compressDataUrl(dataUrl: string, maxDim = 400, quality = 0.78): Promise
         resolve(dataUrl);
         return;
       }
+      if (mimeOut === 'image/jpeg') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+      }
       ctx.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL('image/jpeg', quality);
-      resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
+      const compressed = canvas.toDataURL(mimeOut, quality);
+      resolve(compressed);
     };
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;
@@ -89,24 +103,41 @@ export function readImageFile(
   file: File,
   options?: { maxDim?: number; quality?: number },
 ): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  const maxDim = options?.maxDim ?? 400;
-  const quality = options?.quality ?? 0.78;
+  const maxDim = options?.maxDim ?? 600;
+  const quality = options?.quality ?? 0.8;
   return new Promise((resolve) => {
-    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      resolve({ ok: false, error: 'শুধুমাত্র JPG, PNG, GIF বা WebP ছবি আপলোড করুন' });
+    if (!isImageFile(file)) {
+      resolve({ ok: false, error: 'অনুগ্রহ করে একটি বৈধ ছবি ফাইল নির্বাচন করুন' });
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      resolve({ ok: false, error: 'ছবির সাইজ ৫ MB এর কম হতে হবে' });
+      resolve({ ok: false, error: 'ছবির সাইজ ১২ MB এর কম হতে হবে' });
       return;
     }
     const reader = new FileReader();
     reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        const output =
-          file.type === 'image/gif'
-            ? reader.result
-            : await compressDataUrl(reader.result, maxDim, quality);
+        const raw = reader.result;
+        const lowerType = (file.type || '').toLowerCase();
+        // Keep small animated GIFs intact; rasterize other formats (SVG/BMP/AVIF/TIFF/PNG/JPG/WebP) safely
+        if (lowerType === 'image/gif' && raw.length <= 1_400_000) {
+          resolve({ ok: true, dataUrl: raw });
+          return;
+        }
+        const mimeOut =
+          lowerType === 'image/png' || lowerType === 'image/svg+xml' ? 'image/png' : 'image/jpeg';
+        let output = await compressDataUrl(raw, maxDim, quality, mimeOut);
+        if (output.length > 1_200_000) {
+          output = await compressDataUrl(raw, Math.min(maxDim, 900), 0.72, 'image/jpeg');
+        }
+        if (
+          lowerType !== 'image/svg+xml' &&
+          output.length > raw.length &&
+          raw.length <= 1_400_000 &&
+          /^data:image\/(jpeg|jpg|png|gif|webp|bmp|avif|x-icon|tiff);base64,/i.test(raw)
+        ) {
+          output = raw;
+        }
         resolve({ ok: true, dataUrl: output });
       } else {
         resolve({ ok: false, error: 'ছবি আপলোড করতে ত্রুটি হয়েছে' });
@@ -307,6 +338,20 @@ export function readPdfFile(file: File): Promise<{ ok: true; dataUrl: string; na
   });
 }
 
+export function triggerImageDownload(imageUrl: string, baseName: string): void {
+  const link = document.createElement('a');
+  const extMatch = imageUrl.match(/^data:image\/([a-z0-9+.-]+);/i);
+  const ext = extMatch ? extMatch[1].replace('jpeg', 'jpg') : 'jpg';
+  const safeBase = baseName.replace(/[^a-zA-Z0-9\u0980-\u09FF_-]+/g, '_').slice(0, 60) || 'image';
+  link.href = imageUrl;
+  link.download = `${safeBase}.${ext}`;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 export function triggerNoticeDownload(notice: {
   id?: string;
   title: string;
@@ -314,6 +359,7 @@ export function triggerNoticeDownload(notice: {
   date: string;
   time?: string;
   location?: string;
+  imageUrl?: string;
   pdfName?: string;
   pdfDataUrl?: string;
 }): void {
@@ -332,6 +378,10 @@ export function triggerNoticeDownload(notice: {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    return;
+  }
+  if (notice.imageUrl) {
+    triggerImageDownload(notice.imageUrl, notice.title || `notice-${notice.date}`);
     return;
   }
 
@@ -357,6 +407,63 @@ export function triggerNoticeDownload(notice: {
   const url = URL.createObjectURL(blob);
   link.href = url;
   link.download = `notice-${notice.date}.txt`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function triggerEventDownload(evt: {
+  id?: string;
+  title: string;
+  description: string;
+  date: string;
+  time?: string;
+  location?: string;
+  imageUrl?: string;
+  pdfName?: string;
+  pdfDataUrl?: string;
+}): void {
+  if (evt.pdfDataUrl) {
+    const link = document.createElement('a');
+    link.href = evt.pdfDataUrl;
+    link.download = evt.pdfName || `${evt.title}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return;
+  }
+  if (evt.pdfName && evt.id) {
+    const link = document.createElement('a');
+    link.href = `/api/events/${encodeURIComponent(evt.id)}/pdf`;
+    link.download = evt.pdfName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return;
+  }
+  if (evt.imageUrl) {
+    triggerImageDownload(evt.imageUrl, evt.title || `event-${evt.date}`);
+    return;
+  }
+  const lines = [
+    'চিরকুমার সংঘ বাংলাদেশ',
+    'ইভেন্ট ও সভা',
+    '========================================',
+    '',
+    `শিরোনাম: ${evt.title}`,
+    `তারিখ: ${formatBnDate(evt.date)}`,
+    evt.time ? `সময়: ${evt.time}` : '',
+    evt.location ? `স্থান: ${evt.location}` : '',
+    '',
+    'বিবরণ:',
+    evt.description,
+  ].filter((l) => l !== '');
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `event-${evt.date}.txt`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

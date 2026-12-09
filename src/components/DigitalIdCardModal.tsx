@@ -337,7 +337,7 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
     if (!canvas) return;
     const safeNo = member.memberNo.replace(/[^a-zA-Z0-9_-]+/g, '_');
     const filename = `CKS_ID_${safeNo || member.id}.png`;
-    const profileUrl = `${window.location.origin}/#/member/${encodeURIComponent(member.id)}`;
+    const profileUrl = `${window.location.origin}/member/${encodeURIComponent(member.id)}`;
     const shareTitle = `${member.name} — ডিজিটাল আইডি কার্ড`;
     const shareText = `${member.name} (${member.memberNo}) — চিরকুমার সংঘ বাংলাদেশ`;
 

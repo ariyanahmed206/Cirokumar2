@@ -36,6 +36,8 @@ export interface EventItem {
   time: string;
   location: string;
   imageUrl?: string;
+  pdfName?: string;
+  pdfDataUrl?: string;
   rsvpCount: number;
 }
 
@@ -46,8 +48,20 @@ export interface NoticeItem {
   date: string; // YYYY-MM-DD
   time?: string;
   location?: string;
+  imageUrl?: string;
   pdfName?: string;
   pdfDataUrl?: string;
+}
+
+export interface NewsItem {
+  id: string;
+  title: string;
+  summary: string;
+  content: string;
+  category?: string;
+  author?: string;
+  imageUrl?: string;
+  publishedAt: string; // YYYY-MM-DD
 }
 
 export interface NotificationItem {
@@ -105,6 +119,7 @@ export type ModeratorEntityType =
   | 'member'
   | 'notice'
   | 'event'
+  | 'news'
   | 'committee'
   | 'committee_member'
   | 'notification'
@@ -144,6 +159,7 @@ export interface StoreState {
   committees: Committee[];
   events: EventItem[];
   notices: NoticeItem[];
+  news: NewsItem[];
   notifications: NotificationItem[];
   payments: PaymentMethod[];
   contactMessages: ContactMessage[];

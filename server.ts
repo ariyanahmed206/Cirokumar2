@@ -250,6 +250,7 @@ async function recordModeratorActivity(
       | 'member'
       | 'notice'
       | 'event'
+      | 'news'
       | 'committee'
       | 'committee_member'
       | 'notification'
@@ -354,8 +355,12 @@ function isSafeHttpUrl(val: string): boolean {
 function isSafeImageDataOrUrl(val: unknown): string | null {
   if (typeof val !== 'string' || !val.trim()) return null;
   const trimmed = val.trim();
-  if (/^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
-    if (trimmed.length > 900_000) return null; // ~650KB max compressed image
+  if (
+    /^data:image\/(jpeg|jpg|png|gif|webp|bmp|avif|tiff|x-icon|vnd\.microsoft\.icon|heic|heif);base64,[A-Za-z0-9+/=]+$/i.test(
+      trimmed,
+    )
+  ) {
+    if (trimmed.length > 2_000_000) return null; // ~1.45MB max compressed image
     return trimmed;
   }
   if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) return trimmed;
@@ -437,11 +442,13 @@ app.get('/api/bootstrap', async (req, res) => {
   const isStaff = Boolean(staffSession);
 
   try {
+    let schemaPending = false;
     const [
       membersRes,
       committeesRes,
-      eventsRes,
-      noticesRes,
+      eventsPrimaryRes,
+      noticesPrimaryRes,
+      newsPrimaryRes,
       notifsRes,
       paymentsRes,
       settingsRes,
@@ -450,12 +457,22 @@ app.get('/api/bootstrap', async (req, res) => {
     ] = await Promise.all([
       supabase.from('members').select('*').order('created_at', { ascending: false }).limit(2000),
       supabase.from('committees').select('*').order('created_at', { ascending: true }).limit(200),
-      supabase.from('events').select('*').order('created_at', { ascending: false }).limit(200),
+      supabase
+        .from('events')
+        .select('id, title, description, date, time, location, image_url, pdf_name, rsvp_count')
+        .order('created_at', { ascending: false })
+        .limit(200),
       supabase
         .from('notices')
-        .select('id, title, description, date, time, location, pdf_name')
+        .select('id, title, description, date, time, location, image_url, pdf_name')
         .order('created_at', { ascending: false })
         .limit(300),
+      supabase
+        .from('news')
+        .select('*')
+        .order('published_at', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(200),
       supabase.from('notifications').select('*').order('inserted_at', { ascending: false }).limit(200),
       supabase.from('payments').select('*'),
       supabase.from('site_settings').select('*').eq('id', 1).maybeSingle(),
@@ -464,6 +481,35 @@ app.get('/api/bootstrap', async (req, res) => {
         ? supabase.from('contact_messages').select('*').order('inserted_at', { ascending: false }).limit(300)
         : Promise.resolve({ data: [], error: null }),
     ]);
+
+    let eventsRes: { data: Record<string, any>[] | null; error: any } = eventsPrimaryRes;
+    if (eventsRes.error && isMissingSchemaError(eventsRes.error)) {
+      schemaPending = true;
+      eventsRes = await supabase
+        .from('events')
+        .select('id, title, description, date, time, location, image_url, rsvp_count')
+        .order('created_at', { ascending: false })
+        .limit(200);
+    }
+
+    let noticesRes: { data: Record<string, any>[] | null; error: any } = noticesPrimaryRes;
+    if (noticesRes.error && isMissingSchemaError(noticesRes.error)) {
+      schemaPending = true;
+      noticesRes = await supabase
+        .from('notices')
+        .select('id, title, description, date, time, location, pdf_name')
+        .order('created_at', { ascending: false })
+        .limit(300);
+    }
+
+    let newsRows: Record<string, any>[] = [];
+    if (newsPrimaryRes.error) {
+      if (isMissingSchemaError(newsPrimaryRes.error)) {
+        schemaPending = true;
+      }
+    } else {
+      newsRows = newsPrimaryRes.data || [];
+    }
 
     const firstError =
       membersRes.error ||
@@ -491,6 +537,7 @@ app.get('/api/bootstrap', async (req, res) => {
     res.json({
       configured: true,
       hasAdmins,
+      schemaPending,
       currentAdmin: staffSession?.username || null,
       currentRole: staffSession?.role || null,
       data: {
@@ -502,7 +549,7 @@ app.get('/api/bootstrap', async (req, res) => {
           term: c.term || undefined,
           assignments: Array.isArray(c.assignments) ? c.assignments : [],
         })),
-        events: (eventsRes.data || []).map((e) => ({
+        events: (eventsRes.data || []).map((e: Record<string, any>) => ({
           id: e.id,
           title: e.title,
           description: e.description || '',
@@ -510,16 +557,28 @@ app.get('/api/bootstrap', async (req, res) => {
           time: e.time || '',
           location: e.location || '',
           imageUrl: e.image_url || undefined,
+          pdfName: e.pdf_name || undefined,
           rsvpCount: Number(e.rsvp_count) || 0,
         })),
-        notices: (noticesRes.data || []).map((n) => ({
+        notices: (noticesRes.data || []).map((n: Record<string, any>) => ({
           id: n.id,
           title: n.title,
           description: n.description || '',
           date: n.date,
           time: n.time || undefined,
           location: n.location || undefined,
+          imageUrl: n.image_url || undefined,
           pdfName: n.pdf_name || undefined,
+        })),
+        news: newsRows.map((n: Record<string, any>) => ({
+          id: n.id,
+          title: n.title,
+          summary: n.summary || '',
+          content: n.content || '',
+          category: n.category || 'সংবাদ',
+          author: n.author || undefined,
+          imageUrl: n.image_url || undefined,
+          publishedAt: n.published_at || todayIso(),
         })),
         notifications: (notifsRes.data || []).map((n) => ({
           id: n.id,
@@ -765,22 +824,27 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
     return;
   }
   const id = makeId('not');
-  const { data, error } = await supabase!
-    .from('notices')
-    .insert({
-      id,
-      title,
-      description: cleanText(b.description, 4000),
-      date,
-      time: cleanText(b.time, 60) || null,
-      location: cleanText(b.location, 160) || null,
-      pdf_name: cleanText(b.pdfName, 160) || null,
-      pdf_data_url: isSafePdfDataUrl(b.pdfDataUrl),
-    })
-    .select()
-    .single();
-  if (error) {
-    console.error('Notice insert error:', error.code, error.message);
+  const imageUrl = isSafeImageDataOrUrl(b.imageUrl);
+  const insertPayload: Record<string, any> = {
+    id,
+    title,
+    description: cleanText(b.description, 4000),
+    date,
+    time: cleanText(b.time, 60) || null,
+    location: cleanText(b.location, 160) || null,
+    image_url: imageUrl,
+    pdf_name: cleanText(b.pdfName, 160) || null,
+    pdf_data_url: isSafePdfDataUrl(b.pdfDataUrl),
+  };
+
+  let { data, error } = await supabase!.from('notices').insert(insertPayload).select().single();
+  if (error && isMissingSchemaError(error)) {
+    const legacyPayload = { ...insertPayload };
+    delete legacyPayload.image_url;
+    ({ data, error } = await supabase!.from('notices').insert(legacyPayload).select().single());
+  }
+  if (error || !data) {
+    console.error('Notice insert error:', error?.code, error?.message);
     res.status(500).json({ error: 'নোটিশ যোগ করা যায়নি' });
     return;
   }
@@ -790,7 +854,7 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
     title: 'নতুন নোটিশ প্রকাশিত হয়েছে',
     message: title,
     created_at: todayIso(),
-    link: '/notices',
+    link: `/notices/${id}`,
   });
 
   await recordModeratorActivity(res, {
@@ -815,6 +879,7 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
       date: data.date,
       time: data.time || undefined,
       location: data.location || undefined,
+      imageUrl: data.image_url || undefined,
       pdfName: data.pdf_name || undefined,
     },
   });
@@ -829,6 +894,7 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.date !== undefined) updates.date = cleanText(b.date, 20);
   if (b.time !== undefined) updates.time = cleanText(b.time, 60) || null;
   if (b.location !== undefined) updates.location = cleanText(b.location, 160) || null;
+  if (b.imageUrl !== undefined) updates.image_url = isSafeImageDataOrUrl(b.imageUrl);
   if (b.pdfName !== undefined) updates.pdf_name = cleanText(b.pdfName, 160) || null;
   if (b.pdfDataUrl !== undefined) updates.pdf_data_url = isSafePdfDataUrl(b.pdfDataUrl);
 
@@ -838,13 +904,23 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
     .eq('id', id)
     .maybeSingle();
 
-  const { data, error } = await supabase!
+  let { data, error } = await supabase!
     .from('notices')
     .update(updates)
     .eq('id', id)
-    .select('id, title, description, date, time, location, pdf_name')
+    .select('id, title, description, date, time, location, image_url, pdf_name')
     .single();
-  if (error) {
+  if (error && isMissingSchemaError(error)) {
+    const legacyUpdates = { ...updates };
+    delete legacyUpdates.image_url;
+    ({ data, error } = await supabase!
+      .from('notices')
+      .update(legacyUpdates)
+      .eq('id', id)
+      .select('id, title, description, date, time, location, pdf_name')
+      .single());
+  }
+  if (error || !data) {
     res.status(500).json({ error: 'নোটিশ আপডেট করা যায়নি' });
     return;
   }
@@ -868,14 +944,16 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
       date: data.date,
       time: data.time || undefined,
       location: data.location || undefined,
+      imageUrl: (data as Record<string, any>).image_url || undefined,
       pdfName: data.pdf_name || undefined,
     },
   });
 });
 
-// Public: On-demand notice PDF download (keeps /api/bootstrap tiny & fast)
+// Public: On-demand notice PDF download or inline preview (keeps /api/bootstrap tiny & fast)
 app.get('/api/notices/:id/pdf', requireSupabase, async (req, res) => {
   const id = cleanText(req.params.id, 80);
+  const inline = req.query.inline === '1';
   const { data, error } = await supabase!
     .from('notices')
     .select('title, pdf_name, pdf_data_url')
@@ -893,10 +971,11 @@ app.get('/api/notices/:id/pdf', requireSupabase, async (req, res) => {
   const buf = Buffer.from(match[1], 'base64');
   const rawName = (data.pdf_name || `${data.title || 'notice'}.pdf`).replace(/[\r\n"]/g, '');
   const asciiFallback = rawName.replace(/[^\x20-\x7E]/g, '_') || 'notice.pdf';
+  const disp = inline ? 'inline' : 'attachment';
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader(
     'Content-Disposition',
-    `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(rawName)}`,
+    `${disp}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(rawName)}`,
   );
   res.setHeader('Cache-Control', 'public, max-age=3600');
   res.send(buf);
@@ -938,21 +1017,26 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
   }
   const id = makeId('evt');
   const location = cleanText(b.location, 200) || 'ঢাকা';
-  const { data, error } = await supabase!
-    .from('events')
-    .insert({
-      id,
-      title,
-      description: cleanText(b.description, 3000),
-      date,
-      time: cleanText(b.time, 80) || 'বিকাল ৪:০০ মিনিট',
-      location,
-      image_url: isSafeImageDataOrUrl(b.imageUrl),
-      rsvp_count: 1,
-    })
-    .select()
-    .single();
-  if (error) {
+  const insertPayload: Record<string, any> = {
+    id,
+    title,
+    description: cleanText(b.description, 3000),
+    date,
+    time: cleanText(b.time, 80) || 'বিকাল ৪:০০ মিনিট',
+    location,
+    image_url: isSafeImageDataOrUrl(b.imageUrl),
+    pdf_name: cleanText(b.pdfName, 160) || null,
+    pdf_data_url: isSafePdfDataUrl(b.pdfDataUrl),
+    rsvp_count: 1,
+  };
+  let { data, error } = await supabase!.from('events').insert(insertPayload).select().single();
+  if (error && isMissingSchemaError(error)) {
+    const legacyPayload = { ...insertPayload };
+    delete legacyPayload.pdf_name;
+    delete legacyPayload.pdf_data_url;
+    ({ data, error } = await supabase!.from('events').insert(legacyPayload).select().single());
+  }
+  if (error || !data) {
     res.status(500).json({ error: 'ইভেন্ট যোগ করা যায়নি' });
     return;
   }
@@ -962,7 +1046,7 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
     title: 'নতুন ইভেন্ট ঘোষণা',
     message: `${title} — ${location}`,
     created_at: todayIso(),
-    link: '/events',
+    link: `/events/${id}`,
   });
 
   await recordModeratorActivity(res, {
@@ -982,6 +1066,7 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
       time: data.time,
       location: data.location,
       imageUrl: data.image_url || undefined,
+      pdfName: data.pdf_name || undefined,
       rsvpCount: data.rsvp_count,
     },
   });
@@ -997,6 +1082,8 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.time !== undefined) updates.time = cleanText(b.time, 80);
   if (b.location !== undefined) updates.location = cleanText(b.location, 200);
   if (b.imageUrl !== undefined) updates.image_url = isSafeImageDataOrUrl(b.imageUrl);
+  if (b.pdfName !== undefined) updates.pdf_name = cleanText(b.pdfName, 160) || null;
+  if (b.pdfDataUrl !== undefined) updates.pdf_data_url = isSafePdfDataUrl(b.pdfDataUrl);
 
   const { data: beforeRow } = await supabase!
     .from('events')
@@ -1004,13 +1091,24 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
     .eq('id', id)
     .maybeSingle();
 
-  const { data, error } = await supabase!
+  let { data, error } = await supabase!
     .from('events')
     .update(updates)
     .eq('id', id)
-    .select()
+    .select('id, title, description, date, time, location, image_url, pdf_name, rsvp_count')
     .single();
-  if (error) {
+  if (error && isMissingSchemaError(error)) {
+    const legacyUpdates = { ...updates };
+    delete legacyUpdates.pdf_name;
+    delete legacyUpdates.pdf_data_url;
+    ({ data, error } = await supabase!
+      .from('events')
+      .update(legacyUpdates)
+      .eq('id', id)
+      .select('id, title, description, date, time, location, image_url, rsvp_count')
+      .single());
+  }
+  if (error || !data) {
     res.status(500).json({ error: 'ইভেন্ট আপডেট করা যায়নি' });
     return;
   }
@@ -1035,9 +1133,41 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
       time: data.time,
       location: data.location,
       imageUrl: data.image_url || undefined,
+      pdfName: (data as Record<string, any>).pdf_name || undefined,
       rsvpCount: Number(data.rsvp_count) || 0,
     },
   });
+});
+
+// Public: On-demand event PDF download or inline preview
+app.get('/api/events/:id/pdf', requireSupabase, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const inline = req.query.inline === '1';
+  const { data, error } = await supabase!
+    .from('events')
+    .select('title, pdf_name, pdf_data_url')
+    .eq('id', id)
+    .maybeSingle();
+  if (error || !data || !data.pdf_data_url) {
+    res.status(404).json({ error: 'PDF ফাইল পাওয়া যায়নি' });
+    return;
+  }
+  const match = String(data.pdf_data_url).match(/^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) {
+    res.status(404).json({ error: 'বৈধ PDF ফাইল পাওয়া যায়নি' });
+    return;
+  }
+  const buf = Buffer.from(match[1], 'base64');
+  const rawName = (data.pdf_name || `${data.title || 'event'}.pdf`).replace(/[\r\n"]/g, '');
+  const asciiFallback = rawName.replace(/[^\x20-\x7E]/g, '_') || 'event.pdf';
+  const disp = inline ? 'inline' : 'attachment';
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader(
+    'Content-Disposition',
+    `${disp}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(rawName)}`,
+  );
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(buf);
 });
 
 app.delete('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
@@ -1084,6 +1214,176 @@ app.post('/api/events/:id/rsvp', requireSupabase, rateLimit('rsvp', 40, 60_000),
     return;
   }
   res.json({ rsvpCount: nextCount });
+});
+
+// News Posts (Staff: Admin + Moderator)
+app.post('/api/news', requireSupabase, requireStaff, async (req, res) => {
+  const b = req.body || {};
+  const title = cleanText(b.title, 240);
+  const content = cleanText(b.content, 12000);
+  if (!title || !content) {
+    res.status(400).json({ error: 'নিউজের শিরোনাম ও বিস্তারিত লেখা আবশ্যক' });
+    return;
+  }
+  const id = makeId('nws');
+  const summary = cleanText(b.summary, 600) || content.slice(0, 220);
+  const category = cleanText(b.category, 60) || 'সংবাদ';
+  const author = cleanText(b.author, 100) || 'সংবাদ ডেস্ক';
+  const imageUrl = isSafeImageDataOrUrl(b.imageUrl);
+  const publishedAt = cleanText(b.publishedAt, 20) || todayIso();
+
+  const { data, error } = await supabase!
+    .from('news')
+    .insert({
+      id,
+      title,
+      summary,
+      content,
+      category,
+      author,
+      image_url: imageUrl,
+      published_at: publishedAt,
+    })
+    .select()
+    .single();
+
+  if (error || !data) {
+    if (isMissingSchemaError(error)) {
+      res.status(400).json({
+        error: 'নিউজ টেবিল এখনো ডাটাবেসে নেই — Supabase SQL Editor-এ নতুন SQL মাইগ্রেশন রান করুন',
+        schemaPending: true,
+      });
+      return;
+    }
+    res.status(500).json({ error: 'নিউজ প্রকাশ করা যায়নি' });
+    return;
+  }
+
+  const notifId = makeId('ntf');
+  await supabase!.from('notifications').insert({
+    id: notifId,
+    title: 'নতুন নিউজ প্রকাশিত হয়েছে',
+    message: title,
+    created_at: todayIso(),
+    link: `/news/${id}`,
+  });
+
+  await recordModeratorActivity(res, {
+    action: 'create',
+    entityType: 'news',
+    entityId: id,
+    summary: `নতুন নিউজ '${title}' প্রকাশ করেছেন`,
+    afterData: { ...data, _autoNotificationId: notifId },
+  });
+
+  res.status(201).json({
+    newsItem: {
+      id: data.id,
+      title: data.title,
+      summary: data.summary || '',
+      content: data.content || '',
+      category: data.category || 'সংবাদ',
+      author: data.author || undefined,
+      imageUrl: data.image_url || undefined,
+      publishedAt: data.published_at || publishedAt,
+    },
+  });
+});
+
+app.put('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const b = req.body || {};
+  const updates: Record<string, any> = {};
+  if (b.title !== undefined) updates.title = cleanText(b.title, 240);
+  if (b.summary !== undefined) updates.summary = cleanText(b.summary, 600);
+  if (b.content !== undefined) updates.content = cleanText(b.content, 12000);
+  if (b.category !== undefined) updates.category = cleanText(b.category, 60) || 'সংবাদ';
+  if (b.author !== undefined) updates.author = cleanText(b.author, 100);
+  if (b.imageUrl !== undefined) updates.image_url = isSafeImageDataOrUrl(b.imageUrl);
+  if (b.publishedAt !== undefined) updates.published_at = cleanText(b.publishedAt, 20) || todayIso();
+
+  const { data: beforeRow, error: fetchErr } = await supabase!
+    .from('news')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (fetchErr && isMissingSchemaError(fetchErr)) {
+    res.status(400).json({
+      error: 'নিউজ টেবিল এখনো ডাটাবেসে নেই — Supabase SQL Editor-এ নতুন SQL মাইগ্রেশন রান করুন',
+      schemaPending: true,
+    });
+    return;
+  }
+
+  const { data, error } = await supabase!
+    .from('news')
+    .update(updates)
+    .eq('id', id)
+    .select()
+    .single();
+  if (error || !data) {
+    res.status(500).json({ error: 'নিউজ আপডেট করা যায়নি' });
+    return;
+  }
+
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'update',
+      entityType: 'news',
+      entityId: id,
+      summary: `নিউজ '${beforeRow.title}' সম্পাদনা করেছেন`,
+      beforeData: beforeRow,
+      afterData: data,
+    });
+  }
+
+  res.json({
+    newsItem: {
+      id: data.id,
+      title: data.title,
+      summary: data.summary || '',
+      content: data.content || '',
+      category: data.category || 'সংবাদ',
+      author: data.author || undefined,
+      imageUrl: data.image_url || undefined,
+      publishedAt: data.published_at || todayIso(),
+    },
+  });
+});
+
+app.delete('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data: beforeRow, error: fetchErr } = await supabase!
+    .from('news')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (fetchErr && isMissingSchemaError(fetchErr)) {
+    res.status(400).json({
+      error: 'নিউজ টেবিল এখনো ডাটাবেসে নেই — Supabase SQL Editor-এ নতুন SQL মাইগ্রেশন রান করুন',
+      schemaPending: true,
+    });
+    return;
+  }
+
+  const { error } = await supabase!.from('news').delete().eq('id', id);
+  if (error) {
+    res.status(500).json({ error: 'নিউজ মুছে ফেলা যায়নি' });
+    return;
+  }
+
+  if (beforeRow) {
+    await recordModeratorActivity(res, {
+      action: 'delete',
+      entityType: 'news',
+      entityId: id,
+      summary: `নিউজ '${beforeRow.title}' মুছে ফেলেছেন`,
+      beforeData: beforeRow,
+    });
+  }
+  res.json({ ok: true });
 });
 
 // Committees (Staff: Admin + Moderator)
@@ -1815,6 +2115,7 @@ app.post('/api/admin/activities/:id/restore', requireSupabase, requireSuperAdmin
     member: 'members',
     notice: 'notices',
     event: 'events',
+    news: 'news',
     committee: 'committees',
     notification: 'notifications',
     contact_message: 'contact_messages',
@@ -1950,8 +2251,23 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
           date: cleanText(n.date, 20) || todayIso(),
           time: cleanText(n.time, 60) || null,
           location: cleanText(n.location, 160) || null,
+          image_url: isSafeImageDataOrUrl(n.imageUrl),
           pdf_name: cleanText(n.pdfName, 160) || null,
           pdf_data_url: isSafePdfDataUrl(n.pdfDataUrl),
+        })),
+      );
+    }
+    if (Array.isArray(b.news) && b.news.length > 0) {
+      await supabase!.from('news').upsert(
+        b.news.slice(0, 200).map((n: any) => ({
+          id: cleanText(n.id, 80) || makeId('news'),
+          title: cleanText(n.title, 260) || 'নিউজ',
+          summary: cleanText(n.summary, 400),
+          content: cleanText(n.content, 12000),
+          category: cleanText(n.category, 80) || 'সংবাদ',
+          author: cleanText(n.author, 120) || '',
+          image_url: isSafeImageDataOrUrl(n.imageUrl),
+          published_at: cleanText(n.publishedAt, 20) || todayIso(),
         })),
       );
     }
@@ -2130,20 +2446,323 @@ app.post('/api/id-card/smart-crop', rateLimit('idcrop', 30, 60_000), async (req,
   }
 });
 
+// Public OpenGraph thumbnail endpoints (converts base64 data URIs to HTTP images for Messenger/WhatsApp)
+function sendOgImageValue(req: Request, res: Response, rawImageUrl: string | null | undefined) {
+  const val = typeof rawImageUrl === 'string' ? rawImageUrl.trim() : '';
+  const dataMatch = val.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+  if (dataMatch) {
+    const buf = Buffer.from(dataMatch[2], 'base64');
+    res.setHeader('Content-Type', dataMatch[1]);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buf);
+    return;
+  }
+  if (/^https?:\/\//i.test(val)) {
+    res.redirect(302, val);
+    return;
+  }
+  if (val.startsWith('/')) {
+    res.redirect(302, `${getRequestOrigin(req)}${val}`);
+    return;
+  }
+  res.redirect(302, `${getRequestOrigin(req)}/pwa-512x512.png?v=2`);
+}
+
+function getRequestOrigin(req: Request): string {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'cirokumar.vercel.app')
+    .split(',')[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
+app.get('/api/news/:id/og-image', async (req, res) => {
+  if (!supabase) {
+    sendOgImageValue(req, res, null);
+    return;
+  }
+  const id = cleanText(req.params.id, 80);
+  const { data } = await supabase.from('news').select('image_url').eq('id', id).maybeSingle();
+  sendOgImageValue(req, res, data?.image_url);
+});
+
+app.get('/api/notices/:id/og-image', async (req, res) => {
+  if (!supabase) {
+    sendOgImageValue(req, res, null);
+    return;
+  }
+  const id = cleanText(req.params.id, 80);
+  const { data } = await supabase.from('notices').select('image_url').eq('id', id).maybeSingle();
+  sendOgImageValue(req, res, data?.image_url);
+});
+
+app.get('/api/events/:id/og-image', async (req, res) => {
+  if (!supabase) {
+    sendOgImageValue(req, res, null);
+    return;
+  }
+  const id = cleanText(req.params.id, 80);
+  const { data } = await supabase.from('events').select('image_url').eq('id', id).maybeSingle();
+  sendOgImageValue(req, res, data?.image_url);
+});
+
+app.get('/api/members/:id/og-image', async (req, res) => {
+  if (!supabase) {
+    sendOgImageValue(req, res, null);
+    return;
+  }
+  const id = cleanText(req.params.id, 80);
+  const { data } = await supabase
+    .from('members')
+    .select('photo_url, photo_visible')
+    .eq('id', id)
+    .maybeSingle();
+  sendOgImageValue(req, res, data?.photo_visible ? data.photo_url : null);
+});
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function injectOpenGraphMeta(
+  html: string,
+  meta: {
+    title: string;
+    description: string;
+    imageUrl: string;
+    pageUrl: string;
+    type?: string;
+  },
+): string {
+  const safeTitle = escapeHtmlAttr(meta.title);
+  const safeDesc = escapeHtmlAttr(meta.description);
+  const safeImg = escapeHtmlAttr(meta.imageUrl);
+  const safeUrl = escapeHtmlAttr(meta.pageUrl);
+  const safeType = escapeHtmlAttr(meta.type || 'article');
+
+  let out = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
+  const extraTags = `
+    <meta name="description" content="${safeDesc}" />
+    <meta property="og:title" content="${safeTitle}" />
+    <meta property="og:description" content="${safeDesc}" />
+    <meta property="og:type" content="${safeType}" />
+    <meta property="og:url" content="${safeUrl}" />
+    <meta property="og:image" content="${safeImg}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${safeTitle}" />
+    <meta name="twitter:description" content="${safeDesc}" />
+    <meta name="twitter:image" content="${safeImg}" />`;
+
+  out = out
+    .replace(/<meta[^>]+name=["']description["'][^>]*>\s*/gi, '')
+    .replace(/<meta[^>]+property=["']og:(?:title|description|type|url|image)["'][^>]*>\s*/gi, '')
+    .replace(/<meta[^>]+name=["']twitter:(?:card|title|description|image)["'][^>]*>\s*/gi, '');
+
+  return out.replace('</head>', `${extraTags}\n  </head>`);
+}
+
+function findSpaHtmlPath(): string | null {
+  const candidates = IS_PROD || process.env.VERCEL
+    ? [
+        path.resolve(process.cwd(), 'dist', 'index.html'),
+        path.resolve(process.cwd(), 'index.html'),
+      ]
+    : [path.resolve(process.cwd(), 'index.html')];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+let activeViteDevServer: { transformIndexHtml: (url: string, html: string) => Promise<string> } | null = null;
+
+async function serveDynamicOgSpa(
+  req: Request,
+  res: Response,
+  meta: { title: string; description: string; imageUrl: string; pageUrl: string; type?: string },
+) {
+  const htmlFile = findSpaHtmlPath();
+  if (!htmlFile) {
+    res.status(404).send('Not found');
+    return;
+  }
+  let html = fs.readFileSync(htmlFile, 'utf8');
+  if (!IS_PROD && !process.env.VERCEL && activeViteDevServer) {
+    html = await activeViteDevServer.transformIndexHtml(req.originalUrl, html);
+  }
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(injectOpenGraphMeta(html, meta));
+}
+
+app.get('/news/:id', async (req, res, next) => {
+  try {
+    const id = cleanText(req.params.id, 80);
+    const origin = getRequestOrigin(req);
+    let title = 'নিউজ — চিরকুমার সংঘ বাংলাদেশ';
+    let description = 'চিরকুমার সংঘ বাংলাদেশ এর সর্বশেষ সংবাদ ও প্রতিবেদন।';
+    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+    if (supabase) {
+      const { data } = await supabase
+        .from('news')
+        .select('title, summary, content, image_url')
+        .eq('id', id)
+        .maybeSingle();
+      if (data?.title) {
+        title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
+        description =
+          (data.summary || data.content || description).replace(/\s+/g, ' ').slice(0, 200);
+        if (data.image_url) {
+          imageUrl = `${origin}/api/news/${encodeURIComponent(id)}/og-image`;
+        }
+      }
+    }
+    await serveDynamicOgSpa(req, res, {
+      title,
+      description,
+      imageUrl,
+      pageUrl: `${origin}/news/${encodeURIComponent(id)}`,
+      type: 'article',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/notices/:id', async (req, res, next) => {
+  try {
+    const id = cleanText(req.params.id, 80);
+    const origin = getRequestOrigin(req);
+    let title = 'নোটিশ — চিরকুমার সংঘ বাংলাদেশ';
+    let description = 'চিরকুমার সংঘ বাংলাদেশ এর অফিসিয়াল নোটিশ ও বিজ্ঞপ্তি।';
+    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+    if (supabase) {
+      const { data } = await supabase
+        .from('notices')
+        .select('title, description, image_url')
+        .eq('id', id)
+        .maybeSingle();
+      if (data?.title) {
+        title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
+        description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
+        if (data.image_url) {
+          imageUrl = `${origin}/api/notices/${encodeURIComponent(id)}/og-image`;
+        }
+      }
+    }
+    await serveDynamicOgSpa(req, res, {
+      title,
+      description,
+      imageUrl,
+      pageUrl: `${origin}/notices/${encodeURIComponent(id)}`,
+      type: 'article',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/events/:id', async (req, res, next) => {
+  try {
+    const id = cleanText(req.params.id, 80);
+    const origin = getRequestOrigin(req);
+    let title = 'ইভেন্ট — চিরকুমার সংঘ বাংলাদেশ';
+    let description = 'চিরকুমার সংঘ বাংলাদেশ এর আসন্ন ইভেন্ট ও সভা।';
+    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+    if (supabase) {
+      const { data } = await supabase
+        .from('events')
+        .select('title, description, image_url')
+        .eq('id', id)
+        .maybeSingle();
+      if (data?.title) {
+        title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
+        description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
+        if (data.image_url) {
+          imageUrl = `${origin}/api/events/${encodeURIComponent(id)}/og-image`;
+        }
+      }
+    }
+    await serveDynamicOgSpa(req, res, {
+      title,
+      description,
+      imageUrl,
+      pageUrl: `${origin}/events/${encodeURIComponent(id)}`,
+      type: 'article',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/member/:id', async (req, res, next) => {
+  try {
+    const id = cleanText(req.params.id, 80);
+    const origin = getRequestOrigin(req);
+    let title = 'সদস্য প্রোফাইল — চিরকুমার সংঘ বাংলাদেশ';
+    let description = 'চিরকুমার সংঘ বাংলাদেশ এর নিবন্ধিত সদস্য।';
+    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+    if (supabase) {
+      const { data } = await supabase
+        .from('members')
+        .select('name, member_no, profession, area, photo_url, photo_visible')
+        .eq('id', id)
+        .maybeSingle();
+      if (data?.name) {
+        title = `${data.name} (${data.member_no}) — চিরকুমার সংঘ বাংলাদেশ`;
+        description = `${data.profession} · ${data.area} — চিরকুমার সংঘ বাংলাদেশ`;
+        if (data.photo_visible && data.photo_url) {
+          imageUrl = `${origin}/api/members/${encodeURIComponent(id)}/og-image`;
+        }
+      }
+    }
+    await serveDynamicOgSpa(req, res, {
+      title,
+      description,
+      imageUrl,
+      pageUrl: `${origin}/member/${encodeURIComponent(id)}`,
+      type: 'profile',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Start Vite dev middleware or serve static production build
 async function startServer() {
-  const { createServer: createHttpServer } = await import('http');
-  const httpServer = createHttpServer(app);
-
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      plugins: [
+        {
+          name: 'disable-hmr-websocket-in-middleware',
+          enforce: 'post',
+          transform(code, id) {
+            const cleanId = id.split('?')[0].replace(/\\/g, '/');
+            if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
+              return code.replace(
+                'const createWebSocketModuleRunnerTransport = (options) => {',
+                'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, async disconnect() {}, async send() {} }); const _unusedWebSocketTransport = (options) => {',
+              );
+            }
+            return null;
+          },
+        },
+      ],
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        hmr: false,
+        ws: false,
+        watch: null,
       },
       appType: 'spa',
     });
+    activeViteDevServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -2158,7 +2777,7 @@ async function startServer() {
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }

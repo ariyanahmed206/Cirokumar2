@@ -8,6 +8,7 @@ import { BiodataPage } from './pages/BiodataPage';
 import { CommitteeDetailPage, CommitteesPage } from './pages/CommitteesPage';
 import { EventsPage } from './pages/EventsPage';
 import { NoticesPage } from './pages/NoticesPage';
+import { NewsPage } from './pages/NewsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { DonatePage } from './pages/DonatePage';
 import { ContactPage } from './pages/ContactPage';
@@ -15,28 +16,74 @@ import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
-function getPathFromHash(): string {
-  const raw = window.location.hash.replace(/^#/, '');
-  if (!raw || raw === '') return '/';
-  return raw.startsWith('/') ? raw : `/${raw}`;
+function normalizeCleanPath(rawPath: string): string {
+  const clean = (rawPath || '/').trim();
+  const withSlash = clean.startsWith('/') ? clean : `/${clean}`;
+  if (withSlash.length > 1 && withSlash.endsWith('/')) {
+    return withSlash.slice(0, -1);
+  }
+  return withSlash;
+}
+
+function resolveInitialCleanPath(): string {
+  const hash = window.location.hash;
+  if (hash && hash.startsWith('#/')) {
+    const clean = normalizeCleanPath(hash.slice(1));
+    window.history.replaceState(null, '', clean);
+    return clean;
+  }
+  return normalizeCleanPath(window.location.pathname || '/');
+}
+
+function getTitleForPath(path: string): string {
+  const brand = 'চিরকুমার সংঘ বাংলাদেশ';
+  if (path === '/') return `${brand} — অফিসিয়াল পোর্টাল`;
+  if (path === '/members') return `সদস্য প্রোফাইল — ${brand}`;
+  if (path.startsWith('/member/')) return `সদস্য প্রোফাইল — ${brand}`;
+  if (path === '/biodata') return `বায়োডাটা জমা দিন — ${brand}`;
+  if (path === '/committees' || path.startsWith('/committee/')) return `কমিটি — ${brand}`;
+  if (path === '/events' || path.startsWith('/events/')) return `ইভেন্ট ও সভা — ${brand}`;
+  if (path === '/notices' || path.startsWith('/notices/')) return `নোটিশ বোর্ড — ${brand}`;
+  if (path === '/news' || path.startsWith('/news/')) return `নিউজ — ${brand}`;
+  if (path === '/notifications') return `বিজ্ঞপ্তি — ${brand}`;
+  if (path === '/donate') return `ডোনেট ও সহযোগিতা — ${brand}`;
+  if (path === '/contact') return `যোগাযোগ — ${brand}`;
+  if (path.startsWith('/admin')) return `এডমিন প্যানেল — ${brand}`;
+  return brand;
 }
 
 function AppRoutes() {
-  const [path, setPath] = useState<string>(getPathFromHash);
+  const [path, setPath] = useState<string>(resolveInitialCleanPath);
 
   useEffect(() => {
-    const onHashChange = () => {
-      setPath(getPathFromHash());
+    const onPopState = () => {
+      setPath(normalizeCleanPath(window.location.pathname || '/'));
       window.scrollTo({ top: 0, behavior: 'auto' });
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    const onHashFallback = () => {
+      if (window.location.hash && window.location.hash.startsWith('#/')) {
+        const clean = normalizeCleanPath(window.location.hash.slice(1));
+        window.history.replaceState(null, '', clean);
+        setPath(clean);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', onHashFallback);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', onHashFallback);
+    };
   }, []);
 
+  useEffect(() => {
+    document.title = getTitleForPath(path);
+  }, [path]);
+
   const navigate = useCallback((nextPath: string) => {
-    const normalized = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
-    if (window.location.hash !== `#${normalized}`) {
-      window.location.hash = `#${normalized}`;
+    const normalized = normalizeCleanPath(nextPath);
+    if (normalizeCleanPath(window.location.pathname || '/') !== normalized) {
+      window.history.pushState(null, '', normalized);
+      window.scrollTo({ top: 0, behavior: 'auto' });
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -56,8 +103,21 @@ function AppRoutes() {
       const id = decodeURIComponent(path.slice('/committee/'.length));
       return <CommitteeDetailPage committeeId={id} navigate={navigate} />;
     }
-    if (path === '/events') return <EventsPage />;
-    if (path === '/notices') return <NoticesPage />;
+    if (path === '/events') return <EventsPage navigate={navigate} />;
+    if (path.startsWith('/events/')) {
+      const id = decodeURIComponent(path.slice('/events/'.length));
+      return <EventsPage selectedEventId={id} navigate={navigate} />;
+    }
+    if (path === '/notices') return <NoticesPage navigate={navigate} />;
+    if (path.startsWith('/notices/')) {
+      const id = decodeURIComponent(path.slice('/notices/'.length));
+      return <NoticesPage selectedNoticeId={id} navigate={navigate} />;
+    }
+    if (path === '/news') return <NewsPage navigate={navigate} />;
+    if (path.startsWith('/news/')) {
+      const id = decodeURIComponent(path.slice('/news/'.length));
+      return <NewsPage selectedNewsId={id} navigate={navigate} />;
+    }
     if (path === '/notifications') return <NotificationsPage navigate={navigate} />;
     if (path === '/donate') return <DonatePage />;
     if (path === '/contact') return <ContactPage />;

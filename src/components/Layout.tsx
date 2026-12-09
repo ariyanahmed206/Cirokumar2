@@ -18,10 +18,12 @@ const PRIMARY_NAV = [
   { label: 'কমিটি', path: '/committees' },
   { label: 'ইভেন্ট', path: '/events' },
   { label: 'নোটিশ', path: '/notices' },
+  { label: 'নিউজ', path: '/news' },
 ];
 
 const ALL_NAV_MOBILE = [
   { label: 'হোম', path: '/' },
+  { label: 'নিউজ', path: '/news' },
   { label: 'সদস্য প্রোফাইল', path: '/members' },
   { label: 'বায়োডাটা জমা দিন', path: '/biodata' },
   { label: 'কমিটি', path: '/committees' },
@@ -71,7 +73,7 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Brand wordmark (single link element) */}
           <a
-            href="#/"
+            href="/"
             onClick={(e) => handleLinkClick(e, '/')}
             className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 rounded"
           >
@@ -83,14 +85,14 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
             <span>চিরকুমার সংঘ বাংলাদেশ</span>
           </a>
 
-          {/* Zone 2: 5 concise single-line nav links */}
-          <nav aria-label="প্রধান মেনু" className="hidden md:flex items-center gap-7 text-sm font-medium">
+          {/* Zone 2: concise single-line nav links */}
+          <nav aria-label="প্রধান মেনু" className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium">
             {PRIMARY_NAV.map((item) => {
               const active = isActive(item.path);
               return (
                 <a
                   key={item.path}
-                  href={`#${item.path}`}
+                  href={item.path}
                   onClick={(e) => handleLinkClick(e, item.path)}
                   className={`py-1 transition-colors duration-150 whitespace-nowrap shrink-0 border-b-2 ${
                     active
@@ -137,7 +139,7 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
               return (
                 <a
                   key={item.path}
-                  href={`#${item.path}`}
+                  href={item.path}
                   onClick={(e) => handleLinkClick(e, item.path)}
                   className={`flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
                     active
@@ -211,27 +213,32 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
               <h2 className="text-sm font-semibold text-slate-900">সংগঠন</h2>
               <ul className="space-y-2 text-sm">
                 <li>
-                  <a href="#/" onClick={(e) => handleLinkClick(e, '/')} className="hover:text-slate-900 hover:underline">
+                  <a href="/" onClick={(e) => handleLinkClick(e, '/')} className="hover:text-slate-900 hover:underline">
                     হোম
                   </a>
                 </li>
                 <li>
-                  <a href="#/members" onClick={(e) => handleLinkClick(e, '/members')} className="hover:text-slate-900 hover:underline">
+                  <a href="/news" onClick={(e) => handleLinkClick(e, '/news')} className="hover:text-slate-900 hover:underline">
+                    নিউজ ও সংবাদ
+                  </a>
+                </li>
+                <li>
+                  <a href="/members" onClick={(e) => handleLinkClick(e, '/members')} className="hover:text-slate-900 hover:underline">
                     সদস্য প্রোফাইল
                   </a>
                 </li>
                 <li>
-                  <a href="#/committees" onClick={(e) => handleLinkClick(e, '/committees')} className="hover:text-slate-900 hover:underline">
+                  <a href="/committees" onClick={(e) => handleLinkClick(e, '/committees')} className="hover:text-slate-900 hover:underline">
                     কমিটি
                   </a>
                 </li>
                 <li>
-                  <a href="#/events" onClick={(e) => handleLinkClick(e, '/events')} className="hover:text-slate-900 hover:underline">
+                  <a href="/events" onClick={(e) => handleLinkClick(e, '/events')} className="hover:text-slate-900 hover:underline">
                     ইভেন্ট ও সভা
                   </a>
                 </li>
                 <li>
-                  <a href="#/notices" onClick={(e) => handleLinkClick(e, '/notices')} className="hover:text-slate-900 hover:underline">
+                  <a href="/notices" onClick={(e) => handleLinkClick(e, '/notices')} className="hover:text-slate-900 hover:underline">
                     নোটিশ বোর্ড
                   </a>
                 </li>
@@ -242,28 +249,28 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
               <h2 className="text-sm font-semibold text-slate-900">কার্যক্রম ও সহায়তা</h2>
               <ul className="space-y-2 text-sm">
                 <li>
-                  <a href="#/biodata" onClick={(e) => handleLinkClick(e, '/biodata')} className="hover:text-slate-900 hover:underline">
+                  <a href="/biodata" onClick={(e) => handleLinkClick(e, '/biodata')} className="hover:text-slate-900 hover:underline">
                     বায়োডাটা জমা দিন
                   </a>
                 </li>
                 <li>
-                  <a href="#/notifications" onClick={(e) => handleLinkClick(e, '/notifications')} className="hover:text-slate-900 hover:underline">
+                  <a href="/notifications" onClick={(e) => handleLinkClick(e, '/notifications')} className="hover:text-slate-900 hover:underline">
                     বিজ্ঞপ্তি{unreadCount > 0 ? ` (${toBnDigits(unreadCount)} নতুন)` : ''}
                   </a>
                 </li>
                 <li>
-                  <a href="#/donate" onClick={(e) => handleLinkClick(e, '/donate')} className="hover:text-slate-900 hover:underline">
+                  <a href="/donate" onClick={(e) => handleLinkClick(e, '/donate')} className="hover:text-slate-900 hover:underline">
                     ডোনেট / অবদান রাখুন
                   </a>
                 </li>
                 <li>
-                  <a href="#/contact" onClick={(e) => handleLinkClick(e, '/contact')} className="hover:text-slate-900 hover:underline">
+                  <a href="/contact" onClick={(e) => handleLinkClick(e, '/contact')} className="hover:text-slate-900 hover:underline">
                     যোগাযোগ
                   </a>
                 </li>
                 <li>
                   <a
-                    href={`#${currentAdmin ? '/admin' : '/admin/login'}`}
+                    href={currentAdmin ? '/admin' : '/admin/login'}
                     onClick={(e) => handleLinkClick(e, currentAdmin ? '/admin' : '/admin/login')}
                     className="hover:text-slate-900 hover:underline"
                   >
