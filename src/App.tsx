@@ -1,20 +1,59 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { StoreProvider } from './context/StoreContext';
 import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
-import { MembersPage } from './pages/MembersPage';
-import { MemberDetailPage } from './pages/MemberDetailPage';
-import { BiodataPage } from './pages/BiodataPage';
-import { CommitteeDetailPage, CommitteesPage } from './pages/CommitteesPage';
-import { EventsPage } from './pages/EventsPage';
-import { NoticesPage } from './pages/NoticesPage';
-import { NewsPage } from './pages/NewsPage';
-import { NotificationsPage } from './pages/NotificationsPage';
-import { DonatePage } from './pages/DonatePage';
-import { ContactPage } from './pages/ContactPage';
-import { AdminLoginPage } from './pages/AdminLoginPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
-import { NotFoundPage } from './pages/NotFoundPage';
+
+const MembersPage = lazy(() =>
+  import('./pages/MembersPage').then((m) => ({ default: m.MembersPage })),
+);
+const MemberDetailPage = lazy(() =>
+  import('./pages/MemberDetailPage').then((m) => ({ default: m.MemberDetailPage })),
+);
+const BiodataPage = lazy(() =>
+  import('./pages/BiodataPage').then((m) => ({ default: m.BiodataPage })),
+);
+const CommitteesPage = lazy(() =>
+  import('./pages/CommitteesPage').then((m) => ({ default: m.CommitteesPage })),
+);
+const CommitteeDetailPage = lazy(() =>
+  import('./pages/CommitteesPage').then((m) => ({ default: m.CommitteeDetailPage })),
+);
+const EventsPage = lazy(() =>
+  import('./pages/EventsPage').then((m) => ({ default: m.EventsPage })),
+);
+const NoticesPage = lazy(() =>
+  import('./pages/NoticesPage').then((m) => ({ default: m.NoticesPage })),
+);
+const NewsPage = lazy(() => import('./pages/NewsPage').then((m) => ({ default: m.NewsPage })));
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })),
+);
+const DonatePage = lazy(() =>
+  import('./pages/DonatePage').then((m) => ({ default: m.DonatePage })),
+);
+const ContactPage = lazy(() =>
+  import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })),
+);
+const AdminLoginPage = lazy(() =>
+  import('./pages/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })),
+);
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
+);
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center bg-slate-50/40">
+      <div className="text-center space-y-2.5">
+        <div className="w-7 h-7 border-2 border-blue-700 border-t-transparent rounded-full animate-spin mx-auto" />
+        <p className="text-xs font-medium text-slate-500">পৃষ্ঠা লোড হচ্ছে...</p>
+      </div>
+    </div>
+  );
+}
 
 function normalizeCleanPath(rawPath: string): string {
   const clean = (rawPath || '/').trim();
@@ -128,7 +167,7 @@ function AppRoutes() {
 
   return (
     <Layout currentPath={path} navigate={navigate}>
-      {renderPage()}
+      <Suspense fallback={<RouteLoadingFallback />}>{renderPage()}</Suspense>
     </Layout>
   );
 }

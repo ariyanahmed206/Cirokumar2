@@ -400,7 +400,11 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
   const handleLocalUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const res = await readImageFile(file);
+    const res = await readImageFile(file, {
+      maxDim: 720,
+      quality: 0.82,
+      targetBytes: 75_000,
+    });
     if (!res.ok) {
       setStatusNote(res.error);
       return;

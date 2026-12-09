@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  UserCheck,
   Users,
   UsersRound,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ import { AdminCommitteeManager } from '../components/AdminCommitteeManager';
 import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActivityLog';
 import { HeroSlideshowManager } from '../components/HeroSlideshowManager';
 import { MultiImagePicker } from '../components/MultiImagePicker';
+import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
 import { ASSETS } from '../data/seed';
 
 interface AdminDashboardPageProps {
@@ -44,6 +46,7 @@ interface AdminDashboardPageProps {
 
 type AdminTab =
   | 'members'
+  | 'edits'
   | 'notices'
   | 'events'
   | 'news'
@@ -61,6 +64,7 @@ const TABS: {
   adminOnly?: boolean;
 }[] = [
   { id: 'members', label: 'সদস্য ব্যবস্থাপনা', icon: Users },
+  { id: 'edits', label: 'সংশোধন', icon: UserCheck, adminOnly: true },
   { id: 'notices', label: 'নোটিশ ব্যবস্থাপনা', icon: FileText },
   { id: 'events', label: 'ইভেন্ট ব্যবস্থাপনা', icon: Calendar },
   { id: 'news', label: 'নিউজ ব্যবস্থাপনা', icon: Newspaper },
@@ -82,6 +86,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     schemaPending,
     staffAccounts,
     moderatorActivities,
+    memberEditRequests,
     logoutAdmin,
     showToast,
     addMember,
@@ -106,6 +111,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     createAdminAccount,
     deleteStaffAccount,
     refreshModeratorActivities,
+    refreshMemberEditRequests,
     importBackupJson,
     resetAllData,
   } = useStore();
@@ -115,6 +121,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const activeUndoCount = moderatorActivities.filter(
     (a) => !a.restoredAt && new Date(a.expiresAt).getTime() > Date.now(),
   ).length;
+  const pendingEditsCount = memberEditRequests.filter((r) => r.status === 'pending').length;
 
   const [tab, setTab] = useState<AdminTab>('members');
 
@@ -583,7 +590,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const res = await readImageFile(file);
+    const res = await readImageFile(file, {
+      maxDim: 512,
+      quality: 0.82,
+      targetBytes: 55_000,
+    });
     if (!res.ok) {
       showToast('লোগো আপলোড ব্যর্থ', 'error');
       return;
@@ -635,6 +646,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     setTab(item.id);
                     if (item.id === 'activities') {
                       refreshModeratorActivities();
+                    } else if (item.id === 'edits') {
+                      refreshMemberEditRequests();
                     }
                   }}
                   className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[42px] rounded-lg text-sm font-medium text-left transition-colors cursor-pointer ${
@@ -647,7 +660,15 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.id === 'activities' && activeUndoCount > 0 ? (
+                  {item.id === 'edits' && pendingEditsCount > 0 ? (
+                    <span
+                      className={`text-[11px] font-bold tabular-nums shrink-0 px-1.5 py-0.5 rounded-full ${
+                        active ? 'bg-blue-600 text-white' : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {toBnDigits(pendingEditsCount)}
+                    </span>
+                  ) : item.id === 'activities' && activeUndoCount > 0 ? (
                     <span
                       className={`text-[11px] font-bold tabular-nums shrink-0 ${
                         active ? 'text-blue-100' : 'text-blue-700'
@@ -844,6 +865,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                 </div>
               </div>
             ) : null}
+
+            {/* 1.5. Member Self-Edit Approval Requests ("সংশোধন" — Admin only) */}
+            {tab === 'edits' && isSuperAdmin ? <AdminMemberEditsPanel /> : null}
 
             {/* 2. Notices */}
             {tab === 'notices' ? (

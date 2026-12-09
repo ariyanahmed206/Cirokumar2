@@ -49,6 +49,25 @@ create table if not exists public.moderator_activities (
 create index if not exists idx_mod_activities_created_at on public.moderator_activities (created_at desc);
 alter table public.moderator_activities enable row level security;
 grant all privileges on table public.moderator_activities to service_role;
+
+create table if not exists public.member_edit_requests (
+  id text primary key,
+  member_id text not null,
+  member_no text not null,
+  member_name text not null,
+  reason text,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  before_data jsonb not null default '{}'::jsonb,
+  proposed_data jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by text,
+  review_note text
+);
+
+create index if not exists idx_member_edit_requests_status_created on public.member_edit_requests (status, created_at desc);
+alter table public.member_edit_requests enable row level security;
+grant all privileges on table public.member_edit_requests to service_role;
 notify pgrst, 'reload schema';`;
 
 const ACTION_LABEL: Record<ModeratorActionType, { text: string; color: string }> = {

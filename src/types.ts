@@ -157,6 +157,37 @@ export interface ToastMessage {
   kind: 'success' | 'error' | 'info';
 }
 
+export type MemberEditStatus = 'pending' | 'approved' | 'rejected';
+
+export interface MemberEditProposal {
+  name?: string;
+  age?: number;
+  profession?: string;
+  area?: string;
+  education?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  hobbies?: string | null;
+  about?: string | null;
+  photoUrl?: string | null;
+  photoVisible?: boolean;
+}
+
+export interface MemberEditRequest {
+  id: string;
+  memberId: string;
+  memberNo: string;
+  memberName: string;
+  reason?: string;
+  status: MemberEditStatus;
+  beforeData: Partial<Member>;
+  proposedData: MemberEditProposal;
+  createdAt: string;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  reviewNote?: string | null;
+}
+
 export interface StoreState {
   members: Member[];
   committees: Committee[];
@@ -168,6 +199,7 @@ export interface StoreState {
   contactMessages: ContactMessage[];
   admins: AdminAccount[];
   moderatorActivities?: ModeratorActivity[];
+  memberEditRequests?: MemberEditRequest[];
   settings: SiteSettings;
   rsvpEventIds: string[];
 }

@@ -66,45 +66,162 @@ function isImageFile(file: File): boolean {
   return IMAGE_EXT_RE.test(file.name);
 }
 
-function compressDataUrl(
-  dataUrl: string,
-  maxDim = 800,
-  quality = 0.8,
-  mimeOut: 'image/jpeg' | 'image/png' = 'image/jpeg',
-): Promise<string> {
+let cachedWebpSupport: boolean | null = null;
+
+function supportsWebpEncoding(): boolean {
+  if (cachedWebpSupport !== null) return cachedWebpSupport;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 2;
+    c.height = 2;
+    cachedWebpSupport = c.toDataURL('image/webp', 0.8).startsWith('data:image/webp');
+  } catch {
+    cachedWebpSupport = false;
+  }
+  return cachedWebpSupport;
+}
+
+function hasCanvasTransparency(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+): boolean {
+  try {
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const step = Math.max(4, Math.floor((data.length / 4) / 2000) * 4);
+    for (let i = 3; i < data.length; i += step) {
+      if (data[i] < 250) return true;
+    }
+  } catch {
+    // Ignore tainted canvas errors
+  }
+  return false;
+}
+
+function loadImgElement(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.onload = () => {
-      const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const width = Math.max(1, Math.round(img.width * ratio));
-      const height = Math.max(1, Math.round(img.height * ratio));
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(dataUrl);
-        return;
-      }
-      if (mimeOut === 'image/jpeg') {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-      }
-      ctx.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL(mimeOut, quality);
-      resolve(compressed);
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
   });
+}
+
+function renderCanvasAtDim(
+  img: HTMLImageElement,
+  maxDim: number,
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; hasAlpha: boolean } | null {
+  const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const width = Math.max(1, Math.round(img.width * ratio));
+  const height = Math.max(1, Math.round(img.height * ratio));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, width, height);
+  const hasAlpha = hasCanvasTransparency(ctx, width, height);
+  return { canvas, ctx, hasAlpha };
+}
+
+async function compressDataUrl(
+  dataUrl: string,
+  maxDim = 1080,
+  initialQuality = 0.8,
+  targetBytes = 100_000,
+): Promise<string> {
+  const img = await loadImgElement(dataUrl);
+  if (!img) return dataUrl;
+
+  const targetChars = Math.round(targetBytes * 1.37);
+  const webpOk = supportsWebpEncoding();
+  const baseRender = renderCanvasAtDim(img, maxDim);
+  if (!baseRender) return dataUrl;
+
+  const mimeOut = webpOk
+    ? 'image/webp'
+    : baseRender.hasAlpha
+      ? 'image/png'
+      : 'image/jpeg';
+
+  // If JPEG fallback is used on a transparent source, composite onto white background
+  const encodeFromRender = (
+    render: { canvas: HTMLCanvasElement; hasAlpha: boolean },
+    q: number,
+  ): string => {
+    if (mimeOut === 'image/jpeg' && render.hasAlpha) {
+      const flat = document.createElement('canvas');
+      flat.width = render.canvas.width;
+      flat.height = render.canvas.height;
+      const fctx = flat.getContext('2d');
+      if (fctx) {
+        fctx.fillStyle = '#ffffff';
+        fctx.fillRect(0, 0, flat.width, flat.height);
+        fctx.drawImage(render.canvas, 0, 0);
+        return flat.toDataURL('image/jpeg', q);
+      }
+    }
+    return render.canvas.toDataURL(mimeOut, q);
+  };
+
+  if (mimeOut === 'image/png') {
+    const pngOut = baseRender.canvas.toDataURL('image/png');
+    if (pngOut.length <= targetChars * 2.2) return pngOut;
+    const reduced = renderCanvasAtDim(img, Math.min(maxDim, 640));
+    return reduced ? reduced.canvas.toDataURL('image/png') : pngOut;
+  }
+
+  // Step down quality first while keeping full target resolution crisp
+  const qualitySteps = Array.from(
+    new Set([initialQuality, 0.72, 0.62, 0.52, 0.44].filter((q) => q <= initialQuality)),
+  ).sort((a, b) => b - a);
+
+  let best = encodeFromRender(baseRender, qualitySteps[0] ?? 0.78);
+  if (best.length <= targetChars) {
+    return best;
+  }
+
+  for (let i = 1; i < qualitySteps.length; i += 1) {
+    const candidate = encodeFromRender(baseRender, qualitySteps[i]);
+    if (candidate.length < best.length) {
+      best = candidate;
+    }
+    if (best.length <= targetChars) {
+      return best;
+    }
+  }
+
+  // Only scale resolution gently if the file still exceeds the target byte ceiling
+  const naturalMax = Math.max(img.width, img.height);
+  const clampedStart = Math.min(maxDim, naturalMax);
+  for (const scale of [0.8, 0.65]) {
+    const nextDim = Math.max(480, Math.round(clampedStart * scale));
+    if (nextDim >= baseRender.canvas.width && nextDim >= baseRender.canvas.height) continue;
+    const scaled = renderCanvasAtDim(img, nextDim);
+    if (!scaled) continue;
+    for (const q of [0.6, 0.48]) {
+      const candidate = encodeFromRender(scaled, q);
+      if (candidate.length < best.length) {
+        best = candidate;
+      }
+      if (best.length <= targetChars) {
+        return best;
+      }
+    }
+  }
+
+  return best;
 }
 
 export function readImageFile(
   file: File,
-  options?: { maxDim?: number; quality?: number },
+  options?: { maxDim?: number; quality?: number; targetBytes?: number },
 ): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  const maxDim = options?.maxDim ?? 600;
+  const maxDim = options?.maxDim ?? 960;
   const quality = options?.quality ?? 0.8;
+  const targetBytes = options?.targetBytes ?? 95_000;
   return new Promise((resolve) => {
     if (!isImageFile(file)) {
       resolve({ ok: false, error: 'অনুগ্রহ করে একটি বৈধ ছবি ফাইল নির্বাচন করুন' });
@@ -119,26 +236,18 @@ export function readImageFile(
       if (typeof reader.result === 'string') {
         const raw = reader.result;
         const lowerType = (file.type || '').toLowerCase();
-        // Keep small animated GIFs intact; rasterize other formats (SVG/BMP/AVIF/TIFF/PNG/JPG/WebP) safely
-        if (lowerType === 'image/gif' && raw.length <= 1_400_000) {
+        // Keep compact animated GIFs intact so animation plays properly
+        if (lowerType === 'image/gif' && raw.length <= 450_000) {
           resolve({ ok: true, dataUrl: raw });
           return;
         }
-        const mimeOut =
-          lowerType === 'image/png' || lowerType === 'image/svg+xml' ? 'image/png' : 'image/jpeg';
-        let output = await compressDataUrl(raw, maxDim, quality, mimeOut);
-        if (output.length > 1_200_000) {
-          output = await compressDataUrl(raw, Math.min(maxDim, 900), 0.72, 'image/jpeg');
-        }
-        if (
+        const output = await compressDataUrl(raw, maxDim, quality, targetBytes);
+        const safeRaw =
           lowerType !== 'image/svg+xml' &&
-          output.length > raw.length &&
-          raw.length <= 1_400_000 &&
-          /^data:image\/(jpeg|jpg|png|gif|webp|bmp|avif|x-icon|tiff);base64,/i.test(raw)
-        ) {
-          output = raw;
-        }
-        resolve({ ok: true, dataUrl: output });
+          output.length >= raw.length &&
+          raw.length <= Math.round(targetBytes * 1.45) &&
+          /^data:image\/(jpeg|jpg|png|gif|webp);base64,/i.test(raw);
+        resolve({ ok: true, dataUrl: safeRaw ? raw : output });
       } else {
         resolve({ ok: false, error: 'ছবি আপলোড করতে ত্রুটি হয়েছে' });
       }

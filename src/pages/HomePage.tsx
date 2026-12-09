@@ -169,6 +169,7 @@ export function HomePage({ navigate }: HomePageProps) {
                       src={src}
                       alt={`চিরকুমার সংঘ বাংলাদেশ — ছবি ${toBnDigits(idx + 1)}`}
                       fallbackLabel="চিরকুমার সংঘ বাংলাদেশ"
+                      priority={idx === 0}
                       className="w-full h-full object-cover"
                     />
                   </div>
@@ -280,7 +281,23 @@ export function HomePage({ navigate }: HomePageProps) {
             </button>
           </div>
 
-          {recentNews.length === 0 ? (
+          {isBootstrapping && recentNews.length === 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {[0, 1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="rounded-xl border border-slate-200 bg-white overflow-hidden animate-pulse"
+                >
+                  <div className="aspect-[16/10] bg-slate-200" />
+                  <div className="p-5 space-y-3">
+                    <div className="h-3 w-24 bg-slate-200 rounded" />
+                    <div className="h-5 w-4/5 bg-slate-200 rounded" />
+                    <div className="h-4 w-full bg-slate-100 rounded" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : recentNews.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-10 text-center text-sm text-slate-600">
               এখনও কোনো নিউজ প্রকাশিত হয়নি
             </div>
@@ -356,7 +373,23 @@ export function HomePage({ navigate }: HomePageProps) {
             </button>
           </div>
 
-          {recentEvents.length === 0 ? (
+          {isBootstrapping && recentEvents.length === 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {[0, 1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="rounded-xl border border-slate-200 bg-white overflow-hidden animate-pulse"
+                >
+                  <div className="aspect-[16/10] bg-slate-200" />
+                  <div className="p-5 space-y-3">
+                    <div className="h-3 w-32 bg-slate-200 rounded" />
+                    <div className="h-5 w-3/4 bg-slate-200 rounded" />
+                    <div className="h-4 w-full bg-slate-100 rounded" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : recentEvents.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
               এখনও কোনো ইভেন্ট নির্ধারিত হয়নি
             </div>
@@ -434,7 +467,17 @@ export function HomePage({ navigate }: HomePageProps) {
             </button>
           </div>
 
-          {recentNotices.length === 0 ? (
+          {isBootstrapping && recentNotices.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-200">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="p-6 space-y-2.5 animate-pulse">
+                  <div className="h-3 w-28 bg-slate-200 rounded" />
+                  <div className="h-5 w-2/3 bg-slate-200 rounded" />
+                  <div className="h-4 w-full bg-slate-100 rounded" />
+                </div>
+              ))}
+            </div>
+          ) : recentNotices.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
               এখনও কোনো নোটিশ নেই
             </div>

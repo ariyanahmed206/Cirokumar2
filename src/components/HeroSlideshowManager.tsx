@@ -35,19 +35,17 @@ export function HeroSlideshowManager() {
     setUploading(true);
     const added: string[] = [];
     for (const file of files.slice(0, remaining)) {
-      const res = await readImageFile(file, { maxDim: 1100, quality: 0.76 });
+      const res = await readImageFile(file, {
+        maxDim: 1400,
+        quality: 0.8,
+        targetBytes: 140_000,
+      });
       if (!res.ok) {
         showToast(res.error, 'error');
         continue;
       }
       if (res.dataUrl.length > 880_000) {
-        // Retry with stronger compression if image is still heavy
-        const tighter = await readImageFile(file, { maxDim: 820, quality: 0.62 });
-        if (tighter.ok && tighter.dataUrl.length <= 880_000) {
-          added.push(tighter.dataUrl);
-        } else {
-          showToast('একটি ছবি অনেক বড় হওয়ায় বাদ দেওয়া হয়েছে', 'error');
-        }
+        showToast('একটি ছবি অনেক বড় হওয়ায় বাদ দেওয়া হয়েছে', 'error');
       } else {
         added.push(res.dataUrl);
       }
@@ -133,7 +131,7 @@ export function HeroSlideshowManager() {
           ref={fileInputRef}
           type="file"
           multiple
-          accept="image/jpeg,image/png,image/gif,image/webp"
+          accept="image/*"
           onChange={handleFileChange}
           className="hidden"
         />

@@ -128,6 +128,21 @@ create table if not exists public.moderator_activities (
   restored_by text
 );
 
+create table if not exists public.member_edit_requests (
+  id text primary key,
+  member_id text not null,
+  member_no text not null,
+  member_name text not null,
+  reason text,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  before_data jsonb not null default '{}'::jsonb,
+  proposed_data jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by text,
+  review_note text
+);
+
 -- Safe idempotent upgrades for existing databases
 alter table public.admins add column if not exists role text not null default 'admin';
 alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
@@ -145,6 +160,7 @@ create index if not exists idx_notices_created_at on public.notices (created_at 
 create index if not exists idx_events_created_at on public.events (created_at desc);
 create index if not exists idx_news_created_at on public.news (created_at desc);
 create index if not exists idx_mod_activities_created_at on public.moderator_activities (created_at desc);
+create index if not exists idx_member_edit_requests_status_created on public.member_edit_requests (status, created_at desc);
 
 -- Enable Row Level Security (RLS) on every table.
 -- With no public anon policies, direct browser access is blocked and only
@@ -160,6 +176,7 @@ alter table public.contact_messages enable row level security;
 alter table public.admins enable row level security;
 alter table public.site_settings enable row level security;
 alter table public.moderator_activities enable row level security;
+alter table public.member_edit_requests enable row level security;
 
 -- Seed default payment rows & site settings safely
 insert into public.payments (id, label, number, type, accent_hex) values

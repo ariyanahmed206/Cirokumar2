@@ -63,6 +63,15 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
+              urlPattern: /^\/api\/media\/(?!.*priv=1)/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cksb-media-cache-v1',
+                expiration: {maxEntries: 400, maxAgeSeconds: 60 * 60 * 24 * 30},
+                cacheableResponse: {statuses: [200]},
+              },
+            },
+            {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
               options: {

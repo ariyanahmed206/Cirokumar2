@@ -46,10 +46,11 @@ export function MultiImagePicker({
     const added: string[] = [];
 
     for (const file of files.slice(0, remainingSlots)) {
-      let res = await readImageFile(file, { maxDim: 1000, quality: 0.76 });
-      if (res.ok && res.dataUrl.length > MAX_SINGLE_DATA_URL_LEN) {
-        res = await readImageFile(file, { maxDim: 760, quality: 0.62 });
-      }
+      const res = await readImageFile(file, {
+        maxDim: 1280,
+        quality: 0.8,
+        targetBytes: 115_000,
+      });
       if (!res.ok) {
         onError(res.error);
         continue;

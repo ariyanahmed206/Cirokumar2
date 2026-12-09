@@ -3,6 +3,8 @@ import {
   Committee,
   EventItem,
   Member,
+  MemberEditProposal,
+  MemberEditRequest,
   ModeratorActivity,
   NewsItem,
   NoticeItem,
@@ -20,6 +22,7 @@ import { generateId, getTodayIso, hashPassword } from '../utils/bengali';
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
 
 const STORAGE_KEY = 'cksb_store_v1';
+const CLOUD_CACHE_KEY = 'cksb_cloud_cache_v1';
 const READ_NOTIFS_KEY = 'cksb_read_notifs_v1';
 const RSVP_EVENTS_KEY = 'cksb_rsvp_events_v1';
 
@@ -107,6 +110,21 @@ interface StoreContextValue {
   refreshModeratorActivities: () => Promise<void>;
   restoreModeratorActivity: (id: string) => Promise<{ ok: boolean; error?: string }>;
 
+  // Member self-edit requests & Admin approval ("সংশোধন")
+  memberEditRequests: MemberEditRequest[];
+  refreshMemberEditRequests: () => Promise<void>;
+  submitMemberEditRequest: (
+    payload: MemberEditProposal & { memberId: string; reason?: string },
+  ) => Promise<{ ok: boolean; error?: string }>;
+  approveMemberEditRequest: (
+    id: string,
+    reviewNote?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  rejectMemberEditRequest: (
+    id: string,
+    reviewNote?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+
   importBackupJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
   resetAllData: () => void;
 }
@@ -168,18 +186,77 @@ const EMPTY_BOOT_STATE: StoreState = {
   rsvpEventIds: [],
 };
 
+interface CachedCloudSnapshot {
+  hasAdmins?: boolean;
+  data: Partial<StoreState>;
+}
+
+function loadCachedCloudSnapshot(): { state: StoreState; hasAdmins: boolean } | null {
+  try {
+    const raw = localStorage.getItem(CLOUD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedCloudSnapshot;
+    if (!parsed || !parsed.data || !Array.isArray(parsed.data.members)) return null;
+    const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
+    const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
+    return {
+      hasAdmins: Boolean(parsed.hasAdmins),
+      state: {
+        members: parsed.data.members || [],
+        committees: parsed.data.committees || [],
+        events: parsed.data.events || [],
+        notices: parsed.data.notices || [],
+        news: parsed.data.news || [],
+        notifications: (parsed.data.notifications || []).map((n: NotificationItem) => ({
+          ...n,
+          read: readIds.has(n.id),
+        })),
+        payments:
+          parsed.data.payments && parsed.data.payments.length > 0
+            ? parsed.data.payments
+            : INITIAL_STORE_STATE.payments,
+        contactMessages: [],
+        admins: [],
+        settings: {
+          ...INITIAL_STORE_STATE.settings,
+          ...(parsed.data.settings || {}),
+          heroImages: Array.isArray(parsed.data.settings?.heroImages)
+            ? parsed.data.settings.heroImages
+            : [],
+        },
+        rsvpEventIds: rsvpIds,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<StoreState>(EMPTY_BOOT_STATE);
-  const [isBootstrapping, setIsBootstrapping] = useState(true);
-  const [isCloudSynced, setIsCloudSynced] = useState(false);
-  const [cloudHasAdmins, setCloudHasAdmins] = useState(false);
+  const initialCloudCacheRef = useRef(loadCachedCloudSnapshot());
+  const [state, setState] = useState<StoreState>(
+    () => initialCloudCacheRef.current?.state || EMPTY_BOOT_STATE,
+  );
+  const [isBootstrapping, setIsBootstrapping] = useState(
+    () => !initialCloudCacheRef.current,
+  );
+  const [isCloudSynced, setIsCloudSynced] = useState(
+    () => Boolean(initialCloudCacheRef.current),
+  );
+  const [cloudHasAdmins, setCloudHasAdmins] = useState(
+    () => Boolean(initialCloudCacheRef.current?.hasAdmins),
+  );
   const [currentAdmin, setCurrentAdmin] = useState<string | null>(null);
   const [currentRole, setCurrentRole] = useState<StaffRole | null>(null);
   const [schemaPending, setSchemaPending] = useState(false);
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
   const [moderatorActivities, setModeratorActivities] = useState<ModeratorActivity[]>([]);
+  const [memberEditRequests, setMemberEditRequests] = useState<MemberEditRequest[]>([]);
   // Keep admin session token strictly in memory (never in localStorage/sessionStorage)
   const adminTokenRef = useRef<string | null>(null);
+  const stateRef = useRef<StoreState>(state);
+  stateRef.current = state;
+  const mediaSyncEpochRef = useRef(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const dismissToast = useCallback((id: string) => {
@@ -227,7 +304,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [showToast],
   );
 
+  const persistPublicCloudCache = useCallback(
+    (snapshot: StoreState, hasAdminsVal: boolean) => {
+      try {
+        localStorage.setItem(
+          CLOUD_CACHE_KEY,
+          JSON.stringify({
+            hasAdmins: hasAdminsVal,
+            data: {
+              members: snapshot.members,
+              committees: snapshot.committees,
+              events: snapshot.events,
+              notices: snapshot.notices,
+              news: snapshot.news,
+              notifications: snapshot.notifications.slice(0, 50),
+              payments: snapshot.payments,
+              settings: snapshot.settings,
+            },
+          }),
+        );
+      } catch {
+        // Ignore storage quota errors gracefully
+      }
+    },
+    [],
+  );
+
   const refreshFromServer = useCallback(async () => {
+    const syncEpoch = ++mediaSyncEpochRef.current;
     try {
       const res = await fetch('/api/bootstrap', {
         headers: adminTokenRef.current
@@ -247,6 +351,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
       const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
+      const isStaffUser = Boolean(body.currentAdmin);
+      const mediaPending = Boolean(body.mediaPending);
 
       setIsCloudSynced(true);
       setCloudHasAdmins(Boolean(body.hasAdmins));
@@ -260,12 +366,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : null,
       );
 
-      setState({
-        members: body.data.members || [],
+      const prevSnap = stateRef.current;
+      const prevMemberPhotos = new Map(
+        prevSnap.members.filter((m) => m.photoUrl).map((m) => [m.id, m.photoUrl]),
+      );
+      const prevEventImgs = new Map(
+        prevSnap.events.filter((e) => e.images && e.images.length > 0).map((e) => [e.id, e.images]),
+      );
+      const prevNoticeImgs = new Map(
+        prevSnap.notices.filter((n) => n.images && n.images.length > 0).map((n) => [n.id, n.images]),
+      );
+      const prevNewsImgs = new Map(
+        prevSnap.news.filter((n) => n.images && n.images.length > 0).map((n) => [n.id, n.images]),
+      );
+
+      const nextState: StoreState = {
+        members: (body.data.members || []).map((m: Member) => {
+          if (m.photoUrl) return m;
+          if (mediaPending && (m.photoVisible || isStaffUser)) {
+            return { ...m, photoUrl: prevMemberPhotos.get(m.id) };
+          }
+          return m;
+        }),
         committees: body.data.committees || [],
-        events: body.data.events || [],
-        notices: body.data.notices || [],
-        news: body.data.news || [],
+        events: (body.data.events || []).map((ev: EventItem) => {
+          if (ev.images && ev.images.length > 0) return ev;
+          const fallbackImgs = mediaPending ? prevEventImgs.get(ev.id) : undefined;
+          return fallbackImgs ? { ...ev, imageUrl: fallbackImgs[0], images: fallbackImgs } : ev;
+        }),
+        notices: (body.data.notices || []).map((nt: NoticeItem) => {
+          if (nt.images && nt.images.length > 0) return nt;
+          const fallbackImgs = mediaPending ? prevNoticeImgs.get(nt.id) : undefined;
+          return fallbackImgs ? { ...nt, imageUrl: fallbackImgs[0], images: fallbackImgs } : nt;
+        }),
+        news: (body.data.news || []).map((nw: NewsItem) => {
+          if (nw.images && nw.images.length > 0) return nw;
+          const fallbackImgs = mediaPending ? prevNewsImgs.get(nw.id) : undefined;
+          return fallbackImgs ? { ...nw, imageUrl: fallbackImgs[0], images: fallbackImgs } : nw;
+        }),
         notifications: (body.data.notifications || []).map((n: NotificationItem) => ({
           ...n,
           read: readIds.has(n.id),
@@ -279,19 +417,97 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         settings: {
           ...INITIAL_STORE_STATE.settings,
           ...(body.data.settings || {}),
-          heroImages: Array.isArray(body.data.settings?.heroImages)
-            ? body.data.settings.heroImages
-            : [],
+          logoUrl:
+            body.data.settings?.logoUrl ??
+            (mediaPending ? prevSnap.settings.logoUrl : undefined),
+          heroImages:
+            Array.isArray(body.data.settings?.heroImages) &&
+            body.data.settings.heroImages.length > 0
+              ? body.data.settings.heroImages
+              : mediaPending
+                ? prevSnap.settings.heroImages || []
+                : [],
         },
         rsvpEventIds: rsvpIds,
-      });
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+      setIsBootstrapping(false);
+
+      if (!mediaPending) {
+        if (!isStaffUser) {
+          persistPublicCloudCache(nextState, Boolean(body.hasAdmins));
+        }
+        return;
+      }
+
+      // Deferred non-blocking image manifest hydration
+      void (async () => {
+        try {
+          const mRes = await fetch('/api/media-manifest', {
+            headers: adminTokenRef.current
+              ? { Authorization: `Bearer ${adminTokenRef.current}` }
+              : undefined,
+          });
+          if (!mRes.ok) return;
+          const manifest = await mRes.json();
+          if (!manifest?.configured || mediaSyncEpochRef.current !== syncEpoch) return;
+
+          const curr = stateRef.current;
+          const hydrated: StoreState = {
+            ...curr,
+            members: curr.members.map((m) => ({
+              ...m,
+              photoUrl: manifest.members?.[m.id] || undefined,
+            })),
+            events: curr.events.map((ev) => {
+              const imgs: string[] | undefined = manifest.events?.[ev.id];
+              return {
+                ...ev,
+                imageUrl: imgs?.[0],
+                images: imgs && imgs.length > 0 ? imgs : undefined,
+              };
+            }),
+            notices: curr.notices.map((nt) => {
+              const imgs: string[] | undefined = manifest.notices?.[nt.id];
+              return {
+                ...nt,
+                imageUrl: imgs?.[0],
+                images: imgs && imgs.length > 0 ? imgs : undefined,
+              };
+            }),
+            news: curr.news.map((nw) => {
+              const imgs: string[] | undefined = manifest.news?.[nw.id];
+              return {
+                ...nw,
+                imageUrl: imgs?.[0],
+                images: imgs && imgs.length > 0 ? imgs : undefined,
+              };
+            }),
+            settings: {
+              ...curr.settings,
+              logoUrl: manifest.settings?.logoUrl || undefined,
+              heroImages: Array.isArray(manifest.settings?.heroImages)
+                ? manifest.settings.heroImages
+                : [],
+            },
+          };
+          stateRef.current = hydrated;
+          setState(hydrated);
+          if (!isStaffUser) {
+            persistPublicCloudCache(hydrated, Boolean(body.hasAdmins));
+          }
+        } catch {
+          // Ignore deferred media load failure cleanly
+        }
+      })();
     } catch {
       // Backend unavailable; remain in local fallback mode gracefully
       setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
     } finally {
       setIsBootstrapping(false);
     }
-  }, []);
+  }, [persistPublicCloudCache]);
 
   useEffect(() => {
     refreshFromServer();
@@ -1237,6 +1453,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setCurrentRole(null);
     setStaffAccounts([]);
     setModeratorActivities([]);
+    setMemberEditRequests([]);
     if (isCloudSynced) {
       fetch('/api/admin/logout', { method: 'POST' })
         .catch(() => undefined)
@@ -1443,13 +1660,162 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
-  // Auto-load staff accounts & moderator activities when a super admin signs in
+  const refreshMemberEditRequests = useCallback(async () => {
+    if (!currentAdmin || currentRole !== 'admin') {
+      setMemberEditRequests([]);
+      return;
+    }
+    if (isCloudSynced) {
+      try {
+        const res = await fetch('/api/admin/member-edit-requests', {
+          headers: adminTokenRef.current
+            ? { Authorization: `Bearer ${adminTokenRef.current}` }
+            : undefined,
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        setMemberEditRequests(Array.isArray(body.requests) ? body.requests : []);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    setMemberEditRequests(state.memberEditRequests || []);
+  }, [currentAdmin, currentRole, isCloudSynced, state.memberEditRequests]);
+
+  const submitMemberEditRequest = useCallback(
+    async (
+      payload: MemberEditProposal & { memberId: string; reason?: string },
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (isCloudSynced) {
+        const res = await fetch('/api/member-edit-requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: body.error || 'সংশোধন আবেদন জমা দেওয়া যায়নি' };
+        }
+        return { ok: true };
+      }
+
+      const target = state.members.find((m) => m.id === payload.memberId);
+      if (!target) return { ok: false, error: 'সদস্য পাওয়া যায়নি' };
+      const { memberId, reason, ...proposedData } = payload;
+      const reqItem: MemberEditRequest = {
+        id: generateId('mer'),
+        memberId,
+        memberNo: target.memberNo,
+        memberName: target.name,
+        reason,
+        status: 'pending',
+        beforeData: target,
+        proposedData,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        memberEditRequests: [reqItem, ...(prev.memberEditRequests || [])],
+      }));
+      return { ok: true };
+    },
+    [isCloudSynced, state.members],
+  );
+
+  const approveMemberEditRequest = useCallback(
+    async (id: string, reviewNote?: string): Promise<{ ok: boolean; error?: string }> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/admin/member-edit-requests/${encodeURIComponent(id)}/approve`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ reviewNote }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: body.error || 'অনুমোদন করা যায়নি' };
+        await Promise.all([refreshFromServer(), refreshMemberEditRequests()]);
+        return { ok: true };
+      }
+      const reqItem = (state.memberEditRequests || []).find((r) => r.id === id);
+      if (!reqItem || reqItem.status !== 'pending') {
+        return { ok: false, error: 'আবেদন পাওয়া যায়নি' };
+      }
+      const cleanProposal: Partial<Member> = {};
+      const p = reqItem.proposedData;
+      if (p.name !== undefined) cleanProposal.name = p.name;
+      if (p.age !== undefined) cleanProposal.age = p.age;
+      if (p.profession !== undefined) cleanProposal.profession = p.profession;
+      if (p.area !== undefined) cleanProposal.area = p.area;
+      if (p.education !== undefined) cleanProposal.education = p.education || undefined;
+      if (p.phone !== undefined) cleanProposal.phone = p.phone || undefined;
+      if (p.email !== undefined) cleanProposal.email = p.email || undefined;
+      if (p.hobbies !== undefined) cleanProposal.hobbies = p.hobbies || undefined;
+      if (p.about !== undefined) cleanProposal.about = p.about || undefined;
+      if (p.photoVisible !== undefined) cleanProposal.photoVisible = p.photoVisible;
+      if (p.photoUrl !== undefined) cleanProposal.photoUrl = p.photoUrl || undefined;
+
+      setState((prev) => ({
+        ...prev,
+        members: prev.members.map((m) =>
+          m.id === reqItem.memberId ? { ...m, ...cleanProposal } : m,
+        ),
+        memberEditRequests: (prev.memberEditRequests || []).map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                status: 'approved',
+                reviewedAt: new Date().toISOString(),
+                reviewedBy: currentAdmin || 'admin',
+                reviewNote: reviewNote || null,
+              }
+            : r,
+        ),
+      }));
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, refreshMemberEditRequests, state.memberEditRequests, currentAdmin],
+  );
+
+  const rejectMemberEditRequest = useCallback(
+    async (id: string, reviewNote?: string): Promise<{ ok: boolean; error?: string }> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/admin/member-edit-requests/${encodeURIComponent(id)}/reject`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ reviewNote }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: body.error || 'বাতিল করা যায়নি' };
+        await refreshMemberEditRequests();
+        return { ok: true };
+      }
+      setState((prev) => ({
+        ...prev,
+        memberEditRequests: (prev.memberEditRequests || []).map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                status: 'rejected',
+                reviewedAt: new Date().toISOString(),
+                reviewedBy: currentAdmin || 'admin',
+                reviewNote: reviewNote || null,
+              }
+            : r,
+        ),
+      }));
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, refreshMemberEditRequests, currentAdmin],
+  );
+
+  // Auto-load staff accounts, moderator activities & member edit requests when a super admin signs in
   useEffect(() => {
     if (currentAdmin && currentRole === 'admin') {
       refreshStaffAccounts();
       refreshModeratorActivities();
+      refreshMemberEditRequests();
     }
-  }, [currentAdmin, currentRole, refreshStaffAccounts, refreshModeratorActivities]);
+  }, [currentAdmin, currentRole, refreshStaffAccounts, refreshModeratorActivities, refreshMemberEditRequests]);
 
   const importBackupJson = useCallback(
     async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
@@ -1555,6 +1921,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         refreshStaffAccounts,
         refreshModeratorActivities,
         restoreModeratorActivity,
+        memberEditRequests,
+        refreshMemberEditRequests,
+        submitMemberEditRequest,
+        approveMemberEditRequest,
+        rejectMemberEditRequest,
         importBackupJson,
         resetAllData,
       }}
