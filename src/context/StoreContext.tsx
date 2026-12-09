@@ -418,7 +418,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         await refreshFromServer();
         return true;
       }
-      const newNotice: NoticeItem = { ...data, id: generateId('not') };
+      const normalizedImages =
+        data.images && data.images.length > 0
+          ? data.images
+          : data.imageUrl
+            ? [data.imageUrl]
+            : undefined;
+      const newNotice: NoticeItem = {
+        ...data,
+        images: normalizedImages,
+        imageUrl: normalizedImages?.[0],
+        id: generateId('not'),
+      };
       setState((prev) => ({
         ...prev,
         notices: [newNotice, ...prev.notices],
@@ -456,7 +467,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       setState((prev) => ({
         ...prev,
-        notices: prev.notices.map((n) => (n.id === id ? { ...n, ...data } : n)),
+        notices: prev.notices.map((n) => {
+          if (n.id !== id) return n;
+          const next = { ...n, ...data };
+          if (data.images !== undefined) {
+            next.images = data.images.length > 0 ? data.images : undefined;
+            next.imageUrl = data.images[0];
+          }
+          return next;
+        }),
       }));
       return true;
     },
@@ -501,7 +520,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         await refreshFromServer();
         return true;
       }
-      const newEvent: EventItem = { ...data, id: generateId('evt'), rsvpCount: 1 };
+      const normalizedImages =
+        data.images && data.images.length > 0
+          ? data.images
+          : data.imageUrl
+            ? [data.imageUrl]
+            : undefined;
+      const newEvent: EventItem = {
+        ...data,
+        images: normalizedImages,
+        imageUrl: normalizedImages?.[0],
+        id: generateId('evt'),
+        rsvpCount: 1,
+      };
       setState((prev) => ({
         ...prev,
         events: [newEvent, ...prev.events],
@@ -539,7 +570,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       setState((prev) => ({
         ...prev,
-        events: prev.events.map((e) => (e.id === id ? { ...e, ...data } : e)),
+        events: prev.events.map((e) => {
+          if (e.id !== id) return e;
+          const next = { ...e, ...data };
+          if (data.images !== undefined) {
+            next.images = data.images.length > 0 ? data.images : undefined;
+            next.imageUrl = data.images[0];
+          }
+          return next;
+        }),
       }));
       return true;
     },
@@ -617,7 +656,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         await refreshFromServer();
         return true;
       }
-      const created: NewsItem = { ...data, id: generateId('nws') };
+      const normalizedImages =
+        data.images && data.images.length > 0
+          ? data.images
+          : data.imageUrl
+            ? [data.imageUrl]
+            : undefined;
+      const created: NewsItem = {
+        ...data,
+        images: normalizedImages,
+        imageUrl: normalizedImages?.[0],
+        id: generateId('nws'),
+      };
       setState((prev) => ({
         ...prev,
         news: [created, ...(prev.news || [])],
@@ -655,7 +705,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       setState((prev) => ({
         ...prev,
-        news: (prev.news || []).map((n) => (n.id === id ? { ...n, ...data } : n)),
+        news: (prev.news || []).map((n) => {
+          if (n.id !== id) return n;
+          const next = { ...n, ...data };
+          if (data.images !== undefined) {
+            next.images = data.images.length > 0 ? data.images : undefined;
+            next.imageUrl = data.images[0];
+          }
+          return next;
+        }),
       }));
       return true;
     },

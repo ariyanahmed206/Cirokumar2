@@ -14,7 +14,11 @@ import { ASSETS } from '../data/seed';
 import { formatBnDate, toBnDigits, triggerImageDownload } from '../utils/bengali';
 import { NewsItem } from '../types';
 import { ResilientImage } from '../components/ResilientImage';
-import { AttachmentPreviewModal, ShareModal } from '../components/ShareAndPreview';
+import {
+  AttachmentPreviewModal,
+  ImageGalleryViewer,
+  ShareModal,
+} from '../components/ShareAndPreview';
 
 interface NewsPageProps {
   selectedNewsId?: string;
@@ -26,7 +30,7 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('সকল');
   const [shareTarget, setShareTarget] = useState<NewsItem | null>(null);
-  const [previewTarget, setPreviewTarget] = useState<NewsItem | null>(null);
+  const [previewState, setPreviewState] = useState<{ item: NewsItem; index: number } | null>(null);
 
   const newsList = state.news || [];
 
@@ -68,7 +72,13 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
   const getNewsUrl = (post: NewsItem) =>
     `${window.location.origin}/news/${encodeURIComponent(post.id)}`;
 
-  const getThumbnail = (post: NewsItem) => post.imageUrl || ASSETS.hero;
+  const getNewsImages = (post: NewsItem): string[] => {
+    if (post.images && post.images.length > 0) return post.images;
+    if (post.imageUrl) return [post.imageUrl];
+    return [ASSETS.hero];
+  };
+
+  const getThumbnail = (post: NewsItem) => getNewsImages(post)[0];
 
   // Dedicated Single Article View (/news/:id)
   if (selectedNewsId) {
@@ -146,17 +156,13 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
               ) : null}
             </div>
 
-            <div
-              onClick={() => setPreviewTarget(activeArticle)}
-              className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 aspect-[16/9] cursor-zoom-in"
-            >
-              <ResilientImage
-                src={getThumbnail(activeArticle)}
-                alt={activeArticle.title}
-                fallbackLabel={activeArticle.title}
-                className="w-full h-full object-cover"
-              />
-            </div>
+            <ImageGalleryViewer
+              images={getNewsImages(activeArticle)}
+              title={activeArticle.title}
+              aspectClass="max-h-[460px]"
+              contain={false}
+              onOpenPreview={(idx) => setPreviewState({ item: activeArticle, index: idx })}
+            />
 
             {/* Action toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-y border-slate-200">
@@ -171,7 +177,7 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPreviewTarget(activeArticle)}
+                  onClick={() => setPreviewState({ item: activeArticle, index: 0 })}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 cursor-pointer"
                 >
                   <Eye className="w-3.5 h-3.5" />
@@ -238,15 +244,11 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
         />
 
         <AttachmentPreviewModal
-          isOpen={Boolean(previewTarget)}
-          onClose={() => setPreviewTarget(null)}
-          title={previewTarget?.title || ''}
-          imageUrl={previewTarget ? getThumbnail(previewTarget) : undefined}
-          onDownloadImage={
-            previewTarget
-              ? () => triggerImageDownload(getThumbnail(previewTarget), previewTarget.title)
-              : undefined
-          }
+          isOpen={Boolean(previewState)}
+          onClose={() => setPreviewState(null)}
+          title={previewState?.item.title || ''}
+          images={previewState ? getNewsImages(previewState.item) : undefined}
+          initialImageIndex={previewState?.index || 0}
         />
       </section>
     );
@@ -313,13 +315,18 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                 onClick={() => navigate(`/news/${encodeURIComponent(post.id)}`)}
                 className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
               >
-                <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
                   <ResilientImage
                     src={getThumbnail(post)}
                     alt={post.title}
                     fallbackLabel={post.title}
                     className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
                   />
+                  {getNewsImages(post).length > 1 ? (
+                    <span className="absolute bottom-2 right-2 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">
+                      +{toBnDigits(getNewsImages(post).length - 1)} ছবি
+                    </span>
+                  ) : null}
                 </div>
                 <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                   <div className="space-y-2">

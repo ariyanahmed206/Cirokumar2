@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -11,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ResilientImage } from './ResilientImage';
+import { toBnDigits, triggerImageDownload } from '../utils/bengali';
 
 interface ShareModalProps {
   isOpen: boolean;
@@ -180,14 +183,110 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
   );
 }
 
+export function ImageGalleryViewer({
+  images,
+  title,
+  onOpenPreview,
+  aspectClass = 'max-h-72',
+  contain = true,
+}: {
+  images: string[];
+  title: string;
+  onOpenPreview?: (index: number) => void;
+  aspectClass?: string;
+  contain?: boolean;
+}) {
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [images]);
+
+  if (images.length === 0) return null;
+  const safeIdx = Math.min(activeIndex, images.length - 1);
+  const currentSrc = images[safeIdx];
+
+  return (
+    <div className="space-y-2.5">
+      <div
+        onClick={() => onOpenPreview?.(safeIdx)}
+        className={`relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 ${
+          onOpenPreview ? 'cursor-zoom-in' : ''
+        }`}
+      >
+        <ResilientImage
+          src={currentSrc}
+          alt={`${title} — ছবি ${toBnDigits(safeIdx + 1)}`}
+          fallbackLabel={title}
+          className={`w-full ${aspectClass} ${contain ? 'object-contain mx-auto bg-slate-50' : 'object-cover'}`}
+        />
+        {images.length > 1 ? (
+          <>
+            <span className="absolute top-2.5 right-2.5 px-2.5 py-1 text-[11px] font-bold bg-slate-900/75 text-white rounded-full tabular-nums">
+              {toBnDigits(safeIdx + 1)} / {toBnDigits(images.length)}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveIndex((prev) => (prev - 1 + images.length) % images.length);
+              }}
+              aria-label="আগের ছবি"
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-slate-900/70 text-white hover:bg-slate-900 transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveIndex((prev) => (prev + 1) % images.length);
+              }}
+              aria-label="পরের ছবি"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-slate-900/70 text-white hover:bg-slate-900 transition-colors cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      {images.length > 1 ? (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {images.map((src, idx) => (
+            <button
+              key={`${idx}-${src.slice(0, 24)}`}
+              type="button"
+              onClick={() => setActiveIndex(idx)}
+              className={`relative w-16 h-11 rounded-lg overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
+                idx === safeIdx
+                  ? 'border-blue-700 ring-2 ring-blue-700/20'
+                  : 'border-slate-200 opacity-75 hover:opacity-100'
+              }`}
+            >
+              <ResilientImage
+                src={src}
+                alt={`${title} থাম্বনেইল ${toBnDigits(idx + 1)}`}
+                className="w-full h-full object-cover"
+              />
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 interface AttachmentPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
   imageUrl?: string;
+  images?: string[];
+  initialImageIndex?: number;
   pdfUrl?: string;
   pdfName?: string;
-  onDownloadImage?: () => void;
+  onDownloadImage?: (imageUrl: string, index: number) => void;
   onDownloadPdf?: () => void;
 }
 
@@ -212,14 +311,32 @@ export function AttachmentPreviewModal({
   onClose,
   title,
   imageUrl,
+  images,
+  initialImageIndex = 0,
   pdfUrl,
   pdfName,
   onDownloadImage,
   onDownloadPdf,
 }: AttachmentPreviewModalProps) {
-  const hasImage = Boolean(imageUrl && imageUrl.trim().length > 0);
+  const imageList = useMemo(() => {
+    const out: string[] = [];
+    if (Array.isArray(images)) {
+      for (const item of images) {
+        if (item && item.trim() && !out.includes(item.trim())) {
+          out.push(item.trim());
+        }
+      }
+    }
+    if (imageUrl && imageUrl.trim() && !out.includes(imageUrl.trim())) {
+      out.unshift(imageUrl.trim());
+    }
+    return out;
+  }, [images, imageUrl]);
+
+  const hasImage = imageList.length > 0;
   const hasPdf = Boolean(pdfUrl && pdfUrl.trim().length > 0);
   const [activeTab, setActiveTab] = useState<'image' | 'pdf'>(hasImage ? 'image' : 'pdf');
+  const [activeIdx, setActiveIdx] = useState(0);
   const [resolvedPdfUrl, setResolvedPdfUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -227,7 +344,8 @@ export function AttachmentPreviewModal({
     if (hasImage && !hasPdf) setActiveTab('image');
     else if (!hasImage && hasPdf) setActiveTab('pdf');
     else if (hasImage) setActiveTab('image');
-  }, [isOpen, hasImage, hasPdf]);
+    setActiveIdx(Math.max(0, Math.min(initialImageIndex, Math.max(0, imageList.length - 1))));
+  }, [isOpen, hasImage, hasPdf, initialImageIndex, imageList.length]);
 
   useEffect(() => {
     if (!isOpen || !pdfUrl) {
@@ -248,12 +366,34 @@ export function AttachmentPreviewModal({
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
+      if (activeTab === 'image' && imageList.length > 1) {
+        if (e.key === 'ArrowLeft') {
+          setActiveIdx((prev) => (prev - 1 + imageList.length) % imageList.length);
+        } else if (e.key === 'ArrowRight') {
+          setActiveIdx((prev) => (prev + 1) % imageList.length);
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, activeTab, imageList.length]);
 
   if (!isOpen || (!hasImage && !hasPdf)) return null;
+
+  const safeIdx = Math.min(activeIdx, Math.max(0, imageList.length - 1));
+  const currentImage = imageList[safeIdx];
+
+  const handleDownloadCurrent = () => {
+    if (!currentImage) return;
+    if (onDownloadImage) {
+      onDownloadImage(currentImage, safeIdx);
+    } else {
+      triggerImageDownload(
+        currentImage,
+        imageList.length > 1 ? `${title}-${safeIdx + 1}` : title,
+      );
+    }
+  };
 
   return (
     <div
@@ -272,7 +412,11 @@ export function AttachmentPreviewModal({
             <h3 id="preview-modal-title" className="text-base font-bold text-slate-900 truncate">
               প্রিভিউ — {title}
             </h3>
-            {pdfName && activeTab === 'pdf' ? (
+            {activeTab === 'image' && imageList.length > 1 ? (
+              <p className="text-xs text-slate-500 tabular-nums">
+                ছবি {toBnDigits(safeIdx + 1)} / {toBnDigits(imageList.length)}
+              </p>
+            ) : pdfName && activeTab === 'pdf' ? (
               <p className="text-xs text-slate-500 truncate">{pdfName}</p>
             ) : null}
           </div>
@@ -289,7 +433,9 @@ export function AttachmentPreviewModal({
                 }`}
               >
                 <ImageIcon className="w-3.5 h-3.5" />
-                <span>ছবি</span>
+                <span>
+                  ছবি{imageList.length > 1 ? ` (${toBnDigits(imageList.length)})` : ''}
+                </span>
               </button>
               <button
                 type="button"
@@ -316,14 +462,63 @@ export function AttachmentPreviewModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-auto bg-slate-100 flex items-center justify-center p-3 sm:p-5 min-h-[320px]">
-          {activeTab === 'image' && imageUrl ? (
-            <ResilientImage
-              src={imageUrl}
-              alt={title}
-              fallbackLabel={title}
-              className="max-h-[72vh] w-auto max-w-full rounded-lg object-contain shadow-md bg-white"
-            />
+        <div className="relative flex-1 overflow-auto bg-slate-100 flex flex-col items-center justify-center p-3 sm:p-5 min-h-[320px] gap-3">
+          {activeTab === 'image' && currentImage ? (
+            <>
+              <div className="relative flex items-center justify-center w-full flex-1 min-h-0">
+                <ResilientImage
+                  src={currentImage}
+                  alt={`${title} — ছবি ${toBnDigits(safeIdx + 1)}`}
+                  fallbackLabel={title}
+                  className="max-h-[62vh] w-auto max-w-full rounded-lg object-contain shadow-md bg-white"
+                />
+                {imageList.length > 1 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveIdx((prev) => (prev - 1 + imageList.length) % imageList.length)
+                      }
+                      aria-label="আগের ছবি"
+                      className="absolute left-1 sm:left-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-slate-900/75 text-white hover:bg-slate-900 shadow-md cursor-pointer"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveIdx((prev) => (prev + 1) % imageList.length)}
+                      aria-label="পরের ছবি"
+                      className="absolute right-1 sm:right-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-slate-900/75 text-white hover:bg-slate-900 shadow-md cursor-pointer"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                ) : null}
+              </div>
+
+              {imageList.length > 1 ? (
+                <div className="flex items-center gap-2 overflow-x-auto max-w-full py-1 px-1">
+                  {imageList.map((src, idx) => (
+                    <button
+                      key={`${idx}-${src.slice(0, 24)}`}
+                      type="button"
+                      onClick={() => setActiveIdx(idx)}
+                      className={`w-14 h-10 rounded-md overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
+                        idx === safeIdx
+                          ? 'border-blue-700 ring-2 ring-blue-700/25'
+                          : 'border-white opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      <ResilientImage
+                        src={src}
+                        alt={`প্রিভিউ থাম্বনেইল ${toBnDigits(idx + 1)}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </>
           ) : null}
 
           {activeTab === 'pdf' && resolvedPdfUrl ? (
@@ -337,14 +532,34 @@ export function AttachmentPreviewModal({
 
         <div className="px-5 py-3.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            {hasImage && onDownloadImage ? (
+            {hasImage && activeTab === 'image' ? (
               <button
                 type="button"
-                onClick={onDownloadImage}
+                onClick={handleDownloadCurrent}
                 className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>ছবি ডাউনলোড</span>
+                <span>
+                  {imageList.length > 1
+                    ? `এই ছবিটি ডাউনলোড (${toBnDigits(safeIdx + 1)}/${toBnDigits(imageList.length)})`
+                    : 'ছবি ডাউনলোড'}
+                </span>
+              </button>
+            ) : null}
+            {hasImage && imageList.length > 1 && activeTab === 'image' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  imageList.forEach((src, i) => {
+                    window.setTimeout(() => {
+                      triggerImageDownload(src, `${title}-${i + 1}`);
+                    }, i * 180);
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>সব ছবি ডাউনলোড ({toBnDigits(imageList.length)})</span>
               </button>
             ) : null}
             {hasPdf && onDownloadPdf ? (

@@ -70,17 +70,17 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
     <div className="min-h-screen flex flex-col bg-white text-slate-900">
       {/* Strict 1-row, 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200 no-print">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6 lg:gap-8">
           {/* Zone 1: Brand wordmark (single link element) */}
           <a
             href="/"
             onClick={(e) => handleLinkClick(e, '/')}
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 rounded"
+            className="flex items-center gap-1.5 sm:gap-2.5 text-[14px] sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 rounded"
           >
             <ResilientImage
               src={state.settings.logoUrl || ASSETS.crest}
               alt="চিরকুমার সংঘ বাংলাদেশ লোগো"
-              className="w-8 h-8 rounded object-contain bg-white"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded object-contain bg-white"
             />
             <span>চিরকুমার সংঘ বাংলাদেশ</span>
           </a>
@@ -106,20 +106,9 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action (desktop) + optional PWA install + mobile News & menu button */}
-          <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton variant="header" className="hidden lg:inline-flex min-h-[40px]" />
-            <a
-              href="/news"
-              onClick={(e) => handleLinkClick(e, '/news')}
-              className={`md:hidden inline-flex items-center justify-center px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                isActive('/news')
-                  ? 'bg-blue-700 text-white border-blue-700'
-                  : 'text-blue-700 bg-blue-50/80 border-blue-200 hover:bg-blue-100'
-              }`}
-            >
-              নিউজ
-            </a>
+          {/* Zone 3: PWA install (hidden automatically if installed) + primary action + mobile menu */}
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+            <PWAInstallButton variant="header" className="min-h-[36px] sm:min-h-[40px]" />
             <button
               type="button"
               onClick={() => navigate('/biodata')}
@@ -132,7 +121,7 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
               onClick={() => setMobileOpen((v) => !v)}
               aria-label={mobileOpen ? 'মেনু বন্ধ করুন' : 'মেনু খুলুন'}
               aria-expanded={mobileOpen}
-              className="md:hidden inline-flex items-center justify-center w-11 h-11 rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              className="md:hidden inline-flex items-center justify-center w-10 h-10 sm:w-11 sm:h-11 rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
             >
               {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>

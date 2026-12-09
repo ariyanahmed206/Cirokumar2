@@ -297,9 +297,13 @@ function sanitizeActivitySnapshot(val: any): any {
     } else if (
       (k === 'photo_url' || k === 'image_url') &&
       typeof v === 'string' &&
-      v.startsWith('data:image/')
+      (v.startsWith('data:image/') || v.startsWith('{'))
     ) {
       out[k] = '[ছবি সংরক্ষিত]';
+    } else if (k === 'images' && Array.isArray(v)) {
+      out[k] = v.map((img) =>
+        typeof img === 'string' && img.startsWith('data:image/') ? '[ছবি সংরক্ষিত]' : img,
+      );
     } else {
       out[k] = sanitizeActivitySnapshot(v);
     }
@@ -366,6 +370,67 @@ function isSafeImageDataOrUrl(val: unknown): string | null {
   if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) return trimmed;
   if (isSafeHttpUrl(trimmed) && trimmed.length <= 500) return trimmed;
   return null;
+}
+
+function sanitizeImageList(rawImages: unknown, fallbackSingle?: unknown, maxCount = 8): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const pushIfSafe = (candidate: unknown) => {
+    if (result.length >= maxCount) return;
+    const safe = isSafeImageDataOrUrl(candidate);
+    if (safe && !seen.has(safe)) {
+      seen.add(safe);
+      result.push(safe);
+    }
+  };
+  if (Array.isArray(rawImages)) {
+    for (const item of rawImages) pushIfSafe(item);
+  }
+  pushIfSafe(fallbackSingle);
+  return result;
+}
+
+function encodeGalleryFallback(images: string[]): string | null {
+  if (images.length === 0) return null;
+  if (images.length === 1) return images[0];
+  return JSON.stringify({ __gallery: images });
+}
+
+function decodeRowImages(row: { image_url?: unknown; images?: unknown } | null | undefined): {
+  imageUrl?: string;
+  images?: string[];
+} {
+  if (!row) return {};
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.startsWith('{') || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+
+  if (Array.isArray(row.images)) {
+    for (const img of row.images) push(img);
+  }
+  if (typeof row.image_url === 'string') {
+    const trimmed = row.image_url.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { __gallery?: unknown };
+        if (Array.isArray(parsed.__gallery)) {
+          for (const img of parsed.__gallery) push(img);
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    } else {
+      push(trimmed);
+    }
+  }
+  if (out.length === 0) return {};
+  return { imageUrl: out[0], images: out };
 }
 
 function isSafePdfDataUrl(val: unknown): string | null {
@@ -459,12 +524,12 @@ app.get('/api/bootstrap', async (req, res) => {
       supabase.from('committees').select('*').order('created_at', { ascending: true }).limit(200),
       supabase
         .from('events')
-        .select('id, title, description, date, time, location, image_url, pdf_name, rsvp_count')
+        .select('id, title, description, date, time, location, image_url, images, pdf_name, rsvp_count')
         .order('created_at', { ascending: false })
         .limit(200),
       supabase
         .from('notices')
-        .select('id, title, description, date, time, location, image_url, pdf_name')
+        .select('id, title, description, date, time, location, image_url, images, pdf_name')
         .order('created_at', { ascending: false })
         .limit(300),
       supabase
@@ -484,22 +549,36 @@ app.get('/api/bootstrap', async (req, res) => {
 
     let eventsRes: { data: Record<string, any>[] | null; error: any } = eventsPrimaryRes;
     if (eventsRes.error && isMissingSchemaError(eventsRes.error)) {
-      schemaPending = true;
       eventsRes = await supabase
         .from('events')
-        .select('id, title, description, date, time, location, image_url, rsvp_count')
+        .select('id, title, description, date, time, location, image_url, pdf_name, rsvp_count')
         .order('created_at', { ascending: false })
         .limit(200);
+      if (eventsRes.error && isMissingSchemaError(eventsRes.error)) {
+        schemaPending = true;
+        eventsRes = await supabase
+          .from('events')
+          .select('id, title, description, date, time, location, image_url, rsvp_count')
+          .order('created_at', { ascending: false })
+          .limit(200);
+      }
     }
 
     let noticesRes: { data: Record<string, any>[] | null; error: any } = noticesPrimaryRes;
     if (noticesRes.error && isMissingSchemaError(noticesRes.error)) {
-      schemaPending = true;
       noticesRes = await supabase
         .from('notices')
-        .select('id, title, description, date, time, location, pdf_name')
+        .select('id, title, description, date, time, location, image_url, pdf_name')
         .order('created_at', { ascending: false })
         .limit(300);
+      if (noticesRes.error && isMissingSchemaError(noticesRes.error)) {
+        schemaPending = true;
+        noticesRes = await supabase
+          .from('notices')
+          .select('id, title, description, date, time, location, pdf_name')
+          .order('created_at', { ascending: false })
+          .limit(300);
+      }
     }
 
     let newsRows: Record<string, any>[] = [];
@@ -549,37 +628,49 @@ app.get('/api/bootstrap', async (req, res) => {
           term: c.term || undefined,
           assignments: Array.isArray(c.assignments) ? c.assignments : [],
         })),
-        events: (eventsRes.data || []).map((e: Record<string, any>) => ({
-          id: e.id,
-          title: e.title,
-          description: e.description || '',
-          date: e.date,
-          time: e.time || '',
-          location: e.location || '',
-          imageUrl: e.image_url || undefined,
-          pdfName: e.pdf_name || undefined,
-          rsvpCount: Number(e.rsvp_count) || 0,
-        })),
-        notices: (noticesRes.data || []).map((n: Record<string, any>) => ({
-          id: n.id,
-          title: n.title,
-          description: n.description || '',
-          date: n.date,
-          time: n.time || undefined,
-          location: n.location || undefined,
-          imageUrl: n.image_url || undefined,
-          pdfName: n.pdf_name || undefined,
-        })),
-        news: newsRows.map((n: Record<string, any>) => ({
-          id: n.id,
-          title: n.title,
-          summary: n.summary || '',
-          content: n.content || '',
-          category: n.category || 'সংবাদ',
-          author: n.author || undefined,
-          imageUrl: n.image_url || undefined,
-          publishedAt: n.published_at || todayIso(),
-        })),
+        events: (eventsRes.data || []).map((e: Record<string, any>) => {
+          const media = decodeRowImages(e);
+          return {
+            id: e.id,
+            title: e.title,
+            description: e.description || '',
+            date: e.date,
+            time: e.time || '',
+            location: e.location || '',
+            imageUrl: media.imageUrl,
+            images: media.images,
+            pdfName: e.pdf_name || undefined,
+            rsvpCount: Number(e.rsvp_count) || 0,
+          };
+        }),
+        notices: (noticesRes.data || []).map((n: Record<string, any>) => {
+          const media = decodeRowImages(n);
+          return {
+            id: n.id,
+            title: n.title,
+            description: n.description || '',
+            date: n.date,
+            time: n.time || undefined,
+            location: n.location || undefined,
+            imageUrl: media.imageUrl,
+            images: media.images,
+            pdfName: n.pdf_name || undefined,
+          };
+        }),
+        news: newsRows.map((n: Record<string, any>) => {
+          const media = decodeRowImages(n);
+          return {
+            id: n.id,
+            title: n.title,
+            summary: n.summary || '',
+            content: n.content || '',
+            category: n.category || 'সংবাদ',
+            author: n.author || undefined,
+            imageUrl: media.imageUrl,
+            images: media.images,
+            publishedAt: n.published_at || todayIso(),
+          };
+        }),
         notifications: (notifsRes.data || []).map((n) => ({
           id: n.id,
           title: n.title,
@@ -824,7 +915,7 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
     return;
   }
   const id = makeId('not');
-  const imageUrl = isSafeImageDataOrUrl(b.imageUrl);
+  const images = sanitizeImageList(b.images, b.imageUrl);
   const insertPayload: Record<string, any> = {
     id,
     title,
@@ -832,16 +923,25 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
     date,
     time: cleanText(b.time, 60) || null,
     location: cleanText(b.location, 160) || null,
-    image_url: imageUrl,
+    image_url: images[0] || null,
+    images,
     pdf_name: cleanText(b.pdfName, 160) || null,
     pdf_data_url: isSafePdfDataUrl(b.pdfDataUrl),
   };
 
   let { data, error } = await supabase!.from('notices').insert(insertPayload).select().single();
   if (error && isMissingSchemaError(error)) {
-    const legacyPayload = { ...insertPayload };
-    delete legacyPayload.image_url;
-    ({ data, error } = await supabase!.from('notices').insert(legacyPayload).select().single());
+    const noImagesColPayload: Record<string, any> = {
+      ...insertPayload,
+      image_url: encodeGalleryFallback(images),
+    };
+    delete noImagesColPayload.images;
+    ({ data, error } = await supabase!.from('notices').insert(noImagesColPayload).select().single());
+    if (error && isMissingSchemaError(error)) {
+      const legacyPayload: Record<string, any> = { ...noImagesColPayload };
+      delete legacyPayload.image_url;
+      ({ data, error } = await supabase!.from('notices').insert(legacyPayload).select().single());
+    }
   }
   if (error || !data) {
     console.error('Notice insert error:', error?.code, error?.message);
@@ -871,6 +971,7 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
     },
   });
 
+  const media = decodeRowImages(data);
   res.status(201).json({
     notice: {
       id: data.id,
@@ -879,7 +980,8 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
       date: data.date,
       time: data.time || undefined,
       location: data.location || undefined,
-      imageUrl: data.image_url || undefined,
+      imageUrl: media.imageUrl,
+      images: media.images,
       pdfName: data.pdf_name || undefined,
     },
   });
@@ -894,7 +996,12 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.date !== undefined) updates.date = cleanText(b.date, 20);
   if (b.time !== undefined) updates.time = cleanText(b.time, 60) || null;
   if (b.location !== undefined) updates.location = cleanText(b.location, 160) || null;
-  if (b.imageUrl !== undefined) updates.image_url = isSafeImageDataOrUrl(b.imageUrl);
+  let parsedImages: string[] | null = null;
+  if (b.images !== undefined || b.imageUrl !== undefined) {
+    parsedImages = sanitizeImageList(b.images, b.imageUrl);
+    updates.image_url = parsedImages[0] || null;
+    updates.images = parsedImages;
+  }
   if (b.pdfName !== undefined) updates.pdf_name = cleanText(b.pdfName, 160) || null;
   if (b.pdfDataUrl !== undefined) updates.pdf_data_url = isSafePdfDataUrl(b.pdfDataUrl);
 
@@ -908,17 +1015,30 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
     .from('notices')
     .update(updates)
     .eq('id', id)
-    .select('id, title, description, date, time, location, image_url, pdf_name')
+    .select('id, title, description, date, time, location, image_url, images, pdf_name')
     .single();
   if (error && isMissingSchemaError(error)) {
-    const legacyUpdates = { ...updates };
-    delete legacyUpdates.image_url;
+    const noImagesColUpdates = { ...updates };
+    delete noImagesColUpdates.images;
+    if (parsedImages !== null) {
+      noImagesColUpdates.image_url = encodeGalleryFallback(parsedImages);
+    }
     ({ data, error } = await supabase!
       .from('notices')
-      .update(legacyUpdates)
+      .update(noImagesColUpdates)
       .eq('id', id)
-      .select('id, title, description, date, time, location, pdf_name')
+      .select('id, title, description, date, time, location, image_url, pdf_name')
       .single());
+    if (error && isMissingSchemaError(error)) {
+      const legacyUpdates = { ...noImagesColUpdates };
+      delete legacyUpdates.image_url;
+      ({ data, error } = await supabase!
+        .from('notices')
+        .update(legacyUpdates)
+        .eq('id', id)
+        .select('id, title, description, date, time, location, pdf_name')
+        .single());
+    }
   }
   if (error || !data) {
     res.status(500).json({ error: 'নোটিশ আপডেট করা যায়নি' });
@@ -936,6 +1056,7 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
     });
   }
 
+  const media = decodeRowImages(data);
   res.json({
     notice: {
       id: data.id,
@@ -944,7 +1065,8 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
       date: data.date,
       time: data.time || undefined,
       location: data.location || undefined,
-      imageUrl: (data as Record<string, any>).image_url || undefined,
+      imageUrl: media.imageUrl,
+      images: media.images,
       pdfName: data.pdf_name || undefined,
     },
   });
@@ -1017,6 +1139,7 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
   }
   const id = makeId('evt');
   const location = cleanText(b.location, 200) || 'ঢাকা';
+  const images = sanitizeImageList(b.images, b.imageUrl);
   const insertPayload: Record<string, any> = {
     id,
     title,
@@ -1024,17 +1147,26 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
     date,
     time: cleanText(b.time, 80) || 'বিকাল ৪:০০ মিনিট',
     location,
-    image_url: isSafeImageDataOrUrl(b.imageUrl),
+    image_url: images[0] || null,
+    images,
     pdf_name: cleanText(b.pdfName, 160) || null,
     pdf_data_url: isSafePdfDataUrl(b.pdfDataUrl),
     rsvp_count: 1,
   };
   let { data, error } = await supabase!.from('events').insert(insertPayload).select().single();
   if (error && isMissingSchemaError(error)) {
-    const legacyPayload = { ...insertPayload };
-    delete legacyPayload.pdf_name;
-    delete legacyPayload.pdf_data_url;
-    ({ data, error } = await supabase!.from('events').insert(legacyPayload).select().single());
+    const noImagesColPayload: Record<string, any> = {
+      ...insertPayload,
+      image_url: encodeGalleryFallback(images),
+    };
+    delete noImagesColPayload.images;
+    ({ data, error } = await supabase!.from('events').insert(noImagesColPayload).select().single());
+    if (error && isMissingSchemaError(error)) {
+      const legacyPayload: Record<string, any> = { ...noImagesColPayload };
+      delete legacyPayload.pdf_name;
+      delete legacyPayload.pdf_data_url;
+      ({ data, error } = await supabase!.from('events').insert(legacyPayload).select().single());
+    }
   }
   if (error || !data) {
     res.status(500).json({ error: 'ইভেন্ট যোগ করা যায়নি' });
@@ -1057,6 +1189,7 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
     afterData: { ...data, _autoNotificationId: notifId },
   });
 
+  const media = decodeRowImages(data);
   res.status(201).json({
     event: {
       id: data.id,
@@ -1065,7 +1198,8 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
       date: data.date,
       time: data.time,
       location: data.location,
-      imageUrl: data.image_url || undefined,
+      imageUrl: media.imageUrl,
+      images: media.images,
       pdfName: data.pdf_name || undefined,
       rsvpCount: data.rsvp_count,
     },
@@ -1081,7 +1215,12 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.date !== undefined) updates.date = cleanText(b.date, 20);
   if (b.time !== undefined) updates.time = cleanText(b.time, 80);
   if (b.location !== undefined) updates.location = cleanText(b.location, 200);
-  if (b.imageUrl !== undefined) updates.image_url = isSafeImageDataOrUrl(b.imageUrl);
+  let parsedImages: string[] | null = null;
+  if (b.images !== undefined || b.imageUrl !== undefined) {
+    parsedImages = sanitizeImageList(b.images, b.imageUrl);
+    updates.image_url = parsedImages[0] || null;
+    updates.images = parsedImages;
+  }
   if (b.pdfName !== undefined) updates.pdf_name = cleanText(b.pdfName, 160) || null;
   if (b.pdfDataUrl !== undefined) updates.pdf_data_url = isSafePdfDataUrl(b.pdfDataUrl);
 
@@ -1095,18 +1234,31 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
     .from('events')
     .update(updates)
     .eq('id', id)
-    .select('id, title, description, date, time, location, image_url, pdf_name, rsvp_count')
+    .select('id, title, description, date, time, location, image_url, images, pdf_name, rsvp_count')
     .single();
   if (error && isMissingSchemaError(error)) {
-    const legacyUpdates = { ...updates };
-    delete legacyUpdates.pdf_name;
-    delete legacyUpdates.pdf_data_url;
+    const noImagesColUpdates = { ...updates };
+    delete noImagesColUpdates.images;
+    if (parsedImages !== null) {
+      noImagesColUpdates.image_url = encodeGalleryFallback(parsedImages);
+    }
     ({ data, error } = await supabase!
       .from('events')
-      .update(legacyUpdates)
+      .update(noImagesColUpdates)
       .eq('id', id)
-      .select('id, title, description, date, time, location, image_url, rsvp_count')
+      .select('id, title, description, date, time, location, image_url, pdf_name, rsvp_count')
       .single());
+    if (error && isMissingSchemaError(error)) {
+      const legacyUpdates = { ...noImagesColUpdates };
+      delete legacyUpdates.pdf_name;
+      delete legacyUpdates.pdf_data_url;
+      ({ data, error } = await supabase!
+        .from('events')
+        .update(legacyUpdates)
+        .eq('id', id)
+        .select('id, title, description, date, time, location, image_url, rsvp_count')
+        .single());
+    }
   }
   if (error || !data) {
     res.status(500).json({ error: 'ইভেন্ট আপডেট করা যায়নি' });
@@ -1124,6 +1276,7 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
     });
   }
 
+  const media = decodeRowImages(data);
   res.json({
     event: {
       id: data.id,
@@ -1132,7 +1285,8 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
       date: data.date,
       time: data.time,
       location: data.location,
-      imageUrl: data.image_url || undefined,
+      imageUrl: media.imageUrl,
+      images: media.images,
       pdfName: (data as Record<string, any>).pdf_name || undefined,
       rsvpCount: Number(data.rsvp_count) || 0,
     },
@@ -1229,23 +1383,30 @@ app.post('/api/news', requireSupabase, requireStaff, async (req, res) => {
   const summary = cleanText(b.summary, 600) || content.slice(0, 220);
   const category = cleanText(b.category, 60) || 'সংবাদ';
   const author = cleanText(b.author, 100) || 'সংবাদ ডেস্ক';
-  const imageUrl = isSafeImageDataOrUrl(b.imageUrl);
+  const images = sanitizeImageList(b.images, b.imageUrl);
   const publishedAt = cleanText(b.publishedAt, 20) || todayIso();
 
-  const { data, error } = await supabase!
-    .from('news')
-    .insert({
-      id,
-      title,
-      summary,
-      content,
-      category,
-      author,
-      image_url: imageUrl,
-      published_at: publishedAt,
-    })
-    .select()
-    .single();
+  const insertPayload: Record<string, any> = {
+    id,
+    title,
+    summary,
+    content,
+    category,
+    author,
+    image_url: images[0] || null,
+    images,
+    published_at: publishedAt,
+  };
+
+  let { data, error } = await supabase!.from('news').insert(insertPayload).select().single();
+  if (error && isMissingSchemaError(error)) {
+    const noImagesColPayload: Record<string, any> = {
+      ...insertPayload,
+      image_url: encodeGalleryFallback(images),
+    };
+    delete noImagesColPayload.images;
+    ({ data, error } = await supabase!.from('news').insert(noImagesColPayload).select().single());
+  }
 
   if (error || !data) {
     if (isMissingSchemaError(error)) {
@@ -1276,6 +1437,7 @@ app.post('/api/news', requireSupabase, requireStaff, async (req, res) => {
     afterData: { ...data, _autoNotificationId: notifId },
   });
 
+  const media = decodeRowImages(data);
   res.status(201).json({
     newsItem: {
       id: data.id,
@@ -1284,7 +1446,8 @@ app.post('/api/news', requireSupabase, requireStaff, async (req, res) => {
       content: data.content || '',
       category: data.category || 'সংবাদ',
       author: data.author || undefined,
-      imageUrl: data.image_url || undefined,
+      imageUrl: media.imageUrl,
+      images: media.images,
       publishedAt: data.published_at || publishedAt,
     },
   });
@@ -1299,7 +1462,12 @@ app.put('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.content !== undefined) updates.content = cleanText(b.content, 12000);
   if (b.category !== undefined) updates.category = cleanText(b.category, 60) || 'সংবাদ';
   if (b.author !== undefined) updates.author = cleanText(b.author, 100);
-  if (b.imageUrl !== undefined) updates.image_url = isSafeImageDataOrUrl(b.imageUrl);
+  let parsedImages: string[] | null = null;
+  if (b.images !== undefined || b.imageUrl !== undefined) {
+    parsedImages = sanitizeImageList(b.images, b.imageUrl);
+    updates.image_url = parsedImages[0] || null;
+    updates.images = parsedImages;
+  }
   if (b.publishedAt !== undefined) updates.published_at = cleanText(b.publishedAt, 20) || todayIso();
 
   const { data: beforeRow, error: fetchErr } = await supabase!
@@ -1316,12 +1484,20 @@ app.put('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
     return;
   }
 
-  const { data, error } = await supabase!
-    .from('news')
-    .update(updates)
-    .eq('id', id)
-    .select()
-    .single();
+  let { data, error } = await supabase!.from('news').update(updates).eq('id', id).select().single();
+  if (error && isMissingSchemaError(error)) {
+    const noImagesColUpdates = { ...updates };
+    delete noImagesColUpdates.images;
+    if (parsedImages !== null) {
+      noImagesColUpdates.image_url = encodeGalleryFallback(parsedImages);
+    }
+    ({ data, error } = await supabase!
+      .from('news')
+      .update(noImagesColUpdates)
+      .eq('id', id)
+      .select()
+      .single());
+  }
   if (error || !data) {
     res.status(500).json({ error: 'নিউজ আপডেট করা যায়নি' });
     return;
@@ -1338,6 +1514,7 @@ app.put('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
     });
   }
 
+  const media = decodeRowImages(data);
   res.json({
     newsItem: {
       id: data.id,
@@ -1346,7 +1523,8 @@ app.put('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
       content: data.content || '',
       category: data.category || 'সংবাদ',
       author: data.author || undefined,
-      imageUrl: data.image_url || undefined,
+      imageUrl: media.imageUrl,
+      images: media.images,
       publishedAt: data.published_at || todayIso(),
     },
   });
@@ -2485,7 +2663,8 @@ app.get('/api/news/:id/og-image', async (req, res) => {
   }
   const id = cleanText(req.params.id, 80);
   const { data } = await supabase.from('news').select('image_url').eq('id', id).maybeSingle();
-  sendOgImageValue(req, res, data?.image_url);
+  const media = decodeRowImages(data);
+  sendOgImageValue(req, res, media.imageUrl);
 });
 
 app.get('/api/notices/:id/og-image', async (req, res) => {
@@ -2495,7 +2674,8 @@ app.get('/api/notices/:id/og-image', async (req, res) => {
   }
   const id = cleanText(req.params.id, 80);
   const { data } = await supabase.from('notices').select('image_url').eq('id', id).maybeSingle();
-  sendOgImageValue(req, res, data?.image_url);
+  const media = decodeRowImages(data);
+  sendOgImageValue(req, res, media.imageUrl);
 });
 
 app.get('/api/events/:id/og-image', async (req, res) => {
@@ -2505,7 +2685,8 @@ app.get('/api/events/:id/og-image', async (req, res) => {
   }
   const id = cleanText(req.params.id, 80);
   const { data } = await supabase.from('events').select('image_url').eq('id', id).maybeSingle();
-  sendOgImageValue(req, res, data?.image_url);
+  const media = decodeRowImages(data);
+  sendOgImageValue(req, res, media.imageUrl);
 });
 
 app.get('/api/members/:id/og-image', async (req, res) => {
@@ -2617,7 +2798,7 @@ app.get('/news/:id', async (req, res, next) => {
         title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
         description =
           (data.summary || data.content || description).replace(/\s+/g, ' ').slice(0, 200);
-        if (data.image_url) {
+        if (decodeRowImages(data).imageUrl) {
           imageUrl = `${origin}/api/news/${encodeURIComponent(id)}/og-image`;
         }
       }
@@ -2650,7 +2831,7 @@ app.get('/notices/:id', async (req, res, next) => {
       if (data?.title) {
         title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
         description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
-        if (data.image_url) {
+        if (decodeRowImages(data).imageUrl) {
           imageUrl = `${origin}/api/notices/${encodeURIComponent(id)}/og-image`;
         }
       }
@@ -2683,7 +2864,7 @@ app.get('/events/:id', async (req, res, next) => {
       if (data?.title) {
         title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
         description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
-        if (data.image_url) {
+        if (decodeRowImages(data).imageUrl) {
           imageUrl = `${origin}/api/events/${encodeURIComponent(id)}/og-image`;
         }
       }

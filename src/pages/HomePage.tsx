@@ -19,7 +19,11 @@ import {
   triggerNoticeDownload,
 } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
-import { AttachmentPreviewModal, ShareModal } from '../components/ShareAndPreview';
+import {
+  AttachmentPreviewModal,
+  ImageGalleryViewer,
+  ShareModal,
+} from '../components/ShareAndPreview';
 import { NoticeItem } from '../types';
 
 interface HomePageProps {
@@ -32,7 +36,10 @@ export function HomePage({ navigate }: HomePageProps) {
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
   const [shareNotice, setShareNotice] = useState<NoticeItem | null>(null);
-  const [previewNotice, setPreviewNotice] = useState<NoticeItem | null>(null);
+  const [previewNoticeState, setPreviewNoticeState] = useState<{
+    item: NoticeItem;
+    index: number;
+  } | null>(null);
 
   const heroSlides =
     state.settings.heroImages && state.settings.heroImages.length > 0
@@ -59,8 +66,13 @@ export function HomePage({ navigate }: HomePageProps) {
   const recentNotices = state.notices.slice(0, 3);
   const recentNews = (state.news || []).slice(0, 3);
 
+  const getImages = (item: { imageUrl?: string; images?: string[] }): string[] => {
+    if (item.images && item.images.length > 0) return item.images;
+    return item.imageUrl ? [item.imageUrl] : [];
+  };
+
   const hasNoticeAttachment = (notice: NoticeItem) =>
-    Boolean(notice.imageUrl || notice.pdfName || notice.pdfDataUrl);
+    Boolean(getImages(notice).length > 0 || notice.pdfName || notice.pdfDataUrl);
 
   const getNoticePdfInlineUrl = (notice: NoticeItem) => {
     if (notice.pdfDataUrl) return notice.pdfDataUrl;
@@ -280,13 +292,18 @@ export function HomePage({ navigate }: HomePageProps) {
                   onClick={() => navigate(`/news/${encodeURIComponent(post.id)}`)}
                   className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
                 >
-                  <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                  <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
                     <ResilientImage
-                      src={post.imageUrl || ASSETS.hero}
+                      src={getImages(post)[0] || ASSETS.hero}
                       alt={post.title}
                       fallbackLabel={post.title}
                       className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
                     />
+                    {getImages(post).length > 1 ? (
+                      <span className="absolute bottom-2 right-2 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">
+                        +{toBnDigits(getImages(post).length - 1)} ছবি
+                      </span>
+                    ) : null}
                   </div>
                   <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                     <div className="space-y-2">
@@ -351,13 +368,18 @@ export function HomePage({ navigate }: HomePageProps) {
                   onClick={() => navigate(`/events/${encodeURIComponent(evt.id)}`)}
                   className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
                 >
-                  <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                  <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
                     <ResilientImage
-                      src={evt.imageUrl || ASSETS.eventMeet}
+                      src={getImages(evt)[0] || ASSETS.eventMeet}
                       alt={evt.title}
                       fallbackLabel={evt.title}
                       className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
                     />
+                    {getImages(evt).length > 1 ? (
+                      <span className="absolute bottom-2 right-2 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">
+                        +{toBnDigits(getImages(evt).length - 1)} ছবি
+                      </span>
+                    ) : null}
                   </div>
                   <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                     <div className="space-y-2">
@@ -569,18 +591,12 @@ export function HomePage({ navigate }: HomePageProps) {
               </h3>
             </div>
 
-            {activeNotice.imageUrl ? (
-              <div
-                onClick={() => setPreviewNotice(activeNotice)}
-                className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-zoom-in"
-              >
-                <ResilientImage
-                  src={activeNotice.imageUrl}
-                  alt={activeNotice.title}
-                  className="w-full max-h-64 object-contain mx-auto bg-slate-50"
-                />
-              </div>
-            ) : null}
+            <ImageGalleryViewer
+              images={getImages(activeNotice)}
+              title={activeNotice.title}
+              aspectClass="max-h-64"
+              onOpenPreview={(idx) => setPreviewNoticeState({ item: activeNotice, index: idx })}
+            />
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2 max-h-[40vh] overflow-y-auto">
               <p className="text-xs font-semibold text-slate-500">বিবরণ</p>
@@ -602,7 +618,7 @@ export function HomePage({ navigate }: HomePageProps) {
                 {hasNoticeAttachment(activeNotice) ? (
                   <button
                     type="button"
-                    onClick={() => setPreviewNotice(activeNotice)}
+                    onClick={() => setPreviewNoticeState({ item: activeNotice, index: 0 })}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -619,7 +635,7 @@ export function HomePage({ navigate }: HomePageProps) {
                   <span>
                     {activeNotice.pdfName
                       ? 'PDF ডাউনলোড'
-                      : activeNotice.imageUrl
+                      : getImages(activeNotice).length > 0
                         ? 'ছবি ডাউনলোড'
                         : 'ডাউনলোড'}
                   </span>
@@ -659,20 +675,16 @@ export function HomePage({ navigate }: HomePageProps) {
       />
 
       <AttachmentPreviewModal
-        isOpen={Boolean(previewNotice)}
-        onClose={() => setPreviewNotice(null)}
-        title={previewNotice?.title || ''}
-        imageUrl={previewNotice?.imageUrl}
-        pdfUrl={previewNotice ? getNoticePdfInlineUrl(previewNotice) : undefined}
-        pdfName={previewNotice?.pdfName}
-        onDownloadImage={
-          previewNotice?.imageUrl
-            ? () => triggerImageDownload(previewNotice.imageUrl!, previewNotice.title)
-            : undefined
-        }
+        isOpen={Boolean(previewNoticeState)}
+        onClose={() => setPreviewNoticeState(null)}
+        title={previewNoticeState?.item.title || ''}
+        images={previewNoticeState ? getImages(previewNoticeState.item) : undefined}
+        initialImageIndex={previewNoticeState?.index || 0}
+        pdfUrl={previewNoticeState ? getNoticePdfInlineUrl(previewNoticeState.item) : undefined}
+        pdfName={previewNoticeState?.item.pdfName}
         onDownloadPdf={
-          previewNotice && (previewNotice.pdfName || previewNotice.pdfDataUrl)
-            ? () => triggerNoticeDownload({ ...previewNotice, imageUrl: undefined })
+          previewNoticeState && (previewNoticeState.item.pdfName || previewNoticeState.item.pdfDataUrl)
+            ? () => triggerNoticeDownload({ ...previewNoticeState.item, imageUrl: undefined })
             : undefined
         }
       />

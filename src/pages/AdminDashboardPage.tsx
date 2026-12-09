@@ -7,7 +7,6 @@ import {
   FileText,
   Globe,
   History,
-  ImagePlus,
   LogOut,
   Newspaper,
   Pencil,
@@ -19,7 +18,6 @@ import {
   Upload,
   Users,
   UsersRound,
-  X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Member, PaymentAccountType, PaymentMethod, StaffRole } from '../types';
@@ -37,6 +35,7 @@ import { ResilientImage } from '../components/ResilientImage';
 import { AdminCommitteeManager } from '../components/AdminCommitteeManager';
 import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActivityLog';
 import { HeroSlideshowManager } from '../components/HeroSlideshowManager';
+import { MultiImagePicker } from '../components/MultiImagePicker';
 import { ASSETS } from '../data/seed';
 
 interface AdminDashboardPageProps {
@@ -140,11 +139,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [nDate, setNDate] = useState(getTodayIso());
   const [nTime, setNTime] = useState('');
   const [nLoc, setNLoc] = useState('');
-  const [nImageUrl, setNImageUrl] = useState('');
+  const [nImages, setNImages] = useState<string[]>([]);
   const [nPdfName, setNPdfName] = useState<string | undefined>(undefined);
   const [nPdfData, setNPdfData] = useState<string | undefined>(undefined);
   const pdfRef = useRef<HTMLInputElement | null>(null);
-  const noticeImgRef = useRef<HTMLInputElement | null>(null);
 
   // Event form state
   const [eTitle, setETitle] = useState('');
@@ -152,10 +150,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [eDate, setEDate] = useState(getTodayIso());
   const [eTime, setETime] = useState('');
   const [eLoc, setELoc] = useState('');
-  const [eImageUrl, setEImageUrl] = useState('');
+  const [eImages, setEImages] = useState<string[]>([]);
   const [ePdfName, setEPdfName] = useState<string | undefined>(undefined);
   const [ePdfData, setEPdfData] = useState<string | undefined>(undefined);
-  const eventImgRef = useRef<HTMLInputElement | null>(null);
   const eventPdfRef = useRef<HTMLInputElement | null>(null);
 
   // News form state
@@ -165,8 +162,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [nwCategory, setNwCategory] = useState('সংবাদ');
   const [nwAuthor, setNwAuthor] = useState('সংবাদ ডেস্ক');
   const [nwDate, setNwDate] = useState(getTodayIso());
-  const [nwImageUrl, setNwImageUrl] = useState('');
-  const newsImgRef = useRef<HTMLInputElement | null>(null);
+  const [nwImages, setNwImages] = useState<string[]>([]);
 
   // Payment local drafts
   const [paymentDrafts, setPaymentDrafts] = useState<Record<string, PaymentMethod>>({});
@@ -182,10 +178,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [enDate, setEnDate] = useState('');
   const [enTime, setEnTime] = useState('');
   const [enLoc, setEnLoc] = useState('');
-  const [enImageUrl, setEnImageUrl] = useState('');
+  const [enImages, setEnImages] = useState<string[]>([]);
   const [enPdfName, setEnPdfName] = useState<string | undefined>(undefined);
   const [enPdfData, setEnPdfData] = useState<string | undefined>(undefined);
-  const editNoticeImgRef = useRef<HTMLInputElement | null>(null);
   const editNoticePdfRef = useRef<HTMLInputElement | null>(null);
 
   // Event inline edit state
@@ -195,10 +190,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [eeDate, setEeDate] = useState('');
   const [eeTime, setEeTime] = useState('');
   const [eeLoc, setEeLoc] = useState('');
-  const [eeImageUrl, setEeImageUrl] = useState('');
+  const [eeImages, setEeImages] = useState<string[]>([]);
   const [eePdfName, setEePdfName] = useState<string | undefined>(undefined);
   const [eePdfData, setEePdfData] = useState<string | undefined>(undefined);
-  const editEventImgRef = useRef<HTMLInputElement | null>(null);
   const editEventPdfRef = useRef<HTMLInputElement | null>(null);
 
   // News inline edit state
@@ -209,8 +203,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [enwCategory, setEnwCategory] = useState('');
   const [enwAuthor, setEnwAuthor] = useState('');
   const [enwDate, setEnwDate] = useState('');
-  const [enwImageUrl, setEnwImageUrl] = useState('');
-  const editNewsImgRef = useRef<HTMLInputElement | null>(null);
+  const [enwImages, setEnwImages] = useState<string[]>([]);
 
   // Notification inline edit state
   const [editingNotifId, setEditingNotifId] = useState<string | null>(null);
@@ -463,6 +456,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     showToast('PDF ফাইল সংযুক্ত হয়েছে');
   };
 
+  const getItemImages = (item: { imageUrl?: string; images?: string[] }): string[] => {
+    if (item.images && item.images.length > 0) return item.images;
+    return item.imageUrl ? [item.imageUrl] : [];
+  };
+
   const saveNotice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nTitle.trim() || !nDate.trim()) {
@@ -475,7 +473,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       date: nDate,
       time: nTime.trim() || undefined,
       location: nLoc.trim() || undefined,
-      imageUrl: nImageUrl.trim() || undefined,
+      imageUrl: nImages[0] || undefined,
+      images: nImages.length > 0 ? nImages : undefined,
       pdfName: nPdfName,
       pdfDataUrl: nPdfData,
     });
@@ -484,34 +483,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setNDesc('');
     setNTime('');
     setNLoc('');
-    setNImageUrl('');
+    setNImages([]);
     setNPdfName(undefined);
     setNPdfData(undefined);
     if (pdfRef.current) pdfRef.current.value = '';
-    if (noticeImgRef.current) noticeImgRef.current.value = '';
     showToast('নতুন নোটিশ যোগ করা হয়েছে');
-  };
-
-  const handleEventImagePick = async (
-    file: File | undefined,
-    onDone: (dataUrl: string) => void,
-    inputEl: HTMLInputElement | null,
-  ) => {
-    if (!file) return;
-    let res = await readImageFile(file, { maxDim: 1100, quality: 0.8 });
-    if (res.ok && res.dataUrl.length > 980_000) {
-      res = await readImageFile(file, { maxDim: 780, quality: 0.68 });
-    }
-    if (inputEl) inputEl.value = '';
-    if (!res.ok) {
-      showToast(res.error, 'error');
-      return;
-    }
-    if (res.dataUrl.length > 1_450_000) {
-      showToast('ছবিটি অনেক বড় — অনুগ্রহ করে ছোট ছবি নির্বাচন করুন', 'error');
-      return;
-    }
-    onDone(res.dataUrl);
   };
 
   const saveEvent = async (e: React.FormEvent) => {
@@ -526,7 +502,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       date: eDate,
       time: eTime.trim() || 'বিকাল ৪:০০ মিনিট',
       location: eLoc.trim() || 'ঢাকা',
-      imageUrl: eImageUrl.trim() || undefined,
+      imageUrl: eImages[0] || undefined,
+      images: eImages.length > 0 ? eImages : undefined,
       pdfName: ePdfName,
       pdfDataUrl: ePdfData,
     });
@@ -535,10 +512,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setEDesc('');
     setETime('');
     setELoc('');
-    setEImageUrl('');
+    setEImages([]);
     setEPdfName(undefined);
     setEPdfData(undefined);
-    if (eventImgRef.current) eventImgRef.current.value = '';
     if (eventPdfRef.current) eventPdfRef.current.value = '';
     showToast('নতুন ইভেন্ট যোগ করা হয়েছে');
   };
@@ -556,14 +532,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       category: nwCategory.trim() || 'সংবাদ',
       author: nwAuthor.trim() || 'সংবাদ ডেস্ক',
       publishedAt: nwDate || getTodayIso(),
-      imageUrl: nwImageUrl.trim() || undefined,
+      imageUrl: nwImages[0] || undefined,
+      images: nwImages.length > 0 ? nwImages : undefined,
     });
     if (!ok) return;
     setNwTitle('');
     setNwSummary('');
     setNwContent('');
-    setNwImageUrl('');
-    if (newsImgRef.current) newsImgRef.current.value = '';
+    setNwImages([]);
     showToast('নতুন নিউজ প্রকাশিত হয়েছে');
   };
 
@@ -914,61 +890,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       placeholder="বিবরণ"
                       className="sm:col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg"
                     />
-                    <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
-                          <ImagePlus className="w-3.5 h-3.5 text-blue-700" />
-                          নোটিশের ছবি (সব ফরম্যাট — ঐচ্ছিক)
-                        </span>
-                        <input
-                          ref={noticeImgRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) =>
-                            void handleEventImagePick(
-                              e.target.files?.[0],
-                              setNImageUrl,
-                              noticeImgRef.current,
-                            )
-                          }
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => noticeImgRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 cursor-pointer"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{nImageUrl ? 'ছবি পরিবর্তন করুন' : 'ছবি আপলোড করুন'}</span>
-                        </button>
-                      </div>
-                      <input
-                        type="url"
-                        value={nImageUrl.startsWith('data:') ? '' : nImageUrl}
-                        onChange={(e) => setNImageUrl(e.target.value)}
-                        placeholder="অথবা ছবির লিংক দিন (https://...)"
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    <div className="sm:col-span-2">
+                      <MultiImagePicker
+                        label="নোটিশের ছবি (সব ফরম্যাট — একাধিক ছবি দেওয়া যাবে)"
+                        images={nImages}
+                        onChange={setNImages}
+                        onError={(msg) => showToast(msg, 'error')}
                       />
-                      {nImageUrl ? (
-                        <div className="relative w-full max-w-xs aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                          <img
-                            src={nImageUrl}
-                            alt="নোটিশের ছবি প্রিভিউ"
-                            className="w-full h-full object-cover"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setNImageUrl('');
-                              if (noticeImgRef.current) noticeImgRef.current.value = '';
-                            }}
-                            aria-label="ছবি সরান"
-                            className="absolute top-1.5 right-1.5 p-1 rounded-full bg-slate-900/80 text-white hover:bg-red-600 transition-colors cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : null}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1019,22 +947,31 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <ul className="divide-y divide-slate-100">
                       {state.notices.map((n) => {
                         const isEditing = editingNoticeId === n.id;
+                        const itemImgs = getItemImages(n);
                         return (
                           <li key={n.id} className="py-3 space-y-3">
                             <div className="flex items-start justify-between gap-4">
                               <div className="flex items-start gap-3 min-w-0">
-                                {n.imageUrl ? (
-                                  <ResilientImage
-                                    src={n.imageUrl}
-                                    alt={n.title}
-                                    className="w-16 h-11 rounded-md object-cover border border-slate-200 shrink-0 bg-slate-100"
-                                  />
+                                {itemImgs[0] ? (
+                                  <div className="relative shrink-0">
+                                    <ResilientImage
+                                      src={itemImgs[0]}
+                                      alt={n.title}
+                                      className="w-16 h-11 rounded-md object-cover border border-slate-200 bg-slate-100"
+                                    />
+                                    {itemImgs.length > 1 ? (
+                                      <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 text-[10px] font-bold bg-slate-900 text-white rounded tabular-nums">
+                                        +{toBnDigits(itemImgs.length - 1)}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 ) : null}
                                 <div className="space-y-0.5 min-w-0">
                                   <p className="text-sm font-semibold text-slate-900">{n.title}</p>
                                   <p className="text-xs text-slate-500 tabular-nums">
                                     {formatBnDate(n.date)}
                                     {n.time ? ` · ${n.time}` : ''}
+                                    {itemImgs.length > 0 ? ` · ${toBnDigits(itemImgs.length)}টি ছবি` : ''}
                                     {n.pdfName ? ` · PDF: ${n.pdfName}` : ''}
                                   </p>
                                   {n.description?.trim() ? (
@@ -1057,7 +994,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                       setEnDate(n.date);
                                       setEnTime(n.time || '');
                                       setEnLoc(n.location || '');
-                                      setEnImageUrl(n.imageUrl || '');
+                                      setEnImages(getItemImages(n));
                                       setEnPdfName(n.pdfName);
                                       setEnPdfData(undefined);
                                     }
@@ -1098,7 +1035,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     date: enDate,
                                     time: enTime.trim() || undefined,
                                     location: enLoc.trim() || undefined,
-                                    imageUrl: enImageUrl.trim(),
+                                    imageUrl: enImages[0] || '',
+                                    images: enImages,
                                   };
                                   if (enPdfData !== undefined) {
                                     payload.pdfName = enPdfName;
@@ -1152,104 +1090,56 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     placeholder="বিবরণ"
                                     className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                                   />
-                                  <div className="sm:col-span-2 rounded-lg border border-blue-200 bg-white p-3 space-y-2.5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
-                                        <ImagePlus className="w-3.5 h-3.5 text-blue-700" />
-                                        নোটিশের ছবি ও PDF
-                                      </span>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <input
-                                          ref={editNoticeImgRef}
-                                          type="file"
-                                          accept="image/*"
-                                          onChange={(e) =>
-                                            void handleEventImagePick(
-                                              e.target.files?.[0],
-                                              setEnImageUrl,
-                                              editNoticeImgRef.current,
-                                            )
-                                          }
-                                          className="hidden"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() => editNoticeImgRef.current?.click()}
-                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
-                                        >
-                                          <Upload className="w-3 h-3" />
-                                          <span>{enImageUrl ? 'ছবি বদলান' : 'ছবি আপলোড'}</span>
-                                        </button>
-                                        <input
-                                          ref={editNoticePdfRef}
-                                          type="file"
-                                          accept="application/pdf"
-                                          onChange={async (e) => {
-                                            const file = e.target.files?.[0];
-                                            if (!file) return;
-                                            const res = await readPdfFile(file);
-                                            if (editNoticePdfRef.current)
-                                              editNoticePdfRef.current.value = '';
-                                            if (!res.ok) {
-                                              showToast(res.error, 'error');
-                                              return;
-                                            }
-                                            setEnPdfName(res.name);
-                                            setEnPdfData(res.dataUrl);
-                                            showToast('নতুন PDF ফাইল নির্বাচন হয়েছে');
-                                          }}
-                                          className="hidden"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() => editNoticePdfRef.current?.click()}
-                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
-                                        >
-                                          <Upload className="w-3 h-3" />
-                                          <span>{enPdfName ? `PDF: ${enPdfName}` : 'PDF আপলোড'}</span>
-                                        </button>
-                                        {enPdfName ? (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setEnPdfName(undefined);
-                                              setEnPdfData('');
-                                            }}
-                                            className="text-xs text-red-600 hover:underline cursor-pointer"
-                                          >
-                                            PDF সরান
-                                          </button>
-                                        ) : null}
-                                      </div>
-                                    </div>
-                                    <input
-                                      type="url"
-                                      value={enImageUrl.startsWith('data:') ? '' : enImageUrl}
-                                      onChange={(e) => setEnImageUrl(e.target.value)}
-                                      placeholder="অথবা ছবির লিংক দিন (https://...)"
-                                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                                  <div className="sm:col-span-2 space-y-2.5">
+                                    <MultiImagePicker
+                                      label="নোটিশের ছবি (একাধিক)"
+                                      images={enImages}
+                                      onChange={setEnImages}
+                                      onError={(msg) => showToast(msg, 'error')}
+                                      compact
                                     />
-                                    {enImageUrl ? (
-                                      <div className="relative w-full max-w-[240px] aspect-[16/10] rounded-md overflow-hidden border border-slate-200 bg-slate-100">
-                                        <img
-                                          src={enImageUrl}
-                                          alt="নোটিশের ছবি প্রিভিউ"
-                                          className="w-full h-full object-cover"
-                                        />
+                                    <div className="rounded-lg border border-blue-200 bg-white p-3 flex flex-wrap items-center gap-2">
+                                      <input
+                                        ref={editNoticePdfRef}
+                                        type="file"
+                                        accept="application/pdf"
+                                        onChange={async (e) => {
+                                          const file = e.target.files?.[0];
+                                          if (!file) return;
+                                          const res = await readPdfFile(file);
+                                          if (editNoticePdfRef.current)
+                                            editNoticePdfRef.current.value = '';
+                                          if (!res.ok) {
+                                            showToast(res.error, 'error');
+                                            return;
+                                          }
+                                          setEnPdfName(res.name);
+                                          setEnPdfData(res.dataUrl);
+                                          showToast('নতুন PDF ফাইল নির্বাচন হয়েছে');
+                                        }}
+                                        className="hidden"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => editNoticePdfRef.current?.click()}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                                      >
+                                        <Upload className="w-3.5 h-3.5" />
+                                        <span>{enPdfName ? `PDF: ${enPdfName}` : 'PDF আপলোড করুন'}</span>
+                                      </button>
+                                      {enPdfName ? (
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            setEnImageUrl('');
-                                            if (editNoticeImgRef.current)
-                                              editNoticeImgRef.current.value = '';
+                                            setEnPdfName(undefined);
+                                            setEnPdfData('');
                                           }}
-                                          aria-label="ছবি সরান"
-                                          className="absolute top-1 right-1 p-1 rounded-full bg-slate-900/80 text-white hover:bg-red-600 transition-colors cursor-pointer"
+                                          className="text-xs text-red-600 hover:underline cursor-pointer"
                                         >
-                                          <X className="w-3 h-3" />
+                                          PDF সরান
                                         </button>
-                                      </div>
-                                    ) : null}
+                                      ) : null}
+                                    </div>
                                   </div>
                                 </div>
                                 <div className="flex justify-end gap-2">
@@ -1323,61 +1213,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       placeholder="বিবরণ"
                       className="sm:col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg"
                     />
-                    <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
-                          <ImagePlus className="w-3.5 h-3.5 text-blue-700" />
-                          ইভেন্টের ছবি (ঐচ্ছিক)
-                        </span>
-                        <input
-                          ref={eventImgRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) =>
-                            void handleEventImagePick(
-                              e.target.files?.[0],
-                              setEImageUrl,
-                              eventImgRef.current,
-                            )
-                          }
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => eventImgRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 cursor-pointer"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{eImageUrl ? 'ছবি পরিবর্তন করুন' : 'ছবি আপলোড করুন'}</span>
-                        </button>
-                      </div>
-                      <input
-                        type="url"
-                        value={eImageUrl.startsWith('data:') ? '' : eImageUrl}
-                        onChange={(e) => setEImageUrl(e.target.value)}
-                        placeholder="অথবা ছবির লিংক দিন (https://...)"
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    <div className="sm:col-span-2">
+                      <MultiImagePicker
+                        label="ইভেন্টের ছবি (সব ফরম্যাট — একাধিক ছবি দেওয়া যাবে)"
+                        images={eImages}
+                        onChange={setEImages}
+                        onError={(msg) => showToast(msg, 'error')}
                       />
-                      {eImageUrl ? (
-                        <div className="relative w-full max-w-xs aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                          <img
-                            src={eImageUrl}
-                            alt="ইভেন্টের ছবি প্রিভিউ"
-                            className="w-full h-full object-cover"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEImageUrl('');
-                              if (eventImgRef.current) eventImgRef.current.value = '';
-                            }}
-                            aria-label="ছবি সরান"
-                            className="absolute top-1.5 right-1.5 p-1 rounded-full bg-slate-900/80 text-white hover:bg-red-600 transition-colors cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : null}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1439,21 +1281,30 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <ul className="divide-y divide-slate-100">
                       {state.events.map((ev) => {
                         const isEditing = editingEventId === ev.id;
+                        const itemImgs = getItemImages(ev);
                         return (
                           <li key={ev.id} className="py-3 space-y-3">
                             <div className="flex items-start justify-between gap-4">
                               <div className="flex items-start gap-3 min-w-0">
-                                {ev.imageUrl ? (
-                                  <ResilientImage
-                                    src={ev.imageUrl}
-                                    alt={ev.title}
-                                    className="w-16 h-11 rounded-md object-cover border border-slate-200 shrink-0 bg-slate-100"
-                                  />
+                                {itemImgs[0] ? (
+                                  <div className="relative shrink-0">
+                                    <ResilientImage
+                                      src={itemImgs[0]}
+                                      alt={ev.title}
+                                      className="w-16 h-11 rounded-md object-cover border border-slate-200 bg-slate-100"
+                                    />
+                                    {itemImgs.length > 1 ? (
+                                      <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 text-[10px] font-bold bg-slate-900 text-white rounded tabular-nums">
+                                        +{toBnDigits(itemImgs.length - 1)}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 ) : null}
                                 <div className="space-y-0.5 min-w-0">
                                   <p className="text-sm font-semibold text-slate-900">{ev.title}</p>
                                   <p className="text-xs text-slate-500 tabular-nums">
                                     {formatBnDate(ev.date)} · {ev.time} · {ev.location}
+                                    {itemImgs.length > 0 ? ` · ${toBnDigits(itemImgs.length)}টি ছবি` : ''}
                                     {ev.pdfName ? ` · PDF: ${ev.pdfName}` : ''}
                                   </p>
                                 </div>
@@ -1471,7 +1322,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                       setEeDate(ev.date);
                                       setEeTime(ev.time);
                                       setEeLoc(ev.location);
-                                      setEeImageUrl(ev.imageUrl || '');
+                                      setEeImages(getItemImages(ev));
                                       setEePdfName(ev.pdfName);
                                       setEePdfData(undefined);
                                     }
@@ -1512,7 +1363,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     date: eeDate,
                                     time: eeTime.trim() || 'বিকাল ৪:০০ মিনিট',
                                     location: eeLoc.trim() || 'ঢাকা',
-                                    imageUrl: eeImageUrl.trim(),
+                                    imageUrl: eeImages[0] || '',
+                                    images: eeImages,
                                   };
                                   if (eePdfData !== undefined) {
                                     payload.pdfName = eePdfName;
@@ -1566,104 +1418,56 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     placeholder="বিবরণ"
                                     className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                                   />
-                                  <div className="sm:col-span-2 rounded-lg border border-blue-200 bg-white p-3 space-y-2.5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
-                                        <ImagePlus className="w-3.5 h-3.5 text-blue-700" />
-                                        ইভেন্টের ছবি ও PDF
-                                      </span>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <input
-                                          ref={editEventImgRef}
-                                          type="file"
-                                          accept="image/*"
-                                          onChange={(e) =>
-                                            void handleEventImagePick(
-                                              e.target.files?.[0],
-                                              setEeImageUrl,
-                                              editEventImgRef.current,
-                                            )
-                                          }
-                                          className="hidden"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() => editEventImgRef.current?.click()}
-                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
-                                        >
-                                          <Upload className="w-3 h-3" />
-                                          <span>{eeImageUrl ? 'ছবি বদলান' : 'ছবি আপলোড'}</span>
-                                        </button>
-                                        <input
-                                          ref={editEventPdfRef}
-                                          type="file"
-                                          accept="application/pdf"
-                                          onChange={async (e) => {
-                                            const file = e.target.files?.[0];
-                                            if (!file) return;
-                                            const res = await readPdfFile(file);
-                                            if (editEventPdfRef.current)
-                                              editEventPdfRef.current.value = '';
-                                            if (!res.ok) {
-                                              showToast(res.error, 'error');
-                                              return;
-                                            }
-                                            setEePdfName(res.name);
-                                            setEePdfData(res.dataUrl);
-                                            showToast('নতুন PDF ফাইল নির্বাচন হয়েছে');
-                                          }}
-                                          className="hidden"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() => editEventPdfRef.current?.click()}
-                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
-                                        >
-                                          <Upload className="w-3 h-3" />
-                                          <span>{eePdfName ? `PDF: ${eePdfName}` : 'PDF আপলোড'}</span>
-                                        </button>
-                                        {eePdfName ? (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setEePdfName(undefined);
-                                              setEePdfData('');
-                                            }}
-                                            className="text-xs text-red-600 hover:underline cursor-pointer"
-                                          >
-                                            PDF সরান
-                                          </button>
-                                        ) : null}
-                                      </div>
-                                    </div>
-                                    <input
-                                      type="url"
-                                      value={eeImageUrl.startsWith('data:') ? '' : eeImageUrl}
-                                      onChange={(e) => setEeImageUrl(e.target.value)}
-                                      placeholder="অথবা ছবির লিংক দিন (https://...)"
-                                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                                  <div className="sm:col-span-2 space-y-2.5">
+                                    <MultiImagePicker
+                                      label="ইভেন্টের ছবি (একাধিক)"
+                                      images={eeImages}
+                                      onChange={setEeImages}
+                                      onError={(msg) => showToast(msg, 'error')}
+                                      compact
                                     />
-                                    {eeImageUrl ? (
-                                      <div className="relative w-full max-w-[240px] aspect-[16/10] rounded-md overflow-hidden border border-slate-200 bg-slate-100">
-                                        <img
-                                          src={eeImageUrl}
-                                          alt="ইভেন্টের ছবি প্রিভিউ"
-                                          className="w-full h-full object-cover"
-                                        />
+                                    <div className="rounded-lg border border-blue-200 bg-white p-3 flex flex-wrap items-center gap-2">
+                                      <input
+                                        ref={editEventPdfRef}
+                                        type="file"
+                                        accept="application/pdf"
+                                        onChange={async (e) => {
+                                          const file = e.target.files?.[0];
+                                          if (!file) return;
+                                          const res = await readPdfFile(file);
+                                          if (editEventPdfRef.current)
+                                            editEventPdfRef.current.value = '';
+                                          if (!res.ok) {
+                                            showToast(res.error, 'error');
+                                            return;
+                                          }
+                                          setEePdfName(res.name);
+                                          setEePdfData(res.dataUrl);
+                                          showToast('নতুন PDF ফাইল নির্বাচন হয়েছে');
+                                        }}
+                                        className="hidden"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => editEventPdfRef.current?.click()}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                                      >
+                                        <Upload className="w-3.5 h-3.5" />
+                                        <span>{eePdfName ? `PDF: ${eePdfName}` : 'PDF আপলোড করুন'}</span>
+                                      </button>
+                                      {eePdfName ? (
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            setEeImageUrl('');
-                                            if (editEventImgRef.current)
-                                              editEventImgRef.current.value = '';
+                                            setEePdfName(undefined);
+                                            setEePdfData('');
                                           }}
-                                          aria-label="ছবি সরান"
-                                          className="absolute top-1 right-1 p-1 rounded-full bg-slate-900/80 text-white hover:bg-red-600 transition-colors cursor-pointer"
+                                          className="text-xs text-red-600 hover:underline cursor-pointer"
                                         >
-                                          <X className="w-3 h-3" />
+                                          PDF সরান
                                         </button>
-                                      </div>
-                                    ) : null}
+                                      ) : null}
+                                    </div>
                                   </div>
                                 </div>
                                 <div className="flex justify-end gap-2">
@@ -1744,61 +1548,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       placeholder="বিস্তারিত সংবাদ লিখুন *"
                       className="sm:col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg"
                     />
-                    <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
-                          <ImagePlus className="w-3.5 h-3.5 text-blue-700" />
-                          থাম্বনেইল ছবি (লিংক শেয়ার করলে প্রিভিউতে দেখা যাবে)
-                        </span>
-                        <input
-                          ref={newsImgRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) =>
-                            void handleEventImagePick(
-                              e.target.files?.[0],
-                              setNwImageUrl,
-                              newsImgRef.current,
-                            )
-                          }
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => newsImgRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 cursor-pointer"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{nwImageUrl ? 'থাম্বনেইল বদলান' : 'থাম্বনেইল আপলোড করুন'}</span>
-                        </button>
-                      </div>
-                      <input
-                        type="url"
-                        value={nwImageUrl.startsWith('data:') ? '' : nwImageUrl}
-                        onChange={(e) => setNwImageUrl(e.target.value)}
-                        placeholder="অথবা ছবির লিংক দিন (https://...)"
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    <div className="sm:col-span-2">
+                      <MultiImagePicker
+                        label="নিউজের ছবি ও থাম্বনেইল (প্রথম ছবিটি শেয়ার প্রিভিউতে দেখা যাবে)"
+                        images={nwImages}
+                        onChange={setNwImages}
+                        onError={(msg) => showToast(msg, 'error')}
                       />
-                      {nwImageUrl ? (
-                        <div className="relative w-full max-w-xs aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                          <img
-                            src={nwImageUrl}
-                            alt="থাম্বনেইল প্রিভিউ"
-                            className="w-full h-full object-cover"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setNwImageUrl('');
-                              if (newsImgRef.current) newsImgRef.current.value = '';
-                            }}
-                            aria-label="থাম্বনেইল সরান"
-                            className="absolute top-1.5 right-1.5 p-1 rounded-full bg-slate-900/80 text-white hover:bg-red-600 transition-colors cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : null}
                     </div>
                   </div>
                   <div className="flex justify-end">
@@ -1819,22 +1575,31 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <ul className="divide-y divide-slate-100">
                       {(state.news || []).map((post) => {
                         const isEditing = editingNewsId === post.id;
+                        const itemImgs = getItemImages(post);
                         return (
                           <li key={post.id} className="py-3 space-y-3">
                             <div className="flex items-start justify-between gap-4">
                               <div className="flex items-start gap-3 min-w-0">
-                                {post.imageUrl ? (
-                                  <ResilientImage
-                                    src={post.imageUrl}
-                                    alt={post.title}
-                                    className="w-16 h-11 rounded-md object-cover border border-slate-200 shrink-0 bg-slate-100"
-                                  />
+                                {itemImgs[0] ? (
+                                  <div className="relative shrink-0">
+                                    <ResilientImage
+                                      src={itemImgs[0]}
+                                      alt={post.title}
+                                      className="w-16 h-11 rounded-md object-cover border border-slate-200 bg-slate-100"
+                                    />
+                                    {itemImgs.length > 1 ? (
+                                      <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 text-[10px] font-bold bg-slate-900 text-white rounded tabular-nums">
+                                        +{toBnDigits(itemImgs.length - 1)}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 ) : null}
                                 <div className="space-y-0.5 min-w-0">
                                   <p className="text-sm font-semibold text-slate-900">{post.title}</p>
                                   <p className="text-xs text-slate-500 tabular-nums">
                                     {post.category || 'সংবাদ'} · {formatBnDate(post.publishedAt)}
                                     {post.author ? ` · ${post.author}` : ''}
+                                    {itemImgs.length > 0 ? ` · ${toBnDigits(itemImgs.length)}টি ছবি` : ''}
                                   </p>
                                 </div>
                               </div>
@@ -1852,7 +1617,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                       setEnwCategory(post.category || 'সংবাদ');
                                       setEnwAuthor(post.author || '');
                                       setEnwDate(post.publishedAt);
-                                      setEnwImageUrl(post.imageUrl || '');
+                                      setEnwImages(getItemImages(post));
                                     }
                                   }}
                                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer ${
@@ -1893,7 +1658,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     category: enwCategory.trim() || 'সংবাদ',
                                     author: enwAuthor.trim() || undefined,
                                     publishedAt: enwDate || getTodayIso(),
-                                    imageUrl: enwImageUrl.trim(),
+                                    imageUrl: enwImages[0] || '',
+                                    images: enwImages,
                                   });
                                   if (ok) {
                                     setEditingNewsId(null);
@@ -1946,62 +1712,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     placeholder="বিস্তারিত লেখা *"
                                     className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                                   />
-                                  <div className="sm:col-span-2 rounded-lg border border-blue-200 bg-white p-3 space-y-2.5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
-                                        <ImagePlus className="w-3.5 h-3.5 text-blue-700" />
-                                        থাম্বনেইল ছবি
-                                      </span>
-                                      <input
-                                        ref={editNewsImgRef}
-                                        type="file"
-                                        accept="image/*"
-                                        onChange={(e) =>
-                                          void handleEventImagePick(
-                                            e.target.files?.[0],
-                                            setEnwImageUrl,
-                                            editNewsImgRef.current,
-                                          )
-                                        }
-                                        className="hidden"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() => editNewsImgRef.current?.click()}
-                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
-                                      >
-                                        <Upload className="w-3 h-3" />
-                                        <span>{enwImageUrl ? 'ছবি বদলান' : 'ছবি আপলোড'}</span>
-                                      </button>
-                                    </div>
-                                    <input
-                                      type="url"
-                                      value={enwImageUrl.startsWith('data:') ? '' : enwImageUrl}
-                                      onChange={(e) => setEnwImageUrl(e.target.value)}
-                                      placeholder="অথবা ছবির লিংক দিন (https://...)"
-                                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                                  <div className="sm:col-span-2">
+                                    <MultiImagePicker
+                                      label="নিউজের ছবি ও থাম্বনেইল (একাধিক)"
+                                      images={enwImages}
+                                      onChange={setEnwImages}
+                                      onError={(msg) => showToast(msg, 'error')}
+                                      compact
                                     />
-                                    {enwImageUrl ? (
-                                      <div className="relative w-full max-w-[240px] aspect-[16/10] rounded-md overflow-hidden border border-slate-200 bg-slate-100">
-                                        <img
-                                          src={enwImageUrl}
-                                          alt="থাম্বনেইল প্রিভিউ"
-                                          className="w-full h-full object-cover"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setEnwImageUrl('');
-                                            if (editNewsImgRef.current)
-                                              editNewsImgRef.current.value = '';
-                                          }}
-                                          aria-label="ছবি সরান"
-                                          className="absolute top-1 right-1 p-1 rounded-full bg-slate-900/80 text-white hover:bg-red-600 transition-colors cursor-pointer"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      </div>
-                                    ) : null}
                                   </div>
                                 </div>
                                 <div className="flex justify-end gap-2">

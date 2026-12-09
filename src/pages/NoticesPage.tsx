@@ -19,7 +19,11 @@ import {
 } from '../utils/bengali';
 import { NoticeItem } from '../types';
 import { ResilientImage } from '../components/ResilientImage';
-import { AttachmentPreviewModal, ShareModal } from '../components/ShareAndPreview';
+import {
+  AttachmentPreviewModal,
+  ImageGalleryViewer,
+  ShareModal,
+} from '../components/ShareAndPreview';
 
 interface NoticesPageProps {
   selectedNoticeId?: string;
@@ -31,7 +35,7 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<NoticeItem | null>(null);
   const [shareTarget, setShareTarget] = useState<NoticeItem | null>(null);
-  const [previewTarget, setPreviewTarget] = useState<NoticeItem | null>(null);
+  const [previewState, setPreviewState] = useState<{ item: NoticeItem; index: number } | null>(null);
 
   useEffect(() => {
     if (!selectedNoticeId) {
@@ -82,8 +86,13 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
     return undefined;
   };
 
+  const getNoticeImages = (notice: NoticeItem): string[] => {
+    if (notice.images && notice.images.length > 0) return notice.images;
+    return notice.imageUrl ? [notice.imageUrl] : [];
+  };
+
   const hasAttachment = (notice: NoticeItem) =>
-    Boolean(notice.imageUrl || notice.pdfName || notice.pdfDataUrl);
+    Boolean(getNoticeImages(notice).length > 0 || notice.pdfName || notice.pdfDataUrl);
 
   return (
     <section className="py-12 lg:py-16">
@@ -159,12 +168,14 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                       </span>
                     </>
                   ) : null}
-                  {notice.imageUrl ? (
+                  {getNoticeImages(notice).length > 0 ? (
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                         <ImageIcon className="w-3.5 h-3.5" />
-                        ছবি সংযুক্ত
+                        {getNoticeImages(notice).length > 1
+                          ? `${toBnDigits(getNoticeImages(notice).length)}টি ছবি`
+                          : 'ছবি সংযুক্ত'}
                       </span>
                     </>
                   ) : null}
@@ -181,13 +192,18 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                       </p>
                     ) : null}
                   </div>
-                  {notice.imageUrl ? (
-                    <div className="w-full sm:w-36 aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                  {getNoticeImages(notice).length > 0 ? (
+                    <div className="relative w-full sm:w-36 aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
                       <ResilientImage
-                        src={notice.imageUrl}
+                        src={getNoticeImages(notice)[0]}
                         alt={notice.title}
                         className="w-full h-full object-cover"
                       />
+                      {getNoticeImages(notice).length > 1 ? (
+                        <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">
+                          +{toBnDigits(getNoticeImages(notice).length - 1)} ছবি
+                        </span>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -206,7 +222,7 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                   {hasAttachment(notice) ? (
                     <button
                       type="button"
-                      onClick={() => setPreviewTarget(notice)}
+                      onClick={() => setPreviewState({ item: notice, index: 0 })}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5" />
@@ -273,18 +289,11 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
               </h3>
             </div>
 
-            {selected.imageUrl ? (
-              <div
-                onClick={() => setPreviewTarget(selected)}
-                className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-zoom-in"
-              >
-                <ResilientImage
-                  src={selected.imageUrl}
-                  alt={selected.title}
-                  className="w-full max-h-72 object-contain mx-auto bg-slate-50"
-                />
-              </div>
-            ) : null}
+            <ImageGalleryViewer
+              images={getNoticeImages(selected)}
+              title={selected.title}
+              onOpenPreview={(idx) => setPreviewState({ item: selected, index: idx })}
+            />
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2">
               <p className="text-xs font-semibold text-slate-500">বিবরণ</p>
@@ -306,7 +315,7 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                 {hasAttachment(selected) ? (
                   <button
                     type="button"
-                    onClick={() => setPreviewTarget(selected)}
+                    onClick={() => setPreviewState({ item: selected, index: 0 })}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -320,13 +329,19 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{selected.pdfName ? 'PDF ডাউনলোড' : selected.imageUrl ? 'ছবি ডাউনলোড' : 'ডাউনলোড'}</span>
+                  <span>
+                    {selected.pdfName
+                      ? 'PDF ডাউনলোড'
+                      : getNoticeImages(selected).length > 0
+                        ? 'ছবি ডাউনলোড'
+                        : 'ডাউনলোড'}
+                  </span>
                 </button>
 
-                {selected.pdfName && selected.imageUrl ? (
+                {selected.pdfName && getNoticeImages(selected).length > 0 ? (
                   <button
                     type="button"
-                    onClick={() => triggerImageDownload(selected.imageUrl!, selected.title)}
+                    onClick={() => triggerImageDownload(getNoticeImages(selected)[0], selected.title)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-white rounded-lg hover:bg-blue-50 cursor-pointer"
                   >
                     <ImageIcon className="w-3.5 h-3.5" />
@@ -365,20 +380,16 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
       />
 
       <AttachmentPreviewModal
-        isOpen={Boolean(previewTarget)}
-        onClose={() => setPreviewTarget(null)}
-        title={previewTarget?.title || ''}
-        imageUrl={previewTarget?.imageUrl}
-        pdfUrl={previewTarget ? getNoticePdfInlineUrl(previewTarget) : undefined}
-        pdfName={previewTarget?.pdfName}
-        onDownloadImage={
-          previewTarget?.imageUrl
-            ? () => triggerImageDownload(previewTarget.imageUrl!, previewTarget.title)
-            : undefined
-        }
+        isOpen={Boolean(previewState)}
+        onClose={() => setPreviewState(null)}
+        title={previewState?.item.title || ''}
+        images={previewState ? getNoticeImages(previewState.item) : undefined}
+        initialImageIndex={previewState?.index || 0}
+        pdfUrl={previewState ? getNoticePdfInlineUrl(previewState.item) : undefined}
+        pdfName={previewState?.item.pdfName}
         onDownloadPdf={
-          previewTarget && (previewTarget.pdfName || previewTarget.pdfDataUrl)
-            ? () => triggerNoticeDownload({ ...previewTarget, imageUrl: undefined })
+          previewState && (previewState.item.pdfName || previewState.item.pdfDataUrl)
+            ? () => triggerNoticeDownload({ ...previewState.item, imageUrl: undefined })
             : undefined
         }
       />

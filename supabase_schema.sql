@@ -36,6 +36,7 @@ create table if not exists public.events (
   time text not null default '',
   location text not null default '',
   image_url text,
+  images jsonb not null default '[]'::jsonb,
   pdf_name text,
   pdf_data_url text,
   rsvp_count integer not null default 0 check (rsvp_count >= 0),
@@ -50,6 +51,7 @@ create table if not exists public.notices (
   time text,
   location text,
   image_url text,
+  images jsonb not null default '[]'::jsonb,
   pdf_name text,
   pdf_data_url text,
   created_at timestamptz not null default now()
@@ -63,6 +65,7 @@ create table if not exists public.news (
   category text not null default 'সংবাদ',
   author text not null default '',
   image_url text,
+  images jsonb not null default '[]'::jsonb,
   published_at text not null,
   created_at timestamptz not null default now()
 );
@@ -129,8 +132,11 @@ create table if not exists public.moderator_activities (
 alter table public.admins add column if not exists role text not null default 'admin';
 alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
 alter table public.notices add column if not exists image_url text;
+alter table public.notices add column if not exists images jsonb not null default '[]'::jsonb;
 alter table public.events add column if not exists pdf_name text;
 alter table public.events add column if not exists pdf_data_url text;
+alter table public.events add column if not exists images jsonb not null default '[]'::jsonb;
+alter table public.news add column if not exists images jsonb not null default '[]'::jsonb;
 
 -- Indexes for fast 500+ member search & sorting
 create index if not exists idx_members_area on public.members (area);

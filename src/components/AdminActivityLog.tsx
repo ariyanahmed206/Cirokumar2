@@ -7,8 +7,10 @@ import { toBnDigits } from '../utils/bengali';
 export const SUPABASE_MIGRATION_SQL = `alter table public.admins add column if not exists role text not null default 'admin';
 alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
 alter table public.notices add column if not exists image_url text;
+alter table public.notices add column if not exists images jsonb not null default '[]'::jsonb;
 alter table public.events add column if not exists pdf_name text;
 alter table public.events add column if not exists pdf_data_url text;
+alter table public.events add column if not exists images jsonb not null default '[]'::jsonb;
 
 create table if not exists public.news (
   id text primary key,
@@ -18,9 +20,12 @@ create table if not exists public.news (
   category text not null default 'সংবাদ',
   author text not null default '',
   image_url text,
+  images jsonb not null default '[]'::jsonb,
   published_at text not null,
   created_at timestamptz not null default now()
 );
+
+alter table public.news add column if not exists images jsonb not null default '[]'::jsonb;
 
 create index if not exists idx_news_created_at on public.news (created_at desc);
 alter table public.news enable row level security;

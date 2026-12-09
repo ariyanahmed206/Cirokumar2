@@ -20,4 +20,24 @@ if ('serviceWorker' in navigator) {
   }
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    window.__pwaInstallPrompt = e as unknown as NonNullable<Window['__pwaInstallPrompt']>;
+    try {
+      localStorage.removeItem('ckb_pwa_installed');
+    } catch {
+      // ignore storage errors
+    }
+  });
+  window.addEventListener('appinstalled', () => {
+    window.__pwaInstallPrompt = null;
+    try {
+      localStorage.setItem('ckb_pwa_installed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  });
+}
+
 createRoot(document.getElementById('root')!).render(<App />);

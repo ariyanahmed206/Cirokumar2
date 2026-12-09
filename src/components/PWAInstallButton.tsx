@@ -16,12 +16,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   if (isInstalled) return null;
 
-  // In header only show when directly installable or on iOS to keep header clean;
-  // in mobile menu & footer always allow opening install/instructions.
-  if (variant === 'header' && !isInstallable && !isIOS) {
-    return null;
-  }
-
   const handleClick = async () => {
     if (isInstallable) {
       await install();
@@ -32,10 +26,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   const buttonClasses =
     variant === 'header'
-      ? 'inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 hover:border-blue-300'
+      ? 'inline-flex items-center gap-1 sm:gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-blue-700 transition hover:bg-blue-100 hover:border-blue-300 whitespace-nowrap shrink-0 cursor-pointer'
       : variant === 'mobile'
-        ? 'flex w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 transition hover:bg-blue-100'
-        : 'inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:border-blue-500 hover:bg-blue-700';
+        ? 'flex w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 cursor-pointer'
+        : 'inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:border-blue-500 hover:bg-blue-700 cursor-pointer';
 
   return (
     <>

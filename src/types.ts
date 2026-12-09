@@ -36,6 +36,7 @@ export interface EventItem {
   time: string;
   location: string;
   imageUrl?: string;
+  images?: string[];
   pdfName?: string;
   pdfDataUrl?: string;
   rsvpCount: number;
@@ -49,6 +50,7 @@ export interface NoticeItem {
   time?: string;
   location?: string;
   imageUrl?: string;
+  images?: string[];
   pdfName?: string;
   pdfDataUrl?: string;
 }
@@ -61,6 +63,7 @@ export interface NewsItem {
   category?: string;
   author?: string;
   imageUrl?: string;
+  images?: string[];
   publishedAt: string; // YYYY-MM-DD
 }
 
