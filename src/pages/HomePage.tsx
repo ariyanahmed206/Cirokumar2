@@ -245,8 +245,79 @@ export function HomePage({ navigate }: HomePageProps) {
         </div>
       </section>
 
-      {/* Upcoming Events & Meetings */}
+      {/* Recent News — Directly above Upcoming Events & Meetings */}
       <section className="py-16 lg:py-20 bg-white border-b border-slate-200">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+            <div>
+              <p className="text-xs font-medium text-blue-700 mb-1.5">সংবাদ ও প্রতিবেদন</p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                সাম্প্রতিক নিউজ
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/news')}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800 hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              <span>
+                সকল নিউজ দেখুন
+                {(state.news || []).length > 3 ? ` (${toBnDigits((state.news || []).length)})` : ''}
+              </span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {recentNews.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-10 text-center text-sm text-slate-600">
+              এখনও কোনো নিউজ প্রকাশিত হয়নি
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {recentNews.map((post) => (
+                <article
+                  key={post.id}
+                  onClick={() => navigate(`/news/${encodeURIComponent(post.id)}`)}
+                  className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
+                >
+                  <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                    <ResilientImage
+                      src={post.imageUrl || ASSETS.hero}
+                      alt={post.title}
+                      fallbackLabel={post.title}
+                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                    />
+                  </div>
+                  <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+                        <span className="font-semibold text-blue-700">{post.category || 'সংবাদ'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatBnDate(post.publishedAt)}</span>
+                      </div>
+                      <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2">
+                        {post.title}
+                      </h3>
+                      <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
+                        {post.summary || post.content}
+                      </p>
+                    </div>
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                      <span className="truncate pr-3">{post.author || 'সংবাদ ডেস্ক'}</span>
+                      <span className="font-semibold text-blue-700 whitespace-nowrap shrink-0">
+                        পুরোটা পড়ুন →
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Upcoming Events & Meetings */}
+      <section className="py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
             <div>
@@ -269,7 +340,7 @@ export function HomePage({ navigate }: HomePageProps) {
           </div>
 
           {recentEvents.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-10 text-center text-sm text-slate-600">
+            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
               এখনও কোনো ইভেন্ট নির্ধারিত হয়নি
             </div>
           ) : (
@@ -318,75 +389,8 @@ export function HomePage({ navigate }: HomePageProps) {
         </div>
       </section>
 
-      {/* Recent News Section */}
-      {recentNews.length > 0 ? (
-        <section className="py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
-              <div>
-                <p className="text-xs font-medium text-blue-700 mb-1.5">সংবাদ ও প্রতিবেদন</p>
-                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-                  সাম্প্রতিক নিউজ
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('/news')}
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800 hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-              >
-                <span>
-                  সকল নিউজ দেখুন
-                  {state.news.length > 3 ? ` (${toBnDigits(state.news.length)})` : ''}
-                </span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {recentNews.map((post) => (
-                <article
-                  key={post.id}
-                  onClick={() => navigate(`/news/${encodeURIComponent(post.id)}`)}
-                  className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
-                >
-                  <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
-                    <ResilientImage
-                      src={post.imageUrl || ASSETS.hero}
-                      alt={post.title}
-                      fallbackLabel={post.title}
-                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                    />
-                  </div>
-                  <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
-                        <span className="font-semibold text-blue-700">{post.category || 'সংবাদ'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatBnDate(post.publishedAt)}</span>
-                      </div>
-                      <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2">
-                        {post.title}
-                      </h3>
-                      <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
-                        {post.summary || post.content}
-                      </p>
-                    </div>
-                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-                      <span className="truncate pr-3">{post.author || 'সংবাদ ডেস্ক'}</span>
-                      <span className="font-semibold text-blue-700 whitespace-nowrap shrink-0">
-                        পুরোটা পড়ুন →
-                      </span>
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
-        </section>
-      ) : null}
-
       {/* Recent Notices */}
-      <section className={`py-16 lg:py-20 ${recentNews.length > 0 ? 'bg-white' : 'bg-slate-50'} border-b border-slate-200`}>
+      <section className="py-16 lg:py-20 bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
             <div>

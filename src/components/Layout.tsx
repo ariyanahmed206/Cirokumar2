@@ -106,9 +106,20 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action (desktop) + optional PWA install + mobile menu button */}
+          {/* Zone 3: 1 primary action (desktop) + optional PWA install + mobile News & menu button */}
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton variant="header" className="hidden lg:inline-flex min-h-[40px]" />
+            <a
+              href="/news"
+              onClick={(e) => handleLinkClick(e, '/news')}
+              className={`md:hidden inline-flex items-center justify-center px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                isActive('/news')
+                  ? 'bg-blue-700 text-white border-blue-700'
+                  : 'text-blue-700 bg-blue-50/80 border-blue-200 hover:bg-blue-100'
+              }`}
+            >
+              নিউজ
+            </a>
             <button
               type="button"
               onClick={() => navigate('/biodata')}
