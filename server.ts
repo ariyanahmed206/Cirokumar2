@@ -4820,6 +4820,7 @@ async function startServer() {
           hmr: false,
           ws: false,
           watch: null,
+          allowedHosts: true,
         },
         appType: 'spa',
       }),
