@@ -19,7 +19,7 @@ import {
   triggerImageDownload,
 } from '../utils/bengali';
 import { EventItem } from '../types';
-import { ResilientImage } from '../components/ResilientImage';
+import { FittedThumbnail } from '../components/ResilientImage';
 import {
   AttachmentPreviewModal,
   ImageGalleryViewer,
@@ -138,11 +138,12 @@ export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
                     onClick={() => openEvent(evt)}
                     className="relative lg:col-span-5 aspect-[16/10] lg:aspect-auto bg-slate-100 cursor-pointer overflow-hidden"
                   >
-                    <ResilientImage
+                    <FittedThumbnail
                       src={imgSrc}
                       alt={evt.title}
                       fallbackLabel={evt.title}
-                      className="w-full h-full object-cover min-h-[220px] hover:scale-[1.02] transition-transform duration-300"
+                      className="min-h-[220px]"
+                      imgClassName="hover:scale-[1.02] transition-transform duration-300"
                     />
                     {imgs.length > 1 ? (
                       <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 text-xs font-bold bg-slate-900/80 text-white rounded-lg tabular-nums">
@@ -285,7 +286,8 @@ export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
             <ImageGalleryViewer
               images={getEventImages(selected)}
               title={selected.title}
-              contain={false}
+              aspectClass="max-h-[60vh]"
+              contain={true}
               onOpenPreview={(idx) => setPreviewState({ item: selected, index: idx })}
             />
 

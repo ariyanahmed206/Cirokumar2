@@ -126,7 +126,8 @@ export type ModeratorEntityType =
   | 'committee'
   | 'committee_member'
   | 'notification'
-  | 'contact_message';
+  | 'contact_message'
+  | 'poll';
 
 export interface ModeratorActivity {
   id: string;
@@ -188,6 +189,35 @@ export interface MemberEditRequest {
   reviewNote?: string | null;
 }
 
+export interface PollOption {
+  id: string;
+  text: string;
+  votes: number;
+}
+
+export interface PollComment {
+  id: string;
+  memberName: string;
+  memberNo: string;
+  memberArea?: string;
+  optionText: string;
+  comment: string;
+  createdAt: string;
+}
+
+export interface PollItem {
+  id: string;
+  question: string;
+  description?: string;
+  status: 'active' | 'closed';
+  closesAt?: string;
+  createdBy?: string;
+  createdAt: string;
+  totalVotes: number;
+  options: PollOption[];
+  comments?: PollComment[];
+}
+
 export interface StoreState {
   members: Member[];
   committees: Committee[];
@@ -195,6 +225,7 @@ export interface StoreState {
   notices: NoticeItem[];
   news: NewsItem[];
   notifications: NotificationItem[];
+  polls?: PollItem[];
   payments: PaymentMethod[];
   contactMessages: ContactMessage[];
   admins: AdminAccount[];

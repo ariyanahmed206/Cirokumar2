@@ -3,6 +3,7 @@ import { CheckCircle2, Trash2, Upload } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { isValidEmail, readImageFile } from '../utils/bengali';
 import { Member } from '../types';
+import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 
 interface BiodataPageProps {
   navigate: (path: string) => void;
@@ -207,18 +208,11 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
               />
             </div>
 
-            <div>
-              <label htmlFor="bio-area" className="block text-sm font-medium text-slate-800 mb-1.5">
-                এলাকা *
-              </label>
-              <input
-                id="bio-area"
-                type="text"
-                required
+            <div className="sm:col-span-2">
+              <BangladeshLocationPicker
                 value={area}
-                onChange={(e) => setArea(e.target.value)}
-                placeholder="শহর/জেলা"
-                className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                onChange={setArea}
+                required
               />
             </div>
 

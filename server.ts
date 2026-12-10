@@ -3,8 +3,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { createRequire } from 'node:module';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+const require = createRequire(import.meta.url);
+const webPush = require('web-push') as typeof import('web-push');
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -960,6 +964,7 @@ app.get('/api/bootstrap', async (req, res) => {
       settingsRes,
       adminsCountRes,
       contactRes,
+      pollsBundle,
     ] = await Promise.all([
       supabase
         .from('members')
@@ -1006,6 +1011,7 @@ app.get('/api/bootstrap', async (req, res) => {
             .order('inserted_at', { ascending: false })
             .limit(300)
         : Promise.resolve({ data: [], error: null }),
+      loadAllPollsWithVotes(),
     ]);
 
     let eventsRes: { data: Record<string, any>[] | null; error: any } = eventsPrimaryRes as any;
@@ -1147,6 +1153,7 @@ app.get('/api/bootstrap', async (req, res) => {
           read: false,
           link: n.link || undefined,
         })),
+        polls: pollsBundle.polls,
         payments: (paymentsRes.data || []).map((p: Record<string, any>) => ({
           id: p.id,
           label: p.label,
@@ -1640,6 +1647,12 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
   });
 
   invalidateBootstrapCache();
+  await sendPushToAllSubscribers({
+    title: 'নতুন নোটিশ প্রকাশিত হয়েছে',
+    body: title,
+    url: `/notices/${id}`,
+    tag: `cksb-${notifId}`,
+  });
   const media = decodeRowImages(data);
   res.status(201).json({
     notice: {
@@ -1864,6 +1877,12 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
   });
 
   invalidateBootstrapCache();
+  await sendPushToAllSubscribers({
+    title: 'নতুন ইভেন্ট ঘোষণা',
+    body: `${title} — ${location}`,
+    url: `/events/${id}`,
+    tag: `cksb-${notifId}`,
+  });
   const media = decodeRowImages(data);
   res.status(201).json({
     event: {
@@ -2119,6 +2138,12 @@ app.post('/api/news', requireSupabase, requireStaff, async (req, res) => {
   });
 
   invalidateBootstrapCache();
+  await sendPushToAllSubscribers({
+    title: 'নতুন নিউজ প্রকাশিত হয়েছে',
+    body: title,
+    url: `/news/${id}`,
+    tag: `cksb-${notifId}`,
+  });
   const media = decodeRowImages(data);
   res.status(201).json({
     newsItem: {
@@ -2543,6 +2568,14 @@ app.post('/api/notifications', requireSupabase, requireStaff, async (req, res) =
   });
 
   invalidateBootstrapCache();
+  if (req.body?.sendPush !== false) {
+    await sendPushToAllSubscribers({
+      title,
+      body: message,
+      url: link.startsWith('/') ? link : '/notifications',
+      tag: `cksb-${id}`,
+    });
+  }
   res.status(201).json({
     notification: { id, title, message, createdAt, read: false, link: link || undefined },
   });
@@ -2933,7 +2966,11 @@ app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req
   const { data, error } = await supabase!
     .from('moderator_activities')
     .select('*')
-    .neq('entity_type', 'member_edit_request')
+    .not(
+      'entity_type',
+      'in',
+      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription")',
+    )
     .order('created_at', { ascending: false })
     .limit(200);
 
@@ -3481,6 +3518,776 @@ app.post(
   },
 );
 
+// ============================================================================
+// Web Push Notifications (Website Browser + Installed PWA)
+// ============================================================================
+
+const VAPID_SUBJECT = (process.env.VAPID_SUBJECT || '').trim() || 'mailto:contact@cirokumar.org';
+let cachedVapidKeys: { publicKey: string; privateKey: string } | null = null;
+
+async function getOrCreateVapidKeys(): Promise<{ publicKey: string; privateKey: string } | null> {
+  const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPriv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  if (envPub && envPriv) {
+    return { publicKey: envPub, privateKey: envPriv };
+  }
+  if (cachedVapidKeys) return cachedVapidKeys;
+  if (!supabase) return null;
+
+  try {
+    const { data, error } = await supabase
+      .from('push_config')
+      .select('public_key, private_key')
+      .eq('id', 1)
+      .maybeSingle();
+
+    if (!error && data?.public_key && data?.private_key) {
+      cachedVapidKeys = { publicKey: data.public_key, privateKey: data.private_key };
+      return cachedVapidKeys;
+    }
+
+    if (error && isMissingSchemaError(error)) {
+      const { data: fbRow } = await supabase
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('id', 'sys_push_vapid_v1')
+        .maybeSingle();
+      const fbData = fbRow?.after_data as { publicKey?: string; privateKey?: string } | undefined;
+      if (fbData?.publicKey && fbData?.privateKey) {
+        cachedVapidKeys = { publicKey: fbData.publicKey, privateKey: fbData.privateKey };
+        return cachedVapidKeys;
+      }
+
+      const generated = webPush.generateVAPIDKeys();
+      await supabase.from('moderator_activities').upsert({
+        id: 'sys_push_vapid_v1',
+        actor_username: 'system',
+        action: 'create',
+        entity_type: 'push_config',
+        entity_id: 'vapid',
+        summary: 'Push VAPID Config',
+        after_data: generated,
+        expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+      });
+      cachedVapidKeys = generated;
+      return cachedVapidKeys;
+    }
+
+    const generated = webPush.generateVAPIDKeys();
+    await supabase.from('push_config').upsert({
+      id: 1,
+      public_key: generated.publicKey,
+      private_key: generated.privateKey,
+    });
+    cachedVapidKeys = generated;
+    return cachedVapidKeys;
+  } catch (err) {
+    console.error('VAPID key init error:', err);
+    return null;
+  }
+}
+
+interface StoredPushSub {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  clientMode: 'browser' | 'pwa';
+  source: 'primary' | 'fallback';
+}
+
+function isValidPushEndpoint(endpoint: string): boolean {
+  try {
+    const u = new URL(endpoint);
+    return u.protocol === 'https:' && Boolean(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function listPushSubscriptions(): Promise<{
+  subs: StoredPushSub[];
+  tableReady: boolean;
+}> {
+  if (!supabase) return { subs: [], tableReady: false };
+  const { data, error } = await supabase
+    .from('push_subscriptions')
+    .select('id, endpoint, p256dh, auth, client_mode')
+    .order('created_at', { ascending: false })
+    .limit(2000);
+
+  if (!error) {
+    return {
+      tableReady: true,
+      subs: (data || []).map((r: any) => ({
+        id: r.id,
+        endpoint: r.endpoint,
+        p256dh: r.p256dh,
+        auth: r.auth,
+        clientMode: r.client_mode === 'pwa' ? 'pwa' : 'browser',
+        source: 'primary' as const,
+      })),
+    };
+  }
+
+  if (isMissingSchemaError(error)) {
+    const { data: fbRows } = await supabase
+      .from('moderator_activities')
+      .select('id, after_data')
+      .eq('entity_type', 'push_subscription')
+      .order('created_at', { ascending: false })
+      .limit(2000);
+
+    return {
+      tableReady: false,
+      subs: (fbRows || [])
+        .map((r: any): StoredPushSub | null => {
+          const d = r.after_data || {};
+          if (!d.endpoint || !d.p256dh || !d.auth) return null;
+          return {
+            id: String(r.id),
+            endpoint: String(d.endpoint),
+            p256dh: String(d.p256dh),
+            auth: String(d.auth),
+            clientMode: d.clientMode === 'pwa' ? 'pwa' : 'browser',
+            source: 'fallback',
+          };
+        })
+        .filter((x): x is StoredPushSub => x !== null),
+    };
+  }
+
+  return { subs: [], tableReady: false };
+}
+
+async function sendPushToAllSubscribers(payload: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}): Promise<{ sent: number; failed: number; removed: number }> {
+  if (!supabase) return { sent: 0, failed: 0, removed: 0 };
+  try {
+    const [keys, { subs }] = await Promise.all([
+      getOrCreateVapidKeys(),
+      listPushSubscriptions(),
+    ]);
+    if (!keys || subs.length === 0) return { sent: 0, failed: 0, removed: 0 };
+
+    webPush.setVapidDetails(VAPID_SUBJECT, keys.publicKey, keys.privateKey);
+    const jsonPayload = JSON.stringify({
+      title: payload.title,
+      body: payload.body,
+      url: payload.url || '/notifications',
+      tag: payload.tag || 'cksb-notif',
+    });
+
+    let sent = 0;
+    let failed = 0;
+    const stalePrimaryIds: string[] = [];
+    const staleFallbackIds: string[] = [];
+
+    const dispatchPromise = (async () => {
+      const BATCH_SIZE = 20;
+      for (let i = 0; i < subs.length; i += BATCH_SIZE) {
+        const batch = subs.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (sub) => {
+            try {
+              await webPush.sendNotification(
+                {
+                  endpoint: sub.endpoint,
+                  keys: { p256dh: sub.p256dh, auth: sub.auth },
+                },
+                jsonPayload,
+                { TTL: 60 * 60 * 24 },
+              );
+              sent += 1;
+            } catch (err: any) {
+              failed += 1;
+              const code = Number(err?.statusCode);
+              if (code === 404 || code === 410) {
+                if (sub.source === 'primary') stalePrimaryIds.push(sub.id);
+                else staleFallbackIds.push(sub.id);
+              }
+            }
+          }),
+        );
+      }
+
+      if (stalePrimaryIds.length > 0) {
+        await supabase!.from('push_subscriptions').delete().in('id', stalePrimaryIds);
+      }
+      if (staleFallbackIds.length > 0) {
+        await supabase!.from('moderator_activities').delete().in('id', staleFallbackIds);
+      }
+    })();
+
+    await Promise.race([
+      dispatchPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+    ]);
+
+    return {
+      sent,
+      failed,
+      removed: stalePrimaryIds.length + staleFallbackIds.length,
+    };
+  } catch (err) {
+    console.error('Push dispatch error:', err);
+    return { sent: 0, failed: 0, removed: 0 };
+  }
+}
+
+app.get('/api/push/public-key', requireSupabase, async (_req, res) => {
+  const keys = await getOrCreateVapidKeys();
+  if (!keys) {
+    res.status(503).json({ error: 'পুশ সেবা প্রস্তুত নয়' });
+    return;
+  }
+  res.json({ publicKey: keys.publicKey });
+});
+
+app.post(
+  '/api/push/subscribe',
+  requireSupabase,
+  rateLimit('push_sub', 20, 60_000),
+  async (req, res) => {
+    const b = req.body || {};
+    const endpoint = typeof b.endpoint === 'string' ? b.endpoint.trim() : '';
+    const p256dh = typeof b.keys?.p256dh === 'string' ? b.keys.p256dh.trim() : '';
+    const auth = typeof b.keys?.auth === 'string' ? b.keys.auth.trim() : '';
+    const clientMode: 'browser' | 'pwa' = b.clientMode === 'pwa' ? 'pwa' : 'browser';
+
+    if (!endpoint || !p256dh || !auth || !isValidPushEndpoint(endpoint) || endpoint.length > 1200) {
+      res.status(400).json({ error: 'অবৈধ পুশ সাবস্ক্রিপশন তথ্য' });
+      return;
+    }
+
+    const id = `psub_${crypto.createHash('sha256').update(endpoint).digest('hex').slice(0, 24)}`;
+    const userAgent = cleanText(req.headers['user-agent'], 220) || null;
+    const nowIso = new Date().toISOString();
+
+    const { error } = await supabase!.from('push_subscriptions').upsert({
+      id,
+      endpoint,
+      p256dh,
+      auth,
+      user_agent: userAgent,
+      client_mode: clientMode,
+      last_used_at: nowIso,
+    });
+
+    if (error && isMissingSchemaError(error)) {
+      const { error: fbErr } = await supabase!.from('moderator_activities').upsert({
+        id,
+        actor_username: clientMode,
+        action: 'create',
+        entity_type: 'push_subscription',
+        entity_id: id,
+        summary: 'Push Subscription',
+        after_data: { endpoint, p256dh, auth, clientMode, userAgent, updatedAt: nowIso },
+        expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+      });
+      if (fbErr) {
+        res.status(500).json({ error: 'নোটিফিকেশন সাবস্ক্রিপশন সংরক্ষণ করা যায়নি' });
+        return;
+      }
+      res.json({ ok: true, id });
+      return;
+    }
+
+    if (error) {
+      res.status(500).json({ error: 'নোটিফিকেশন সাবস্ক্রিপশন সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    res.json({ ok: true, id });
+  },
+);
+
+app.post(
+  '/api/push/unsubscribe',
+  requireSupabase,
+  rateLimit('push_sub', 20, 60_000),
+  async (req, res) => {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    if (!endpoint) {
+      res.status(400).json({ error: 'অবৈধ অনুরোধ' });
+      return;
+    }
+    const id = `psub_${crypto.createHash('sha256').update(endpoint).digest('hex').slice(0, 24)}`;
+    try {
+      await supabase!.from('push_subscriptions').delete().eq('id', id);
+    } catch {
+      // table may not exist yet
+    }
+    try {
+      await supabase!.from('moderator_activities').delete().eq('id', id);
+    } catch {
+      // ignore
+    }
+    res.json({ ok: true });
+  },
+);
+
+app.get('/api/push/stats', requireSupabase, requireStaff, async (_req, res) => {
+  const { subs, tableReady } = await listPushSubscriptions();
+  let pwaCount = 0;
+  let browserCount = 0;
+  for (const s of subs) {
+    if (s.clientMode === 'pwa') pwaCount += 1;
+    else browserCount += 1;
+  }
+  res.json({
+    total: subs.length,
+    pwaCount,
+    browserCount,
+    tableReady,
+  });
+});
+
+app.post('/api/push/test', requireSupabase, requireStaff, async (req, res) => {
+  const title = cleanText(req.body?.title, 140) || 'চিরকুমার সংঘ বাংলাদেশ';
+  const body =
+    cleanText(req.body?.body, 300) ||
+    'ওয়েবসাইট এবং অ্যাপ পুশ নোটিফিকেশন সঠিকভাবে কাজ করছে!';
+  const result = await sendPushToAllSubscribers({
+    title,
+    body,
+    url: '/notifications',
+    tag: `cksb-test-${Date.now()}`,
+  });
+  res.json({ ok: true, ...result });
+});
+
+// ============================================================================
+// Polls & Member Voting ("ভোট ও মতামত")
+// ============================================================================
+
+async function loadAllPollsWithVotes(): Promise<{ polls: any[]; schemaPending: boolean }> {
+  if (!supabase) return { polls: [], schemaPending: false };
+
+  const [pollsRes, votesRes] = await Promise.all([
+    supabase.from('polls').select('*').order('created_at', { ascending: false }).limit(100),
+    supabase.from('poll_votes').select('*').order('created_at', { ascending: false }).limit(5000),
+  ]);
+
+  let pollRows: Record<string, any>[] = [];
+  let voteRows: Record<string, any>[] = [];
+  let schemaPending = false;
+
+  if (!pollsRes.error && !votesRes.error) {
+    pollRows = (pollsRes.data || []).map((r: any) => ({
+      id: r.id,
+      question: r.question,
+      description: r.description || undefined,
+      options: Array.isArray(r.options) ? r.options : [],
+      status: r.status === 'closed' ? 'closed' : 'active',
+      closesAt: r.closes_at || undefined,
+      createdBy: r.created_by || undefined,
+      createdAt: r.created_at,
+    }));
+    voteRows = (votesRes.data || []).map((v: any) => ({
+      id: v.id,
+      pollId: v.poll_id,
+      memberId: v.member_id,
+      memberNo: v.member_no,
+      memberName: v.member_name,
+      memberArea: v.member_area || undefined,
+      optionId: v.option_id,
+      comment: v.comment || undefined,
+      createdAt: v.created_at,
+    }));
+  } else if (
+    isMissingSchemaError(pollsRes.error) ||
+    isMissingSchemaError(votesRes.error)
+  ) {
+    schemaPending = true;
+    const [fbPolls, fbVotes] = await Promise.all([
+      supabase
+        .from('moderator_activities')
+        .select('*')
+        .eq('entity_type', 'poll_record')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabase
+        .from('moderator_activities')
+        .select('*')
+        .eq('entity_type', 'poll_vote_record')
+        .order('created_at', { ascending: false })
+        .limit(5000),
+    ]);
+    pollRows = (fbPolls.data || [])
+      .map((r: any) => {
+        const d = r.after_data || {};
+        if (!d.question) return null;
+        return {
+          id: r.id,
+          question: String(d.question),
+          description: d.description ? String(d.description) : undefined,
+          options: Array.isArray(d.options) ? d.options : [],
+          status: d.status === 'closed' ? 'closed' : 'active',
+          closesAt: d.closesAt ? String(d.closesAt) : undefined,
+          createdBy: r.actor_username || undefined,
+          createdAt: r.created_at,
+        };
+      })
+      .filter(Boolean) as Record<string, any>[];
+
+    voteRows = (fbVotes.data || [])
+      .map((r: any) => {
+        const d = r.after_data || {};
+        if (!d.pollId || !d.optionId) return null;
+        return {
+          id: r.id,
+          pollId: String(d.pollId),
+          memberId: String(d.memberId || ''),
+          memberNo: String(d.memberNo || ''),
+          memberName: String(d.memberName || ''),
+          memberArea: d.memberArea ? String(d.memberArea) : undefined,
+          optionId: String(d.optionId),
+          comment: d.comment ? String(d.comment) : undefined,
+          createdAt: r.created_at,
+        };
+      })
+      .filter(Boolean) as Record<string, any>[];
+  }
+
+  const votesByPoll = new Map<string, Record<string, any>[]>();
+  for (const v of voteRows) {
+    const arr = votesByPoll.get(v.pollId) || [];
+    arr.push(v);
+    votesByPoll.set(v.pollId, arr);
+  }
+
+  const today = todayIso();
+  const polls = pollRows.map((p) => {
+    const pVotes = votesByPoll.get(p.id) || [];
+    const counts = new Map<string, number>();
+    const optionTextById = new Map<string, string>();
+    for (const opt of p.options) {
+      if (opt?.id) {
+        counts.set(String(opt.id), 0);
+        optionTextById.set(String(opt.id), String(opt.text || ''));
+      }
+    }
+    for (const v of pVotes) {
+      if (counts.has(v.optionId)) {
+        counts.set(v.optionId, (counts.get(v.optionId) || 0) + 1);
+      }
+    }
+    const isExpired = Boolean(p.closesAt && p.closesAt < today);
+    const effectiveStatus = p.status === 'closed' || isExpired ? 'closed' : 'active';
+    const comments = pVotes
+      .filter((v) => typeof v.comment === 'string' && v.comment.trim().length > 0)
+      .slice(0, 40)
+      .map((v) => ({
+        id: v.id,
+        memberName: v.memberName,
+        memberNo: v.memberNo,
+        memberArea: v.memberArea,
+        optionText: optionTextById.get(v.optionId) || '',
+        comment: v.comment.trim(),
+        createdAt: v.createdAt,
+      }));
+
+    return {
+      id: p.id,
+      question: p.question,
+      description: p.description,
+      status: effectiveStatus,
+      closesAt: p.closesAt,
+      createdBy: p.createdBy,
+      createdAt: p.createdAt,
+      totalVotes: pVotes.length,
+      options: p.options.map((opt: any) => ({
+        id: String(opt.id),
+        text: String(opt.text || ''),
+        votes: counts.get(String(opt.id)) || 0,
+      })),
+      comments,
+    };
+  });
+
+  return { polls, schemaPending };
+}
+
+app.get('/api/polls', requireSupabase, async (_req, res) => {
+  const result = await loadAllPollsWithVotes();
+  res.json(result);
+});
+
+app.post('/api/polls', requireSupabase, requireStaff, async (req, res) => {
+  const b = req.body || {};
+  const question = cleanText(b.question, 260);
+  const description = cleanText(b.description, 1000) || undefined;
+  const closesAt = cleanText(b.closesAt, 20) || undefined;
+  const rawOptions = Array.isArray(b.options) ? b.options : [];
+  const options = rawOptions
+    .map((o: any, idx: number) => ({
+      id: `opt_${idx + 1}_${crypto.randomBytes(2).toString('hex')}`,
+      text: cleanText(typeof o === 'string' ? o : o?.text, 140),
+    }))
+    .filter((o: { id: string; text: string }) => o.text.length > 0)
+    .slice(0, 8);
+
+  if (!question || options.length < 2) {
+    res.status(400).json({ error: 'প্রশ্ন এবং কমপক্ষে ২টি অপশন দিন' });
+    return;
+  }
+
+  const id = makeId('pol');
+  const actor = (res.locals.adminUser as string) || 'admin';
+  const nowIso = new Date().toISOString();
+
+  const { error } = await supabase!.from('polls').insert({
+    id,
+    question,
+    description: description || null,
+    options,
+    status: 'active',
+    closes_at: closesAt || null,
+    created_by: actor,
+    created_at: nowIso,
+  });
+
+  if (error && isMissingSchemaError(error)) {
+    const { error: fbErr } = await supabase!.from('moderator_activities').insert({
+      id,
+      actor_username: actor,
+      action: 'create',
+      entity_type: 'poll_record',
+      entity_id: id,
+      summary: question,
+      after_data: {
+        question,
+        description,
+        options,
+        status: 'active',
+        closesAt,
+      },
+      created_at: nowIso,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+    if (fbErr) {
+      res.status(500).json({ error: 'পোল তৈরি করা যায়নি' });
+      return;
+    }
+  } else if (error) {
+    res.status(500).json({ error: 'পোল তৈরি করা যায়নি' });
+    return;
+  }
+
+  const notifId = makeId('ntf');
+  await supabase!.from('notifications').insert({
+    id: notifId,
+    title: 'নতুন ভোট ও মতামত শুরু হয়েছে',
+    message: question,
+    created_at: todayIso(),
+    link: '/polls',
+  });
+
+  invalidateBootstrapCache();
+  await sendPushToAllSubscribers({
+    title: 'নতুন ভোট ও মতামত',
+    body: question,
+    url: '/polls',
+    tag: `cksb-${notifId}`,
+  });
+
+  res.status(201).json({
+    poll: {
+      id,
+      question,
+      description,
+      status: 'active',
+      closesAt,
+      createdBy: actor,
+      createdAt: nowIso,
+      totalVotes: 0,
+      options: options.map((o: { id: string; text: string }) => ({ ...o, votes: 0 })),
+      comments: [],
+    },
+  });
+});
+
+app.put('/api/polls/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const status = req.body?.status === 'closed' ? 'closed' : 'active';
+
+  const { error } = await supabase!.from('polls').update({ status }).eq('id', id);
+  if (error && isMissingSchemaError(error)) {
+    const { data: fbRow } = await supabase!
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', id)
+      .eq('entity_type', 'poll_record')
+      .maybeSingle();
+    if (!fbRow) {
+      res.status(404).json({ error: 'পোল খুঁজে পাওয়া যায়নি' });
+      return;
+    }
+    const { error: fbErr } = await supabase!
+      .from('moderator_activities')
+      .update({ after_data: { ...(fbRow.after_data || {}), status } })
+      .eq('id', id);
+    if (fbErr) {
+      res.status(500).json({ error: 'পোল আপডেট করা যায়নি' });
+      return;
+    }
+  } else if (error) {
+    res.status(500).json({ error: 'পোল আপডেট করা যায়নি' });
+    return;
+  }
+
+  invalidateBootstrapCache();
+  res.json({ ok: true, status });
+});
+
+app.delete('/api/polls/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  try {
+    await supabase!.from('poll_votes').delete().eq('poll_id', id);
+  } catch {
+    // table may not exist yet
+  }
+  const { error } = await supabase!.from('polls').delete().eq('id', id);
+  if (error && isMissingSchemaError(error)) {
+    await supabase!.from('moderator_activities').delete().eq('entity_id', id).eq('entity_type', 'poll_vote_record');
+    await supabase!.from('moderator_activities').delete().eq('id', id).eq('entity_type', 'poll_record');
+  } else if (error) {
+    res.status(500).json({ error: 'পোল মুছে ফেলা যায়নি' });
+    return;
+  }
+  invalidateBootstrapCache();
+  res.json({ ok: true });
+});
+
+app.post(
+  '/api/polls/:id/vote',
+  requireSupabase,
+  rateLimit('poll_vote', 25, 60_000),
+  async (req, res) => {
+    const pollId = cleanText(req.params.id, 80);
+    const optionId = cleanText(req.body?.optionId, 80);
+    const rawMemberNo = cleanText(req.body?.memberNo, 40).toUpperCase();
+    const comment = cleanText(req.body?.comment, 240);
+
+    if (!optionId || !rawMemberNo) {
+      res.status(400).json({ error: 'অনুগ্রহ করে একটি অপশন ও আপনার সদস্য নম্বর দিন' });
+      return;
+    }
+
+    const normalizedMemberNo = /^\d+$/.test(rawMemberNo)
+      ? `CKS-${rawMemberNo}`
+      : rawMemberNo.startsWith('CKS-')
+        ? rawMemberNo
+        : rawMemberNo;
+
+    const { data: member, error: memErr } = await supabase!
+      .from('members')
+      .select('id, member_no, name, area')
+      .ilike('member_no', normalizedMemberNo)
+      .maybeSingle();
+
+    if (memErr || !member) {
+      res.status(404).json({
+        error: `“${normalizedMemberNo}” সদস্য নম্বরটি নিবন্ধিত তালিকায় পাওয়া যায়নি`,
+      });
+      return;
+    }
+
+    const { polls } = await loadAllPollsWithVotes();
+    const targetPoll = polls.find((p) => p.id === pollId);
+    if (!targetPoll) {
+      res.status(404).json({ error: 'পোলটি খুঁজে পাওয়া যায়নি' });
+      return;
+    }
+    if (targetPoll.status !== 'active') {
+      res.status(400).json({ error: 'এই পোলটির ভোটগ্রহণ শেষ হয়েছে' });
+      return;
+    }
+    if (!targetPoll.options.some((o: any) => o.id === optionId)) {
+      res.status(400).json({ error: 'সঠিক অপশন নির্বাচন করুন' });
+      return;
+    }
+
+    const voteId = makeId('pvt');
+    const nowIso = new Date().toISOString();
+
+    const { error: voteErr } = await supabase!.from('poll_votes').insert({
+      id: voteId,
+      poll_id: pollId,
+      member_id: member.id,
+      member_no: member.member_no,
+      member_name: member.name,
+      member_area: member.area,
+      option_id: optionId,
+      comment: comment || null,
+      created_at: nowIso,
+    });
+
+    if (voteErr) {
+      if (isMissingSchemaError(voteErr)) {
+        const deterministicId = `pvt_${pollId}_${member.id}`;
+        const { data: existingFb } = await supabase!
+          .from('moderator_activities')
+          .select('id')
+          .eq('id', deterministicId)
+          .maybeSingle();
+        if (existingFb) {
+          res.status(409).json({
+            error: `${member.name} (${member.member_no}) — আপনি ইতিমধ্যে এই পোলে ভোট দিয়েছেন`,
+          });
+          return;
+        }
+        const { error: fbErr } = await supabase!.from('moderator_activities').insert({
+          id: deterministicId,
+          actor_username: member.member_no,
+          action: 'create',
+          entity_type: 'poll_vote_record',
+          entity_id: pollId,
+          summary: `${member.name} ভোট দিয়েছেন`,
+          after_data: {
+            pollId,
+            memberId: member.id,
+            memberNo: member.member_no,
+            memberName: member.name,
+            memberArea: member.area,
+            optionId,
+            comment: comment || undefined,
+          },
+          created_at: nowIso,
+          expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+        });
+        if (fbErr) {
+          res.status(500).json({ error: 'ভোট সংরক্ষণ করা যায়নি' });
+          return;
+        }
+      } else if (voteErr.code === '23505') {
+        res.status(409).json({
+          error: `${member.name} (${member.member_no}) — আপনি ইতিমধ্যে এই পোলে ভোট দিয়েছেন`,
+        });
+        return;
+      } else {
+        res.status(500).json({ error: 'ভোট সংরক্ষণ করা যায়নি' });
+        return;
+      }
+    }
+
+    invalidateBootstrapCache();
+    const updated = await loadAllPollsWithVotes();
+    const updatedPoll = updated.polls.find((p) => p.id === pollId);
+    res.status(201).json({
+      ok: true,
+      memberName: member.name,
+      memberNo: member.member_no,
+      poll: updatedPoll,
+    });
+  },
+);
+
 // Admin: Bulk import JSON backup into Supabase (Super Admin ONLY)
 app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, res) => {
   const b = req.body || {};
@@ -3972,37 +4779,73 @@ app.get('/member/:id', async (req, res, next) => {
   }
 });
 
+app.get('/polls', async (req, res, next) => {
+  try {
+    const origin = getRequestOrigin(req);
+    await serveDynamicOgSpa(req, res, {
+      title: 'ভোট ও মতামত — চিরকুমার সংঘ বাংলাদেশ',
+      description: 'সংগঠনের কার্যক্রম, ট্যুর ও গুরুত্বপূর্ণ সিদ্ধান্তে সদস্যদের মতামত ও ভোট।',
+      imageUrl: `${origin}/pwa-512x512.png?v=2`,
+      pageUrl: `${origin}/polls`,
+      type: 'website',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Start Vite dev middleware or serve static production build
 async function startServer() {
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      plugins: [
-        {
-          name: 'disable-hmr-websocket-in-middleware',
-          enforce: 'post',
-          transform(code, id) {
-            const cleanId = id.split('?')[0].replace(/\\/g, '/');
-            if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
-              return code.replace(
-                'const createWebSocketModuleRunnerTransport = (options) => {',
-                'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, async disconnect() {}, async send() {} }); const _unusedWebSocketTransport = (options) => {',
-              );
-            }
-            return null;
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        plugins: [
+          {
+            name: 'disable-hmr-websocket-in-middleware',
+            enforce: 'post',
+            transform(code, id) {
+              const cleanId = id.split('?')[0].replace(/\\/g, '/');
+              if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
+                return code.replace(
+                  'const createWebSocketModuleRunnerTransport = (options) => {',
+                  'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, async disconnect() {}, async send() {} }); const _unusedWebSocketTransport = (options) => {',
+                );
+              }
+              return null;
+            },
           },
+        ],
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+          watch: null,
         },
-      ],
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-        watch: null,
-      },
-      appType: 'spa',
+        appType: 'spa',
+      }),
+    );
+
+    vitePromise
+      .then((vite) => {
+        activeViteDevServer = vite;
+      })
+      .catch((err) => {
+        console.error('Vite middleware initialization failed:', err);
+      });
+
+    app.use(async (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const vite = await vitePromise;
+        activeViteDevServer = vite;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    activeViteDevServer = vite;
-    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -4026,7 +4869,7 @@ async function startServer() {
 }
 
 if (!process.env.VERCEL) {
-  startServer();
+  void startServer();
 }
 
 export default app;

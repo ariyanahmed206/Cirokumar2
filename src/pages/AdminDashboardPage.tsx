@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
+  BellRing,
   Calendar,
   CreditCard,
   Download,
   FileText,
   Globe,
   History,
+  Lock,
   LogOut,
   Newspaper,
   Pencil,
@@ -15,10 +17,13 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Unlock,
   Upload,
   UserCheck,
   Users,
   UsersRound,
+  Vote,
+  X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Member, PaymentAccountType, PaymentMethod, StaffRole } from '../types';
@@ -38,6 +43,7 @@ import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActi
 import { HeroSlideshowManager } from '../components/HeroSlideshowManager';
 import { MultiImagePicker } from '../components/MultiImagePicker';
 import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
+import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ASSETS } from '../data/seed';
 
 interface AdminDashboardPageProps {
@@ -50,6 +56,7 @@ type AdminTab =
   | 'notices'
   | 'events'
   | 'news'
+  | 'polls'
   | 'committees'
   | 'donations'
   | 'notifications'
@@ -68,6 +75,7 @@ const TABS: {
   { id: 'notices', label: 'নোটিশ ব্যবস্থাপনা', icon: FileText },
   { id: 'events', label: 'ইভেন্ট ব্যবস্থাপনা', icon: Calendar },
   { id: 'news', label: 'নিউজ ব্যবস্থাপনা', icon: Newspaper },
+  { id: 'polls', label: 'ভোট ও মতামত', icon: Vote },
   { id: 'committees', label: 'কমিটি ব্যবস্থাপনা', icon: UsersRound },
   { id: 'notifications', label: 'বিজ্ঞপ্তি ও বার্তা', icon: Bell },
   { id: 'donations', label: 'ডোনেশন ব্যবস্থাপনা', icon: CreditCard, adminOnly: true },
@@ -104,6 +112,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     addNotification,
     updateNotification,
     deleteNotification,
+    createPoll,
+    togglePollStatus,
+    deletePoll,
+    getPushStats,
+    sendTestPush,
     deleteContactMessage,
     updatePayment,
     updateSettings,
@@ -174,9 +187,23 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   // Payment local drafts
   const [paymentDrafts, setPaymentDrafts] = useState<Record<string, PaymentMethod>>({});
 
-  // Notification form state
+  // Notification & Push form state
   const [ntfTitle, setNtfTitle] = useState('');
   const [ntfMsg, setNtfMsg] = useState('');
+  const [ntfSendPush, setNtfSendPush] = useState(true);
+  const [pushStats, setPushStats] = useState<{
+    total: number;
+    browserCount: number;
+    pwaCount: number;
+  } | null>(null);
+  const [testingPush, setTestingPush] = useState(false);
+
+  // Poll form state
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollDesc, setPollDesc] = useState('');
+  const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
+  const [pollClosesAt, setPollClosesAt] = useState('');
+  const [savingPoll, setSavingPoll] = useState(false);
 
   // Notice inline edit state
   const [editingNoticeId, setEditingNoticeId] = useState<string | null>(null);
@@ -259,6 +286,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       setTab('members');
     }
   }, [isSuperAdmin, tab]);
+
+  useEffect(() => {
+    if (tab === 'notifications' && currentAdmin) {
+      void getPushStats().then((stats) => {
+        if (stats) setPushStats(stats);
+      });
+    }
+  }, [tab, currentAdmin, getPushStats]);
 
   if (isBootstrapping) {
     return (
@@ -376,14 +411,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
           placeholder="পেশা *"
           className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
         />
-        <input
-          type="text"
-          required
-          value={mArea}
-          onChange={(e) => setMArea(e.target.value)}
-          placeholder="এলাকা *"
-          className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
-        />
+        <div className="sm:col-span-2">
+          <BangladeshLocationPicker
+            value={mArea}
+            onChange={setMArea}
+            required
+            compact
+          />
+        </div>
         <input
           type="text"
           value={mEdu}
@@ -1772,6 +1807,241 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
               </div>
             ) : null}
 
+            {/* 3.8. Member Polls ("ভোট ও মতামত") */}
+            {tab === 'polls' ? (
+              <div className="space-y-6">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const cleanOpts = pollOptions.map((o) => o.trim()).filter(Boolean);
+                    if (!pollQuestion.trim()) {
+                      showToast('অনুগ্রহ করে ভোটের প্রশ্ন লিখুন', 'error');
+                      return;
+                    }
+                    if (cleanOpts.length < 2) {
+                      showToast('কমপক্ষে ২টি অপশন দিন', 'error');
+                      return;
+                    }
+                    setSavingPoll(true);
+                    const ok = await createPoll({
+                      question: pollQuestion.trim(),
+                      description: pollDesc.trim() || undefined,
+                      options: cleanOpts,
+                      closesAt: pollClosesAt.trim() || undefined,
+                    });
+                    setSavingPoll(false);
+                    if (!ok) return;
+                    setPollQuestion('');
+                    setPollDesc('');
+                    setPollOptions(['', '']);
+                    setPollClosesAt('');
+                    showToast('নতুন ভোট/পোল তৈরি হয়েছে ও সবাইকে নোটিফিকেশন পাঠানো হয়েছে');
+                  }}
+                  className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+                >
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">নতুন ভোট / পোল তৈরি করুন</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      সদস্যরা তাদের সদস্য নম্বর ব্যবহার করে প্রতিটি পোলে একবার ভোট ও মতামত দিতে পারবেন।
+                    </p>
+                  </div>
+
+                  <input
+                    type="text"
+                    required
+                    value={pollQuestion}
+                    onChange={(e) => setPollQuestion(e.target.value)}
+                    placeholder="ভোটের প্রশ্ন লিখুন (যেমন: আগামী শীতকালীন ট্যুর কোথায় হবে?) *"
+                    className="w-full px-3 py-2.5 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                  />
+
+                  <textarea
+                    rows={2}
+                    value={pollDesc}
+                    onChange={(e) => setPollDesc(e.target.value)}
+                    placeholder="অতিরিক্ত বিবরণ বা নির্দেশনা (ঐচ্ছিক)"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700">
+                        ভোটের অপশনসমূহ (২–৮টি) *
+                      </span>
+                      {pollOptions.length < 8 ? (
+                        <button
+                          type="button"
+                          onClick={() => setPollOptions((prev) => [...prev, ''])}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>অপশন যোগ করুন</span>
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {pollOptions.map((optVal, idx) => (
+                        <div key={idx} className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            required={idx < 2}
+                            value={optVal}
+                            onChange={(e) =>
+                              setPollOptions((prev) =>
+                                prev.map((v, i) => (i === idx ? e.target.value : v)),
+                              )
+                            }
+                            placeholder={`অপশন ${toBnDigits(idx + 1)}`}
+                            className="flex-1 px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
+                          />
+                          {pollOptions.length > 2 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPollOptions((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              aria-label="অপশন সরান"
+                              className="p-2 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-end justify-between gap-4 pt-1">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        ভোট শেষের তারিখ (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="date"
+                        value={pollClosesAt}
+                        onChange={(e) => setPollClosesAt(e.target.value)}
+                        className="px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg tabular-nums"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingPoll}
+                      className="px-5 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {savingPoll ? 'তৈরি হচ্ছে...' : 'পোল প্রকাশ করুন'}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                  <h3 className="text-base font-bold text-slate-900">
+                    সকল পোল ({toBnDigits((state.polls || []).length)})
+                  </h3>
+                  {(state.polls || []).length === 0 ? (
+                    <p className="text-sm text-slate-500">এখনও কোনো পোল তৈরি করা হয়নি</p>
+                  ) : (
+                    <div className="space-y-4">
+                      {(state.polls || []).map((poll) => (
+                        <div
+                          key={poll.id}
+                          className="rounded-lg border border-slate-200 p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                                    poll.status === 'active'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                  }`}
+                                >
+                                  {poll.status === 'active' ? 'চলমান' : 'সমাপ্ত'}
+                                </span>
+                                <span className="text-slate-500 tabular-nums">
+                                  মোট ভোট: {toBnDigits(poll.totalVotes)} · মতামত:{' '}
+                                  {toBnDigits((poll.comments || []).length)}
+                                </span>
+                              </div>
+                              <p className="text-sm sm:text-base font-bold text-slate-900">
+                                {poll.question}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextStatus =
+                                    poll.status === 'active' ? 'closed' : 'active';
+                                  const ok = await togglePollStatus(poll.id, nextStatus);
+                                  if (ok) {
+                                    showToast(
+                                      nextStatus === 'closed'
+                                        ? 'ভোট বন্ধ করা হয়েছে'
+                                        : 'ভোট পুনরায় চালু করা হয়েছে',
+                                    );
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                              >
+                                {poll.status === 'active' ? (
+                                  <>
+                                    <Lock className="w-3.5 h-3.5" />
+                                    <span>ভোট বন্ধ করুন</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Unlock className="w-3.5 h-3.5" />
+                                    <span>চালু করুন</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await deletePoll(poll.id);
+                                  if (ok) showToast('পোল মুছে ফেলা হয়েছে', 'info');
+                                }}
+                                aria-label="পোল মুছুন"
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {poll.options.map((opt) => {
+                              const pct =
+                                poll.totalVotes > 0
+                                  ? Math.round((opt.votes / poll.totalVotes) * 100)
+                                  : 0;
+                              return (
+                                <div key={opt.id} className="space-y-1">
+                                  <div className="flex justify-between text-xs text-slate-700">
+                                    <span>{opt.text}</span>
+                                    <span className="font-semibold tabular-nums">
+                                      {toBnDigits(pct)}% ({toBnDigits(opt.votes)})
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                                    <div
+                                      className="h-full bg-blue-600 rounded-full"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
             {/* 4. Committees */}
             {tab === 'committees' ? <AdminCommitteeManager /> : null}
 
@@ -1835,6 +2105,46 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             {/* 6. Notifications & Messages */}
             {tab === 'notifications' ? (
               <div className="space-y-6">
+                {/* Website Browser & Installed PWA Push Summary */}
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+                      <BellRing className="w-4 h-4 text-blue-700" />
+                      <span>ওয়েবসাইট ও অ্যাপ পুশ সাবস্ক্রাইবার</span>
+                    </h2>
+                    <p className="text-xs text-slate-700 tabular-nums">
+                      {pushStats
+                        ? `মোট সক্রিয় ডিভাইস: ${toBnDigits(pushStats.total)}টি (ওয়েবসাইট ব্রাউজার: ${toBnDigits(pushStats.browserCount)}টি · ইনস্টল করা অ্যাপ: ${toBnDigits(pushStats.pwaCount)}টি)`
+                        : 'নোটিশ, নিউজ, ইভেন্ট ও পোল প্রকাশ করলেই ওয়েবসাইট ও অ্যাপে পুশ নোটিফিকেশন চলে যাবে।'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingPush}
+                    onClick={async () => {
+                      setTestingPush(true);
+                      const res = await sendTestPush({
+                        title: 'চিরকুমার সংঘ বাংলাদেশ — টেস্ট নোটিফিকেশন',
+                        message: 'আপনার ওয়েবসাইট ও অ্যাপ পুশ নোটিফিকেশন সঠিকভাবে কাজ করছে!',
+                      });
+                      setTestingPush(false);
+                      if (!res.ok) {
+                        showToast(res.error || 'টেস্ট পুশ পাঠানো যায়নি', 'error');
+                        return;
+                      }
+                      showToast(
+                        `টেস্ট পুশ পাঠানো হয়েছে: ${toBnDigits(res.sent || 0)}/${toBnDigits(res.total || 0)} ডিভাইস`,
+                      );
+                      const fresh = await getPushStats();
+                      if (fresh) setPushStats(fresh);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer shrink-0 self-start sm:self-center"
+                  >
+                    <BellRing className="w-3.5 h-3.5" />
+                    <span>{testingPush ? 'পাঠানো হচ্ছে...' : 'টেস্ট পুশ পাঠান'}</span>
+                  </button>
+                </div>
+
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -1845,11 +2155,16 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     const ok = await addNotification({
                       title: ntfTitle.trim(),
                       message: ntfMsg.trim(),
+                      sendPush: ntfSendPush,
                     });
                     if (!ok) return;
                     setNtfTitle('');
                     setNtfMsg('');
-                    showToast('নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে');
+                    showToast(
+                      ntfSendPush
+                        ? 'নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে ও ওয়েবসাইট/অ্যাপে পুশ পাঠানো হয়েছে'
+                        : 'নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে',
+                    );
                   }}
                   className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
                 >
@@ -1870,12 +2185,23 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     placeholder="বিবরণ *"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
-                  <button
-                    type="submit"
-                    className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
-                  >
-                    প্রকাশ করুন
-                  </button>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ntfSendPush}
+                        onChange={(e) => setNtfSendPush(e.target.checked)}
+                        className="accent-blue-700"
+                      />
+                      <span>সবাইকে ওয়েবসাইট ও অ্যাপ পুশ নোটিফিকেশন পাঠান</span>
+                    </label>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                    >
+                      প্রকাশ করুন
+                    </button>
+                  </div>
                 </form>
 
                 <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">

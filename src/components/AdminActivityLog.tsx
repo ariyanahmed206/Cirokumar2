@@ -68,6 +68,60 @@ create table if not exists public.member_edit_requests (
 create index if not exists idx_member_edit_requests_status_created on public.member_edit_requests (status, created_at desc);
 alter table public.member_edit_requests enable row level security;
 grant all privileges on table public.member_edit_requests to service_role;
+
+create table if not exists public.polls (
+  id text primary key,
+  question text not null,
+  description text,
+  options jsonb not null default '[]'::jsonb,
+  status text not null default 'active' check (status in ('active', 'closed')),
+  closes_at text,
+  created_by text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.poll_votes (
+  id text primary key,
+  poll_id text not null,
+  member_id text not null,
+  member_no text not null,
+  member_name text not null,
+  member_area text,
+  option_id text not null,
+  comment text,
+  created_at timestamptz not null default now(),
+  unique (poll_id, member_id)
+);
+
+create index if not exists idx_polls_created_at on public.polls (created_at desc);
+create index if not exists idx_poll_votes_poll_id on public.poll_votes (poll_id);
+alter table public.polls enable row level security;
+alter table public.poll_votes enable row level security;
+grant all privileges on table public.polls to service_role;
+grant all privileges on table public.poll_votes to service_role;
+
+create table if not exists public.push_subscriptions (
+  id text primary key,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  user_agent text,
+  client_mode text not null default 'browser' check (client_mode in ('browser', 'pwa')),
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+
+create table if not exists public.push_config (
+  id integer primary key check (id = 1),
+  public_key text not null,
+  private_key text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.push_subscriptions enable row level security;
+alter table public.push_config enable row level security;
+grant all privileges on table public.push_subscriptions to service_role;
+grant all privileges on table public.push_config to service_role;
 notify pgrst, 'reload schema';`;
 
 const ACTION_LABEL: Record<ModeratorActionType, { text: string; color: string }> = {
@@ -87,6 +141,7 @@ const ENTITY_LABEL: Record<ModeratorEntityType, string> = {
   committee_member: 'কমিটি সদস্য',
   notification: 'বিজ্ঞপ্তি',
   contact_message: 'বার্তা',
+  poll: 'ভোট ও পোল',
 };
 
 function formatDateTimeBn(iso: string): string {

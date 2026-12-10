@@ -18,7 +18,7 @@ import {
   triggerNoticeDownload,
 } from '../utils/bengali';
 import { NoticeItem } from '../types';
-import { ResilientImage } from '../components/ResilientImage';
+import { FittedThumbnail } from '../components/ResilientImage';
 import {
   AttachmentPreviewModal,
   ImageGalleryViewer,
@@ -194,10 +194,10 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                   </div>
                   {getNoticeImages(notice).length > 0 ? (
                     <div className="relative w-full sm:w-36 aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
-                      <ResilientImage
+                      <FittedThumbnail
                         src={getNoticeImages(notice)[0]}
                         alt={notice.title}
-                        className="w-full h-full object-cover"
+                        fallbackLabel={notice.title}
                       />
                       {getNoticeImages(notice).length > 1 ? (
                         <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">

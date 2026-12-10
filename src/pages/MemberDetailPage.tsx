@@ -19,6 +19,7 @@ import { useStore } from '../context/StoreContext';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
 import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
+import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 
 interface MemberDetailPageProps {
   memberId: string;
@@ -534,14 +535,12 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
                     className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">এলাকা *</label>
-                  <input
-                    type="text"
-                    required
+                <div className="sm:col-span-2">
+                  <BangladeshLocationPicker
                     value={eArea}
-                    onChange={(e) => setEArea(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
+                    onChange={setEArea}
+                    required
+                    compact
                   />
                 </div>
                 <div>

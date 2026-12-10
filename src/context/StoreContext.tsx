@@ -10,6 +10,7 @@ import {
   NoticeItem,
   NotificationItem,
   PaymentMethod,
+  PollItem,
   SiteSettings,
   StaffAccountSummary,
   StaffRole,
@@ -73,7 +74,9 @@ interface StoreContextValue {
   bulkRemoveCommitteeMembers: (committeeId: string, memberIds: string[]) => Promise<boolean>;
 
   // Notifications
-  addNotification: (data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>) => Promise<boolean>;
+  addNotification: (
+    data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'> & { sendPush?: boolean },
+  ) => Promise<boolean>;
   updateNotification: (
     id: string,
     data: Partial<Pick<NotificationItem, 'title' | 'message'>>,
@@ -81,6 +84,27 @@ interface StoreContextValue {
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
   deleteNotification: (id: string) => Promise<boolean>;
+
+  // Polls ("ভোট ও মতামত")
+  createPoll: (data: {
+    question: string;
+    description?: string;
+    options: string[];
+    closesAt?: string;
+  }) => Promise<boolean>;
+  togglePollStatus: (id: string, nextStatus: 'active' | 'closed') => Promise<boolean>;
+  deletePoll: (id: string) => Promise<boolean>;
+  votePoll: (
+    pollId: string,
+    payload: { optionId: string; memberNo: string; comment?: string },
+  ) => Promise<{ ok: boolean; error?: string; memberName?: string; memberNo?: string }>;
+
+  // Push Notification Admin Stats & Test
+  getPushStats: () => Promise<{ total: number; browserCount: number; pwaCount: number } | null>;
+  sendTestPush: (payload?: {
+    title?: string;
+    message?: string;
+  }) => Promise<{ ok: boolean; sent?: number; failed?: number; total?: number; error?: string }>;
 
   // Payments & Settings
   updatePayment: (payment: PaymentMethod) => Promise<boolean>;
@@ -179,6 +203,7 @@ const EMPTY_BOOT_STATE: StoreState = {
   notices: [],
   news: [],
   notifications: [],
+  polls: [],
   payments: INITIAL_STORE_STATE.payments,
   contactMessages: [],
   admins: [],
@@ -211,6 +236,7 @@ function loadCachedCloudSnapshot(): { state: StoreState; hasAdmins: boolean } | 
           ...n,
           read: readIds.has(n.id),
         })),
+        polls: Array.isArray(parsed.data.polls) ? parsed.data.polls : [],
         payments:
           parsed.data.payments && parsed.data.payments.length > 0
             ? parsed.data.payments
@@ -318,6 +344,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               notices: snapshot.notices,
               news: snapshot.news,
               notifications: snapshot.notifications.slice(0, 50),
+              polls: snapshot.polls || [],
               payments: snapshot.payments,
               settings: snapshot.settings,
             },
@@ -408,6 +435,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...n,
           read: readIds.has(n.id),
         })),
+        polls: Array.isArray(body.data.polls) ? body.data.polls : [],
         payments:
           body.data.payments && body.data.payments.length > 0
             ? body.data.payments
@@ -512,6 +540,70 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshFromServer();
   }, [refreshFromServer]);
+
+  // Periodic live check (every 60s when visible) for brand-new notifications on open website/PWA
+  const knownNotifIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (isBootstrapping) return;
+    const ids = state.notifications.map((n) => n.id);
+    if (knownNotifIdsRef.current === null) {
+      knownNotifIdsRef.current = new Set(ids);
+      return;
+    }
+    const brandNew = state.notifications.filter((n) => !knownNotifIdsRef.current!.has(n.id));
+    if (brandNew.length > 0) {
+      for (const item of brandNew) knownNotifIdsRef.current.add(item.id);
+      const latest = brandNew[0];
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted'
+      ) {
+        const title = latest.title || 'চিরকুমার সংঘ বাংলাদেশ';
+        const options: NotificationOptions = {
+          body: latest.message,
+          icon: '/pwa-192x192.png?v=2',
+          badge: '/pwa-192x192.png?v=2',
+          tag: `cksb-${latest.id}`,
+          data: { url: latest.link || '/notifications' },
+        };
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker
+            .getRegistration()
+            .then((reg) => {
+              if (reg) {
+                return reg.showNotification(title, options);
+              }
+              new window.Notification(title, options);
+              return undefined;
+            })
+            .catch(() => {
+              try {
+                new window.Notification(title, options);
+              } catch {
+                // ignore
+              }
+            });
+        } else {
+          try {
+            new window.Notification(title, options);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }, [state.notifications, isBootstrapping]);
+
+  useEffect(() => {
+    if (!isCloudSynced) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshFromServer();
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [isCloudSynced, refreshFromServer]);
 
   // Persist local state only when running in offline/local fallback mode (never overwrite during initial boot)
   useEffect(() => {
@@ -1170,7 +1262,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addNotification = useCallback(
-    async (data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>): Promise<boolean> => {
+    async (
+      data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'> & { sendPush?: boolean },
+    ): Promise<boolean> => {
       if (isCloudSynced) {
         const res = await fetch('/api/notifications', {
           method: 'POST',
@@ -1187,7 +1281,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setState((prev) => ({
         ...prev,
         notifications: [
-          { ...data, id: generateId('ntf'), createdAt: getTodayIso(), read: false },
+          {
+            title: data.title,
+            message: data.message,
+            link: data.link,
+            id: generateId('ntf'),
+            createdAt: getTodayIso(),
+            read: false,
+          },
           ...prev.notifications,
         ],
       }));
@@ -1275,6 +1376,169 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return true;
     },
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const createPoll = useCallback(
+    async (data: {
+      question: string;
+      description?: string;
+      options: string[];
+      closesAt?: string;
+    }): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch('/api/polls', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'পোল তৈরি করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      const created: PollItem = {
+        id: generateId('pol'),
+        question: data.question,
+        description: data.description,
+        status: 'active',
+        closesAt: data.closesAt,
+        createdAt: new Date().toISOString(),
+        totalVotes: 0,
+        options: data.options.map((text, idx) => ({ id: `opt_${idx + 1}`, text, votes: 0 })),
+        comments: [],
+      };
+      setState((prev) => ({
+        ...prev,
+        polls: [created, ...(prev.polls || [])],
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const togglePollStatus = useCallback(
+    async (id: string, nextStatus: 'active' | 'closed'): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/polls/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify({ status: nextStatus }),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'পোল আপডেট করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        polls: (prev.polls || []).map((p) => (p.id === id ? { ...p, status: nextStatus } : p)),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const deletePoll = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/polls/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'পোল মুছে ফেলা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      setState((prev) => ({
+        ...prev,
+        polls: (prev.polls || []).filter((p) => p.id !== id),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const votePoll = useCallback(
+    async (
+      pollId: string,
+      payload: { optionId: string; memberNo: string; comment?: string },
+    ): Promise<{ ok: boolean; error?: string; memberName?: string; memberNo?: string }> => {
+      if (isCloudSynced) {
+        try {
+          const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}/vote`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            return { ok: false, error: body.error || 'ভোট দেওয়া যায়নি' };
+          }
+          if (body.poll) {
+            const updatedPoll = body.poll as PollItem;
+            const next = {
+              ...stateRef.current,
+              polls: (stateRef.current.polls || []).map((p) =>
+                p.id === pollId ? updatedPoll : p,
+              ),
+            };
+            stateRef.current = next;
+            setState(next);
+          }
+          void refreshFromServer();
+          return {
+            ok: true,
+            memberName: body.memberName,
+            memberNo: body.memberNo,
+          };
+        } catch {
+          return { ok: false, error: 'নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন' };
+        }
+      }
+      const member = stateRef.current.members.find(
+        (m) => m.memberNo.toUpperCase() === payload.memberNo.trim().toUpperCase(),
+      );
+      if (!member) {
+        return { ok: false, error: 'সদস্য নম্বরটি পাওয়া যায়নি' };
+      }
+      setState((prev) => ({
+        ...prev,
+        polls: (prev.polls || []).map((p) => {
+          if (p.id !== pollId) return p;
+          const opt = p.options.find((o) => o.id === payload.optionId);
+          return {
+            ...p,
+            totalVotes: p.totalVotes + 1,
+            options: p.options.map((o) =>
+              o.id === payload.optionId ? { ...o, votes: o.votes + 1 } : o,
+            ),
+            comments: payload.comment?.trim()
+              ? [
+                  {
+                    id: generateId('cmt'),
+                    memberName: member.name,
+                    memberNo: member.memberNo,
+                    memberArea: member.area,
+                    optionText: opt?.text || '',
+                    comment: payload.comment.trim(),
+                    createdAt: new Date().toISOString(),
+                  },
+                  ...(p.comments || []),
+                ]
+              : p.comments,
+          };
+        }),
+      }));
+      return { ok: true, memberName: member.name, memberNo: member.memberNo };
+    },
+    [isCloudSynced, refreshFromServer],
   );
 
   const updatePayment = useCallback(
@@ -1880,6 +2144,58 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshFromServer],
   );
 
+  const getPushStats = useCallback(async (): Promise<{
+    total: number;
+    browserCount: number;
+    pwaCount: number;
+  } | null> => {
+    if (!isCloudSynced) return { total: 0, browserCount: 0, pwaCount: 0 };
+    try {
+      const res = await fetch('/api/push/stats', { headers: authHeaders() });
+      if (!res.ok) return null;
+      const body = await res.json().catch(() => null);
+      if (!body) return null;
+      return {
+        total: Number(body.total) || 0,
+        browserCount: Number(body.browserCount) || 0,
+        pwaCount: Number(body.pwaCount) || 0,
+      };
+    } catch {
+      return null;
+    }
+  }, [isCloudSynced, authHeaders]);
+
+  const sendTestPush = useCallback(
+    async (payload?: {
+      title?: string;
+      message?: string;
+    }): Promise<{ ok: boolean; sent?: number; failed?: number; total?: number; error?: string }> => {
+      if (!isCloudSynced) {
+        return { ok: false, error: 'অফলাইন মোডে পুশ পাঠানো সম্ভব নয়' };
+      }
+      try {
+        const res = await fetch('/api/push/test', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(payload || {}),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: body.error || 'টেস্ট পুশ পাঠানো যায়নি' };
+        }
+        return {
+          ok: true,
+          sent: Number(body.sent) || 0,
+          failed: Number(body.failed) || 0,
+          total: Number(body.total) || 0,
+        };
+      } catch {
+        return { ok: false, error: 'নেটওয়ার্ক ত্রুটি' };
+      }
+    },
+    [isCloudSynced, authHeaders],
+  );
+
   const resetAllData = useCallback(() => {
     setState((prev) => ({
       ...INITIAL_STORE_STATE,
@@ -1928,6 +2244,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         markNotificationRead,
         markAllNotificationsRead,
         deleteNotification,
+        createPoll,
+        togglePollStatus,
+        deletePoll,
+        votePoll,
+        getPushStats,
+        sendTestPush,
         updatePayment,
         updateSettings,
         submitContactMessage,

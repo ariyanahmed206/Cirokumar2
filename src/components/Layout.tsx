@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUp, CheckCircle2, Download, Menu, X, AlertCircle, Info } from 'lucide-react';
+import { ArrowUp, Bell, CheckCircle2, Download, Menu, X, AlertCircle, Info } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { toBnDigits } from '../utils/bengali';
@@ -19,12 +19,14 @@ const PRIMARY_NAV = [
   { label: 'ইভেন্ট', path: '/events' },
   { label: 'নোটিশ', path: '/notices' },
   { label: 'নিউজ', path: '/news' },
+  { label: 'ভোট', path: '/polls' },
 ];
 
 const ALL_NAV_MOBILE = [
   { label: 'হোম', path: '/' },
   { label: 'নিউজ', path: '/news' },
   { label: 'সদস্য প্রোফাইল', path: '/members' },
+  { label: 'ভোট ও মতামত', path: '/polls' },
   { label: 'বায়োডাটা জমা দিন', path: '/biodata' },
   { label: 'কমিটি', path: '/committees' },
   { label: 'ইভেন্ট', path: '/events' },
@@ -106,9 +108,23 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
             })}
           </nav>
 
-          {/* Zone 3: PWA install (hidden automatically if installed) + primary action + mobile menu */}
-          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+          {/* Zone 3: PWA install (hidden automatically if installed) + desktop bell + primary action + mobile menu */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <PWAInstallButton variant="header" className="min-h-[36px] sm:min-h-[40px]" />
+            <button
+              type="button"
+              onClick={() => navigate('/notifications')}
+              aria-label="বিজ্ঞপ্তি"
+              title="বিজ্ঞপ্তি"
+              className="hidden sm:inline-flex relative items-center justify-center w-10 h-10 rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadCount > 0 ? (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {unreadCount > 9 ? '৯+' : toBnDigits(unreadCount)}
+                </span>
+              ) : null}
+            </button>
             <button
               type="button"
               onClick={() => navigate('/biodata')}
@@ -251,6 +267,11 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
                 <li>
                   <a href="/biodata" onClick={(e) => handleLinkClick(e, '/biodata')} className="hover:text-slate-900 hover:underline">
                     বায়োডাটা জমা দিন
+                  </a>
+                </li>
+                <li>
+                  <a href="/polls" onClick={(e) => handleLinkClick(e, '/polls')} className="hover:text-slate-900 hover:underline">
+                    ভোট ও মতামত
                   </a>
                 </li>
                 <li>

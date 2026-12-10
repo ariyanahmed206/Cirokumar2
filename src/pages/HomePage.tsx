@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -9,16 +9,23 @@ import {
   Eye,
   MapPin,
   Share2,
+  Vote,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ASSETS, OFFICIAL_SLOGANS, ORGANIZATION_RULES } from '../data/seed';
 import {
+  BD_DIVISIONS,
+  getDistrictsForDivision,
+  getUpazilasForDistrict,
+  parseMemberLocation,
+} from '../data/bdLocations';
+import {
   formatBnDate,
   toBnDigits,
-  triggerImageDownload,
   triggerNoticeDownload,
 } from '../utils/bengali';
-import { ResilientImage } from '../components/ResilientImage';
+import { FittedThumbnail, ResilientImage } from '../components/ResilientImage';
+import { PushNotificationCard } from '../components/PushNotificationCard';
 import {
   AttachmentPreviewModal,
   ImageGalleryViewer,
@@ -62,6 +69,63 @@ export function HomePage({ navigate }: HomePageProps) {
     return () => window.clearInterval(timer);
   }, [heroSlides.length]);
 
+  const [selectedDiv, setSelectedDiv] = useState<string>('');
+  const [selectedDist, setSelectedDist] = useState<string>('');
+
+  const parsedMemberLocations = useMemo(
+    () => state.members.map((m) => parseMemberLocation(m.area)),
+    [state.members],
+  );
+
+  const divisionStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    BD_DIVISIONS.forEach((d) => counts.set(d.name, 0));
+    parsedMemberLocations.forEach((loc) => {
+      if (loc.division) {
+        counts.set(loc.division, (counts.get(loc.division) || 0) + 1);
+      }
+    });
+    return BD_DIVISIONS.map((d) => ({
+      name: d.name,
+      count: counts.get(d.name) || 0,
+    })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [parsedMemberLocations]);
+
+  const districtStats = useMemo(() => {
+    if (!selectedDiv) return [];
+    const list = getDistrictsForDivision(selectedDiv);
+    const counts = new Map<string, number>();
+    list.forEach((d) => counts.set(d.name, 0));
+    parsedMemberLocations.forEach((loc) => {
+      if (loc.division === selectedDiv && loc.district) {
+        counts.set(loc.district, (counts.get(loc.district) || 0) + 1);
+      }
+    });
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [parsedMemberLocations, selectedDiv]);
+
+  const upazilaStats = useMemo(() => {
+    if (!selectedDiv || !selectedDist) return [];
+    const list = getUpazilasForDistrict(selectedDiv, selectedDist);
+    const counts = new Map<string, number>();
+    list.forEach((u) => counts.set(u, 0));
+    parsedMemberLocations.forEach((loc) => {
+      if (loc.district === selectedDist && loc.upazila) {
+        counts.set(loc.upazila, (counts.get(loc.upazila) || 0) + 1);
+      }
+    });
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [parsedMemberLocations, selectedDiv, selectedDist]);
+
+  const activePolls = useMemo(
+    () => (state.polls || []).filter((p) => p.status === 'active').slice(0, 2),
+    [state.polls],
+  );
+
   const recentEvents = state.events.slice(0, 3);
   const recentNotices = state.notices.slice(0, 3);
   const recentNews = (state.news || []).slice(0, 3);
@@ -82,6 +146,9 @@ export function HomePage({ navigate }: HomePageProps) {
 
   return (
     <div>
+      {/* Browser & PWA Push Notification Opt-in Banner */}
+      <PushNotificationCard compact dismissKey="cksb_hide_push_banner_v1" />
+
       {/* Hero Section — Balanced 2-column split */}
       <section className="border-b border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 lg:py-20">
@@ -258,6 +325,226 @@ export function HomePage({ navigate }: HomePageProps) {
         </div>
       </section>
 
+      {/* Division, District & Upazila Member Network Stats */}
+      <section className="py-12 lg:py-16 bg-slate-50/70 border-b border-slate-200">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-blue-700 mb-1.5">সারাদেশব্যাপী পরিসংখ্যান</p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                বিভাগ, জেলা ও উপজেলা ভিত্তিক সদস্য
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/members')}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:underline cursor-pointer self-start sm:self-auto"
+            >
+              <span>সকল এলাকার সদস্য দেখুন</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* 8 Division Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
+            {divisionStats.map((div) => {
+              const active = selectedDiv === div.name;
+              return (
+                <button
+                  key={div.name}
+                  type="button"
+                  onClick={() => {
+                    if (active) {
+                      setSelectedDiv('');
+                      setSelectedDist('');
+                    } else {
+                      setSelectedDiv(div.name);
+                      setSelectedDist('');
+                    }
+                  }}
+                  className={`rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                    active
+                      ? 'bg-blue-700 text-white border-blue-700 shadow-xs'
+                      : 'bg-white text-slate-900 border-slate-200 hover:border-blue-300'
+                  }`}
+                >
+                  <p className={`text-xs font-semibold truncate ${active ? 'text-blue-100' : 'text-slate-600'}`}>
+                    {div.name}
+                  </p>
+                  <p className="text-xl font-bold mt-1 tabular-nums">
+                    {isBootstrapping ? '…' : toBnDigits(div.count)}
+                  </p>
+                  <p className={`text-[11px] mt-0.5 ${active ? 'text-blue-100' : 'text-slate-500'}`}>
+                    জন সদস্য
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* District drill-down when a Division is selected */}
+          {selectedDiv ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-bold text-slate-900">
+                  {selectedDiv} বিভাগের জেলাসমূহ (জেলায় ক্লিক করে উপজেলা দেখুন)
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(`/members?division=${encodeURIComponent(selectedDiv)}`)
+                  }
+                  className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                >
+                  {selectedDiv} বিভাগের সদস্য দেখুন →
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {districtStats.map((dist) => {
+                  const isDistActive = selectedDist === dist.name;
+                  return (
+                    <button
+                      key={dist.name}
+                      type="button"
+                      onClick={() => setSelectedDist(isDistActive ? '' : dist.name)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
+                        isDistActive
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : dist.count > 0
+                            ? 'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100'
+                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {dist.name} ({toBnDigits(dist.count)})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedDist && upazilaStats.length > 0 ? (
+                <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-700">
+                      {selectedDist} জেলার উপজেলা / থানাসমূহ:
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(
+                          `/members?division=${encodeURIComponent(selectedDiv)}&district=${encodeURIComponent(selectedDist)}`,
+                        )
+                      }
+                      className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      {selectedDist} জেলার সদস্য দেখুন →
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {upazilaStats.map((upz) => (
+                      <button
+                        key={upz.name}
+                        type="button"
+                        onClick={() =>
+                          navigate(
+                            `/members?division=${encodeURIComponent(selectedDiv)}&district=${encodeURIComponent(selectedDist)}&upazila=${encodeURIComponent(upz.name)}`,
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer tabular-nums ${
+                          upz.count > 0
+                            ? 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
+                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {upz.name} ({toBnDigits(upz.count)})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </section>
+
+      {/* Active Polls Spotlight */}
+      {activePolls.length > 0 ? (
+        <section className="py-12 lg:py-14 bg-blue-50/50 border-b border-slate-200">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div>
+                <p className="text-xs font-medium text-blue-700 mb-1">সদস্যদের গণতান্ত্রিক মতামত</p>
+                <h2 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
+                  <Vote className="w-6 h-6 text-blue-700" />
+                  <span>চলমান ভোট ও মতামত</span>
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/polls')}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:underline cursor-pointer self-start sm:self-auto"
+              >
+                <span>সকল ভোট ও মতামত দেখুন</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {activePolls.map((poll) => (
+                <div
+                  key={poll.id}
+                  onClick={() => navigate('/polls')}
+                  className="rounded-xl border border-blue-200 bg-white p-5 space-y-4 hover:border-blue-400 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                      ভোট চলছে
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      মোট ভোট: {toBnDigits(poll.totalVotes)} টি
+                    </span>
+                  </div>
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                    {poll.question}
+                  </h3>
+                  <div className="space-y-2">
+                    {poll.options.slice(0, 3).map((opt) => {
+                      const pct =
+                        poll.totalVotes > 0
+                          ? Math.round((opt.votes / poll.totalVotes) * 100)
+                          : 0;
+                      return (
+                        <div key={opt.id} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs text-slate-700">
+                            <span className="font-medium truncate pr-2">{opt.text}</span>
+                            <span className="font-bold tabular-nums shrink-0">
+                              {toBnDigits(pct)}%
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className="h-full bg-blue-600 rounded-full"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                    <span className="text-slate-500">
+                      সদস্য নম্বর দিয়ে আপনার মতামত দিন
+                    </span>
+                    <span className="font-semibold text-blue-700">ভোট দিন →</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : null}
+
       {/* Recent News — Directly above Upcoming Events & Meetings */}
       <section className="py-16 lg:py-20 bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
@@ -310,11 +597,11 @@ export function HomePage({ navigate }: HomePageProps) {
                   className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
                 >
                   <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
-                    <ResilientImage
+                    <FittedThumbnail
                       src={getImages(post)[0]}
                       alt={post.title}
                       fallbackLabel={post.title}
-                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                      imgClassName="group-hover:scale-[1.02] transition-transform duration-300"
                     />
                     {getImages(post).length > 1 ? (
                       <span className="absolute bottom-2 right-2 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">
@@ -402,11 +689,11 @@ export function HomePage({ navigate }: HomePageProps) {
                   className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
                 >
                   <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
-                    <ResilientImage
+                    <FittedThumbnail
                       src={getImages(evt)[0] || ASSETS.eventMeet}
                       alt={evt.title}
                       fallbackLabel={evt.title}
-                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                      imgClassName="group-hover:scale-[1.02] transition-transform duration-300"
                     />
                     {getImages(evt).length > 1 ? (
                       <span className="absolute bottom-2 right-2 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">

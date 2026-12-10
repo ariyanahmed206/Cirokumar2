@@ -28,6 +28,9 @@ const NewsPage = lazy(() => import('./pages/NewsPage').then((m) => ({ default: m
 const NotificationsPage = lazy(() =>
   import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })),
 );
+const PollsPage = lazy(() =>
+  import('./pages/PollsPage').then((m) => ({ default: m.PollsPage })),
+);
 const DonatePage = lazy(() =>
   import('./pages/DonatePage').then((m) => ({ default: m.DonatePage })),
 );
@@ -56,8 +59,8 @@ function RouteLoadingFallback() {
 }
 
 function normalizeCleanPath(rawPath: string): string {
-  const clean = (rawPath || '/').trim();
-  const withSlash = clean.startsWith('/') ? clean : `/${clean}`;
+  const withoutQuery = (rawPath || '/').split('?')[0].trim();
+  const withSlash = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
   if (withSlash.length > 1 && withSlash.endsWith('/')) {
     return withSlash.slice(0, -1);
   }
@@ -84,6 +87,7 @@ function getTitleForPath(path: string): string {
   if (path === '/events' || path.startsWith('/events/')) return `ইভেন্ট ও সভা — ${brand}`;
   if (path === '/notices' || path.startsWith('/notices/')) return `নোটিশ বোর্ড — ${brand}`;
   if (path === '/news' || path.startsWith('/news/')) return `নিউজ — ${brand}`;
+  if (path === '/polls') return `ভোট ও মতামত — ${brand}`;
   if (path === '/notifications') return `বিজ্ঞপ্তি — ${brand}`;
   if (path === '/donate') return `ডোনেট ও সহযোগিতা — ${brand}`;
   if (path === '/contact') return `যোগাযোগ — ${brand}`;
@@ -93,10 +97,12 @@ function getTitleForPath(path: string): string {
 
 function AppRoutes() {
   const [path, setPath] = useState<string>(resolveInitialCleanPath);
+  const [search, setSearch] = useState<string>(() => window.location.search || '');
 
   useEffect(() => {
     const onPopState = () => {
       setPath(normalizeCleanPath(window.location.pathname || '/'));
+      setSearch(window.location.search || '');
       window.scrollTo({ top: 0, behavior: 'auto' });
     };
     const onHashFallback = () => {
@@ -104,6 +110,7 @@ function AppRoutes() {
         const clean = normalizeCleanPath(window.location.hash.slice(1));
         window.history.replaceState(null, '', clean);
         setPath(clean);
+        setSearch('');
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -119,19 +126,25 @@ function AppRoutes() {
   }, [path]);
 
   const navigate = useCallback((nextPath: string) => {
-    const normalized = normalizeCleanPath(nextPath);
-    if (normalizeCleanPath(window.location.pathname || '/') !== normalized) {
-      window.history.pushState(null, '', normalized);
+    const qIdx = nextPath.indexOf('?');
+    const normalizedPath = normalizeCleanPath(nextPath);
+    const nextSearch = qIdx >= 0 ? nextPath.slice(qIdx) : '';
+    const nextFullUrl = `${normalizedPath}${nextSearch}`;
+    const currentFullUrl = `${normalizeCleanPath(window.location.pathname || '/')}${window.location.search || ''}`;
+
+    if (currentFullUrl !== nextFullUrl) {
+      window.history.pushState(null, '', nextFullUrl);
       window.scrollTo({ top: 0, behavior: 'auto' });
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-    setPath(normalized);
+    setPath(normalizedPath);
+    setSearch(nextSearch);
   }, []);
 
   const renderPage = () => {
     if (path === '/') return <HomePage navigate={navigate} />;
-    if (path === '/members') return <MembersPage navigate={navigate} />;
+    if (path === '/members') return <MembersPage navigate={navigate} locationSearch={search} />;
     if (path.startsWith('/member/')) {
       const id = decodeURIComponent(path.slice('/member/'.length));
       return <MemberDetailPage memberId={id} navigate={navigate} />;
@@ -157,6 +170,7 @@ function AppRoutes() {
       const id = decodeURIComponent(path.slice('/news/'.length));
       return <NewsPage selectedNewsId={id} navigate={navigate} />;
     }
+    if (path === '/polls') return <PollsPage navigate={navigate} />;
     if (path === '/notifications') return <NotificationsPage navigate={navigate} />;
     if (path === '/donate') return <DonatePage />;
     if (path === '/contact') return <ContactPage />;

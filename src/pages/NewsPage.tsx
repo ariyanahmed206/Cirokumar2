@@ -12,7 +12,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, toBnDigits, triggerImageDownload } from '../utils/bengali';
 import { NewsItem } from '../types';
-import { ResilientImage } from '../components/ResilientImage';
+import { FittedThumbnail } from '../components/ResilientImage';
 import {
   AttachmentPreviewModal,
   ImageGalleryViewer,
@@ -159,7 +159,7 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
               <ImageGalleryViewer
                 images={getNewsImages(activeArticle)}
                 title={activeArticle.title}
-                aspectClass="max-h-[520px]"
+                aspectClass="max-h-[680px]"
                 contain={true}
                 onOpenPreview={(idx) => setPreviewState({ item: activeArticle, index: idx })}
               />
@@ -219,11 +219,11 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                     onClick={() => navigate(`/news/${encodeURIComponent(item.id)}`)}
                     className="rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
                   >
-                    <div className="aspect-[16/10] bg-slate-100">
-                      <ResilientImage
+                    <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                      <FittedThumbnail
                         src={getThumbnail(item)}
                         alt={item.title}
-                        className="w-full h-full object-cover"
+                        fallbackLabel={item.title}
                       />
                     </div>
                     <div className="p-3.5 space-y-1">
@@ -322,11 +322,11 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                 className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors cursor-pointer flex flex-col"
               >
                 <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
-                  <ResilientImage
+                  <FittedThumbnail
                     src={getThumbnail(post)}
                     alt={post.title}
                     fallbackLabel={post.title}
-                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                    imgClassName="group-hover:scale-[1.02] transition-transform duration-300"
                   />
                   {getNewsImages(post).length > 1 ? (
                     <span className="absolute bottom-2 right-2 px-2 py-0.5 text-[11px] font-bold bg-slate-900/80 text-white rounded-md tabular-nums">

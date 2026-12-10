@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { CheckCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, toBnDigits } from '../utils/bengali';
+import { PushNotificationCard } from '../components/PushNotificationCard';
 
 interface NotificationsPageProps {
   navigate: (path: string) => void;
@@ -50,6 +51,9 @@ export function NotificationsPage({ navigate }: NotificationsPageProps) {
             </button>
           ) : null}
         </div>
+
+        {/* Website Browser & Installed PWA Push Notification Toggle */}
+        <PushNotificationCard />
 
         {/* Interactive segmented filter tabs */}
         <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">

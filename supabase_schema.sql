@@ -143,6 +143,48 @@ create table if not exists public.member_edit_requests (
   review_note text
 );
 
+create table if not exists public.polls (
+  id text primary key,
+  question text not null,
+  description text,
+  options jsonb not null default '[]'::jsonb,
+  status text not null default 'active' check (status in ('active', 'closed')),
+  closes_at text,
+  created_by text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.poll_votes (
+  id text primary key,
+  poll_id text not null,
+  member_id text not null,
+  member_no text not null,
+  member_name text not null,
+  member_area text,
+  option_id text not null,
+  comment text,
+  created_at timestamptz not null default now(),
+  unique (poll_id, member_id)
+);
+
+create table if not exists public.push_subscriptions (
+  id text primary key,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  user_agent text,
+  client_mode text not null default 'browser' check (client_mode in ('browser', 'pwa')),
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+
+create table if not exists public.push_config (
+  id integer primary key check (id = 1),
+  public_key text not null,
+  private_key text not null,
+  created_at timestamptz not null default now()
+);
+
 -- Safe idempotent upgrades for existing databases
 alter table public.admins add column if not exists role text not null default 'admin';
 alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
@@ -161,6 +203,8 @@ create index if not exists idx_events_created_at on public.events (created_at de
 create index if not exists idx_news_created_at on public.news (created_at desc);
 create index if not exists idx_mod_activities_created_at on public.moderator_activities (created_at desc);
 create index if not exists idx_member_edit_requests_status_created on public.member_edit_requests (status, created_at desc);
+create index if not exists idx_polls_created_at on public.polls (created_at desc);
+create index if not exists idx_poll_votes_poll_id on public.poll_votes (poll_id);
 
 -- Enable Row Level Security (RLS) on every table.
 -- With no public anon policies, direct browser access is blocked and only
@@ -177,6 +221,10 @@ alter table public.admins enable row level security;
 alter table public.site_settings enable row level security;
 alter table public.moderator_activities enable row level security;
 alter table public.member_edit_requests enable row level security;
+alter table public.polls enable row level security;
+alter table public.poll_votes enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.push_config enable row level security;
 
 -- Seed default payment rows & site settings safely
 insert into public.payments (id, label, number, type, accent_hex) values
