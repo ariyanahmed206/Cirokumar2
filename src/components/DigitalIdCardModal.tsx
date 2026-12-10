@@ -6,7 +6,6 @@ import {
   RotateCcw,
   Share2,
   SlidersHorizontal,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -20,13 +19,6 @@ const CARD_H = 1280;
 const CIRCLE_CX = 451.5;
 const CIRCLE_CY = 485.5;
 const CIRCLE_PHOTO_R = 239.5; // Leaves crisp ~8px #0C7EA2 teal border ring matching reference card
-
-interface SmartCrop {
-  faceDetected: boolean;
-  cx: number; // 0..1000
-  cy: number; // 0..1000
-  cropScale: number; // 250..1000 relative to min(imgW, imgH)
-}
 
 interface DigitalIdCardModalProps {
   member: Member;
@@ -66,16 +58,15 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
 
   const [templateImg, setTemplateImg] = useState<HTMLImageElement | null>(null);
   const [photoImg, setPhotoImg] = useState<HTMLImageElement | null>(null);
-  const [loadingCrop, setLoadingCrop] = useState(false);
-  const [geminiActive, setGeminiActive] = useState(false);
+  const [loadingPhoto, setLoadingPhoto] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
 
-  // Crop controls (initialized by Gemini or centered upper-body default)
+  // Manual crop controls (centered upper-body default, adjustable via sliders)
   const [cx, setCx] = useState(500);
   const [cy, setCy] = useState(360);
-  const [zoom, setZoom] = useState(1.15); // 1 = full shorter side, higher = closer crop
-  const [showAdjust, setShowAdjust] = useState(false);
+  const [zoom, setZoom] = useState(1.1); // 1 = full shorter side, higher = closer crop
+  const [showAdjust, setShowAdjust] = useState(true);
 
   // Load blank card template once
   useEffect(() => {
@@ -101,54 +92,47 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const runSmartCrop = useCallback(
-    async (payload: { photoUrl?: string; photoDataUrl?: string }) => {
-      setLoadingCrop(true);
-      setStatusNote('Gemini দিয়ে ছবি ও মুখ অটো-ক্রপ করা হচ্ছে...');
-      setGeminiActive(false);
-      try {
-        const res = await fetch('/api/id-card/smart-crop', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok || !body.imageDataUrl) {
-          setStatusNote(body.error || 'ছবিটি লোড করা যায়নি — চাইলে নিজের ছবি আপলোড করুন');
-          setPhotoImg(null);
+  const loadMemberPhoto = useCallback(async (url: string) => {
+    setLoadingPhoto(true);
+    setStatusNote(null);
+    setCx(500);
+    setCy(360);
+    setZoom(1.1);
+
+    try {
+      // Load inline data URIs and same-origin assets directly first
+      if (url.startsWith('data:image/') || url.startsWith('/')) {
+        try {
+          const direct = await loadImage(url);
+          setPhotoImg(direct);
           return;
+        } catch {
+          // Fall back to CORS-safe proxy below if a /api/media redirect points cross-origin
         }
-        const loaded = await loadImage(body.imageDataUrl);
-        setPhotoImg(loaded);
-
-        if (body.usedGemini && body.crop) {
-          const c = body.crop as SmartCrop;
-          setCx(Math.round(c.cx));
-          setCy(Math.round(c.cy));
-          const computedZoom = Math.min(2.8, Math.max(1, 1000 / Math.max(280, c.cropScale)));
-          setZoom(Number(computedZoom.toFixed(2)));
-          setGeminiActive(true);
-          setStatusNote(
-            c.faceDetected
-              ? 'Gemini দিয়ে ফেস শনাক্ত করে গোল ফ্রেমে বসানো হয়েছে'
-              : 'Gemini দিয়ে ছবিটি অটো-ফ্রেম করা হয়েছে',
-          );
-        } else {
-          setCx(500);
-          setCy(360);
-          setZoom(1.1);
-          setStatusNote(body.geminiError || 'সাধারণ ক্রপ ব্যবহার করা হয়েছে');
-        }
-      } catch {
-        setStatusNote('ছবি প্রসেস করতে ত্রুটি হয়েছে — নিজের ছবি আপলোড করে চেষ্টা করুন');
-      } finally {
-        setLoadingCrop(false);
       }
-    },
-    [],
-  );
 
-  // Auto-run Gemini smart crop when modal opens for a member with a visible photo
+      const res = await fetch('/api/id-card/photo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photoUrl: url }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.imageDataUrl) {
+        setStatusNote(body.error || 'ছবিটি লোড করা যায়নি — চাইলে নিজের ছবি আপলোড করুন');
+        setPhotoImg(null);
+        return;
+      }
+      const loaded = await loadImage(body.imageDataUrl);
+      setPhotoImg(loaded);
+    } catch {
+      setStatusNote('ছবি প্রসেস করতে ত্রুটি হয়েছে — নিজের ছবি আপলোড করে চেষ্টা করুন');
+      setPhotoImg(null);
+    } finally {
+      setLoadingPhoto(false);
+    }
+  }, []);
+
+  // Load member photo directly for manual cropping when modal opens
   useEffect(() => {
     const url = member.photoVisible && member.photoUrl ? member.photoUrl.trim() : '';
     if (!url) {
@@ -156,12 +140,8 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
       setStatusNote('এই সদস্যের ছবি যুক্ত নেই — চাইলে নিচে থেকে ছবি আপলোড করতে পারেন');
       return;
     }
-    if (url.startsWith('data:image/')) {
-      runSmartCrop({ photoDataUrl: url });
-    } else {
-      runSmartCrop({ photoUrl: url });
-    }
-  }, [member.id, member.photoUrl, member.photoVisible, runSmartCrop]);
+    void loadMemberPhoto(url);
+  }, [member.id, member.photoUrl, member.photoVisible, loadMemberPhoto]);
 
   // Render high-res 904x1280 card on canvas whenever inputs change
   useEffect(() => {
@@ -410,7 +390,17 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
       return;
     }
     if (uploadRef.current) uploadRef.current.value = '';
-    await runSmartCrop({ photoDataUrl: res.dataUrl });
+    try {
+      const loaded = await loadImage(res.dataUrl);
+      setPhotoImg(loaded);
+      setCx(500);
+      setCy(360);
+      setZoom(1.1);
+      setShowAdjust(true);
+      setStatusNote(null);
+    } catch {
+      setStatusNote('ছবি লোড করতে ত্রুটি হয়েছে');
+    }
   };
 
   return (
@@ -463,23 +453,16 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
                 className="w-full h-full block object-contain"
                 aria-label={`${member.name} এর ডিজিটাল আইডি কার্ড প্রিভিউ`}
               />
-              {loadingCrop ? (
+              {loadingPhoto ? (
                 <div className="absolute inset-0 bg-slate-950/55 flex flex-col items-center justify-center gap-2.5 text-white px-6 text-center">
                   <Loader2 className="w-7 h-7 animate-spin text-yellow-300" />
-                  <p className="text-xs font-medium">Gemini দিয়ে ছবি অটো-ক্রপ হচ্ছে...</p>
+                  <p className="text-xs font-medium">ছবি লোড হচ্ছে...</p>
                 </div>
               ) : null}
             </div>
 
             {statusNote ? (
-              <div
-                className={`px-3.5 py-2 rounded-lg text-xs flex items-center gap-2 ${
-                  geminiActive
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-slate-50 text-slate-600 border border-slate-200'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <div className="px-3.5 py-2 rounded-lg text-xs flex items-center gap-2 bg-slate-50 text-slate-600 border border-slate-200">
                 <span>{statusNote}</span>
               </div>
             ) : null}
@@ -495,7 +478,7 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
               />
               <button
                 type="button"
-                disabled={loadingCrop}
+                disabled={loadingPhoto}
                 onClick={() => uploadRef.current?.click()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
               >
@@ -578,7 +561,7 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               <button
                 type="button"
-                disabled={!templateImg || loadingCrop}
+                disabled={!templateImg || loadingPhoto}
                 onClick={handleDownloadPng}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
@@ -587,7 +570,7 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
               </button>
               <button
                 type="button"
-                disabled={!templateImg || loadingCrop}
+                disabled={!templateImg || loadingPhoto}
                 onClick={handlePrintCard}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
@@ -596,7 +579,7 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
               </button>
               <button
                 type="button"
-                disabled={!templateImg || loadingCrop}
+                disabled={!templateImg || loadingPhoto}
                 onClick={handleShareCard}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >

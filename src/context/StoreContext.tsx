@@ -869,6 +869,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'নিউজ যোগ করা যায়নি');
           return false;
         }
+        const body = await res.json().catch(() => ({}));
+        if (body.newsItem) {
+          const item = body.newsItem as NewsItem;
+          const next = {
+            ...stateRef.current,
+            news: [item, ...(stateRef.current.news || []).filter((n) => n.id !== item.id)],
+          };
+          stateRef.current = next;
+          setState(next);
+        }
         await refreshFromServer();
         return true;
       }
@@ -915,6 +925,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (!res.ok) {
           await reportAdminError(res, 'নিউজ আপডেট করা যায়নি');
           return false;
+        }
+        const body = await res.json().catch(() => ({}));
+        if (body.newsItem) {
+          const item = body.newsItem as NewsItem;
+          const next = {
+            ...stateRef.current,
+            news: (stateRef.current.news || []).map((n) => (n.id === id ? item : n)),
+          };
+          stateRef.current = next;
+          setState(next);
         }
         await refreshFromServer();
         return true;

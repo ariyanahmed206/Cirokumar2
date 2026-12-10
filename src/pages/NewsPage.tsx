@@ -10,7 +10,6 @@ import {
   User,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { ASSETS } from '../data/seed';
 import { formatBnDate, toBnDigits, triggerImageDownload } from '../utils/bengali';
 import { NewsItem } from '../types';
 import { ResilientImage } from '../components/ResilientImage';
@@ -75,7 +74,7 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
   const getNewsImages = (post: NewsItem): string[] => {
     if (post.images && post.images.length > 0) return post.images;
     if (post.imageUrl) return [post.imageUrl];
-    return [ASSETS.hero];
+    return [];
   };
 
   const getThumbnail = (post: NewsItem) => getNewsImages(post)[0];
@@ -156,13 +155,15 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
               ) : null}
             </div>
 
-            <ImageGalleryViewer
-              images={getNewsImages(activeArticle)}
-              title={activeArticle.title}
-              aspectClass="max-h-[460px]"
-              contain={false}
-              onOpenPreview={(idx) => setPreviewState({ item: activeArticle, index: idx })}
-            />
+            {getNewsImages(activeArticle).length > 0 ? (
+              <ImageGalleryViewer
+                images={getNewsImages(activeArticle)}
+                title={activeArticle.title}
+                aspectClass="max-h-[520px]"
+                contain={true}
+                onOpenPreview={(idx) => setPreviewState({ item: activeArticle, index: idx })}
+              />
+            ) : null}
 
             {/* Action toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-y border-slate-200">
@@ -175,24 +176,29 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                   <Share2 className="w-3.5 h-3.5" />
                   <span>শেয়ার করুন</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewState({ item: activeArticle, index: 0 })}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>ছবি প্রিভিউ</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    triggerImageDownload(getThumbnail(activeArticle), activeArticle.title)
-                  }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>ছবি ডাউনলোড</span>
-                </button>
+                {getNewsImages(activeArticle).length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewState({ item: activeArticle, index: 0 })}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>ছবি প্রিভিউ</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const thumb = getThumbnail(activeArticle);
+                        if (thumb) triggerImageDownload(thumb, activeArticle.title);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>ছবি ডাউনলোড</span>
+                    </button>
+                  </>
+                ) : null}
               </div>
             </div>
 

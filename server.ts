@@ -3,9 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import express, { NextFunction, Request, Response } from 'express';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -30,19 +29,6 @@ const supabase: SupabaseClient | null =
         auth: { persistSession: false, autoRefreshToken: false },
       })
     : null;
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 // --- Security Helpers ---
 
@@ -604,6 +590,9 @@ let binaryCacheBytes = 0;
 
 let eventsSelectMode: 'full' | 'no_images' | 'minimal' = 'full';
 let noticesSelectMode: 'full' | 'no_images' | 'minimal' = 'full';
+let eventsMediaMode: 'full' | 'no_images' = 'full';
+let noticesMediaMode: 'full' | 'no_images' | 'minimal' = 'full';
+let newsMediaMode: 'full' | 'no_images' | 'none' = 'full';
 
 function putBinaryCache(key: string, entry: BinaryMediaEntry) {
   if (entry.bytes > MAX_SINGLE_BINARY_CACHE_BYTES) return;
@@ -744,21 +733,26 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
   const startEpoch = cacheEpoch;
   mediaWarmupPromise = (async () => {
     try {
-      const evCols = eventsSelectMode === 'full' ? 'id, image_url, images' : 'id, image_url';
-      const ntCols = noticesSelectMode === 'full' ? 'id, image_url, images' : 'id, image_url';
+      const evCols = eventsMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
+      const ntCols = noticesMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
+      const nwCols = newsMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
 
-      const [membersRes, eventsPrimaryRes, noticesPrimaryRes, newsRes, settingsRes] =
+      const [membersRes, eventsPrimaryRes, noticesPrimaryRes, newsPrimaryRes, settingsRes] =
         await Promise.all([
           supabase!.from('members').select('id, photo_url, photo_visible').limit(2000),
           supabase!.from('events').select(evCols).limit(200),
-          supabase!.from('notices').select(ntCols).limit(300),
-          supabase!.from('news').select('id, image_url, images').limit(200),
+          noticesMediaMode === 'minimal'
+            ? Promise.resolve({ data: [], error: null })
+            : supabase!.from('notices').select(ntCols).limit(300),
+          newsMediaMode === 'none'
+            ? Promise.resolve({ data: [], error: null })
+            : supabase!.from('news').select(nwCols).limit(200),
           supabase!.from('site_settings').select('logo_url, hero_images').eq('id', 1).maybeSingle(),
         ]);
 
       let eventsRows: Record<string, any>[] = [];
       if (eventsPrimaryRes.error && isMissingSchemaError(eventsPrimaryRes.error)) {
-        eventsSelectMode = 'no_images';
+        eventsMediaMode = 'no_images';
         const fb = await supabase!.from('events').select('id, image_url').limit(200);
         eventsRows = fb.data || [];
       } else {
@@ -767,18 +761,29 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
 
       let noticesRows: Record<string, any>[] = [];
       if (noticesPrimaryRes.error && isMissingSchemaError(noticesPrimaryRes.error)) {
-        noticesSelectMode = 'no_images';
+        noticesMediaMode = 'no_images';
         const fb = await supabase!.from('notices').select('id, image_url').limit(300);
         if (!fb.error) {
           noticesRows = fb.data || [];
         } else if (isMissingSchemaError(fb.error)) {
-          noticesSelectMode = 'minimal';
+          noticesMediaMode = 'minimal';
         }
       } else {
         noticesRows = noticesPrimaryRes.data || [];
       }
 
-      const newsRows: Record<string, any>[] = newsRes.error ? [] : newsRes.data || [];
+      let newsRows: Record<string, any>[] = [];
+      if (newsPrimaryRes.error && isMissingSchemaError(newsPrimaryRes.error)) {
+        newsMediaMode = 'no_images';
+        const fb = await supabase!.from('news').select('id, image_url').limit(200);
+        if (!fb.error) {
+          newsRows = fb.data || [];
+        } else if (isMissingSchemaError(fb.error)) {
+          newsMediaMode = 'none';
+        }
+      } else if (!newsPrimaryRes.error) {
+        newsRows = newsPrimaryRes.data || [];
+      }
 
       if (cacheEpoch !== startEpoch) {
         return null;
@@ -3565,7 +3570,7 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
   }
 });
 
-// Digital ID Card: CORS-safe image proxy + Gemini smart face crop
+// Digital ID Card: CORS-safe image proxy for manual cropping on canvas
 function isBlockedHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
   if (
@@ -3589,13 +3594,12 @@ function isBlockedHost(hostname: string): boolean {
   return false;
 }
 
-app.post('/api/id-card/smart-crop', rateLimit('idcrop', 30, 60_000), async (req, res) => {
+app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res) => {
   const rawPhotoUrl = typeof req.body?.photoUrl === 'string' ? req.body.photoUrl.trim() : '';
-  const rawDataUrl = typeof req.body?.photoDataUrl === 'string' ? req.body.photoDataUrl.trim() : '';
 
   let effectivePhotoUrl = rawPhotoUrl;
   const mediaMemberMatch = rawPhotoUrl.match(/(?:^|https?:\/\/[^/]+)\/api\/media\/member\/([^/?#]+)/i);
-  if (!rawDataUrl && mediaMemberMatch && supabase) {
+  if (mediaMemberMatch && supabase) {
     const mId = decodeURIComponent(mediaMemberMatch[1]);
     const { data: mem } = await supabase
       .from('members')
@@ -3616,144 +3620,65 @@ app.post('/api/id-card/smart-crop', rateLimit('idcrop', 30, 60_000), async (req,
     effectivePhotoUrl = String(mem.photo_url).trim();
   }
 
-  let mimeType = '';
-  let base64Data = '';
-
-  const inlineSource = rawDataUrl || (effectivePhotoUrl.startsWith('data:image/') ? effectivePhotoUrl : '');
-  if (inlineSource) {
-    const match = inlineSource.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
-    if (!match || inlineSource.length > 8_000_000) {
+  if (effectivePhotoUrl.startsWith('data:image/')) {
+    const match = effectivePhotoUrl.match(
+      /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i,
+    );
+    if (!match || effectivePhotoUrl.length > 8_000_000) {
       res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয় বা ফাইলটি অনেক বড়' });
       return;
     }
-    mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-    base64Data = match[2];
-  } else if (effectivePhotoUrl) {
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(effectivePhotoUrl);
-    } catch {
-      res.status(400).json({ error: 'ছবির লিংকটি সঠিক নয়' });
-      return;
-    }
-    if ((parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') || isBlockedHost(parsedUrl.hostname)) {
-      res.status(400).json({ error: 'অননুমোদিত ছবির লিংক' });
-      return;
-    }
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12_000);
-      const imgRes = await fetch(parsedUrl.toString(), {
-        signal: controller.signal,
-        headers: { Accept: 'image/*' },
-      });
-      clearTimeout(timer);
-      if (!imgRes.ok) {
-        res.status(422).json({ error: 'সদস্যের ছবিটি লোড করা যায়নি' });
-        return;
-      }
-      const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!ct.startsWith('image/')) {
-        res.status(422).json({ error: 'লিংকটি কোনো বৈধ ছবি নয়' });
-        return;
-      }
-      const arrayBuf = await imgRes.arrayBuffer();
-      if (arrayBuf.byteLength > 8 * 1024 * 1024) {
-        res.status(413).json({ error: 'ছবির আকার ৮ এমবি-র বেশি' });
-        return;
-      }
-      mimeType = ct === 'image/jpg' ? 'image/jpeg' : ct;
-      base64Data = Buffer.from(arrayBuf).toString('base64');
-    } catch {
-      res.status(422).json({ error: 'সদস্যের ছবিটি ডাউনলোড করতে সময় শেষ হয়েছে বা ত্রুটি হয়েছে' });
-      return;
-    }
-  } else {
+    res.json({ imageDataUrl: effectivePhotoUrl });
+    return;
+  }
+
+  if (!effectivePhotoUrl) {
     res.status(400).json({ error: 'কোনো ছবি পাওয়া যায়নি' });
     return;
   }
 
-  const imageDataUrl = `data:${mimeType};base64,${base64Data}`;
-  const ai = getGeminiClient();
-  if (!ai) {
-    res.json({
-      imageDataUrl,
-      usedGemini: false,
-      crop: null,
-      geminiError: 'সার্ভারে GEMINI_API_KEY যুক্ত নেই — সাধারণ ক্রপ ব্যবহার করা হয়েছে',
-    });
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(effectivePhotoUrl);
+  } catch {
+    res.status(400).json({ error: 'ছবির লিংকটি সঠিক নয়' });
+    return;
+  }
+  if (
+    (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
+    isBlockedHost(parsedUrl.hostname)
+  ) {
+    res.status(400).json({ error: 'অননুমোদিত ছবির লিংক' });
     return;
   }
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType,
-              data: base64Data,
-            },
-          },
-          {
-            text:
-              'Locate the main person in this photo for a circular digital ID card portrait frame. ' +
-              'Return normalized 0-1000 coordinates for the ideal square crop that centers the person face nicely inside a circle, ' +
-              'keeping the full head (with comfortable headroom above the hair) and upper shoulders/chest visible. ' +
-              'cx is horizontal center (0=left, 1000=right), cy is vertical center (0=top, 1000=bottom), ' +
-              'and cropScale is the square crop side length relative to the shorter side of the image (250 to 1000; smaller zooms closer to the face).',
-          },
-        ],
-      },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            faceDetected: { type: Type.BOOLEAN },
-            cx: { type: Type.NUMBER, description: 'Horizontal center 0-1000' },
-            cy: { type: Type.NUMBER, description: 'Vertical center 0-1000' },
-            cropScale: {
-              type: Type.NUMBER,
-              description: 'Square side length relative to min(width, height), 250-1000',
-            },
-          },
-          required: ['faceDetected', 'cx', 'cy', 'cropScale'],
-        },
-      },
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const imgRes = await fetch(parsedUrl.toString(), {
+      signal: controller.signal,
+      headers: { Accept: 'image/*' },
     });
-
-    const rawText = (response.text ?? '').trim();
-    const parsed = JSON.parse(rawText) as {
-      faceDetected?: boolean;
-      cx?: number;
-      cy?: number;
-      cropScale?: number;
-    };
-    const cx = Math.min(950, Math.max(50, Number(parsed.cx) || 500));
-    const cy = Math.min(950, Math.max(50, Number(parsed.cy) || 350));
-    const cropScale = Math.min(1000, Math.max(250, Number(parsed.cropScale) || 800));
-
-    res.json({
-      imageDataUrl,
-      usedGemini: true,
-      crop: {
-        faceDetected: Boolean(parsed.faceDetected),
-        cx,
-        cy,
-        cropScale,
-      },
-    });
-  } catch (err: any) {
-    console.error('Gemini smart-crop error:', err?.message || err);
-    res.json({
-      imageDataUrl,
-      usedGemini: false,
-      crop: null,
-      geminiError: 'Gemini অটো-ক্রপ এই মুহূর্তে করা যায়নি — ম্যানুয়ালি অ্যাডজাস্ট করে ডাউনলোড করুন',
-    });
+    clearTimeout(timer);
+    if (!imgRes.ok) {
+      res.status(422).json({ error: 'সদস্যের ছবিটি লোড করা যায়নি' });
+      return;
+    }
+    const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!ct.startsWith('image/')) {
+      res.status(422).json({ error: 'লিংকটি কোনো বৈধ ছবি নয়' });
+      return;
+    }
+    const arrayBuf = await imgRes.arrayBuffer();
+    if (arrayBuf.byteLength > 8 * 1024 * 1024) {
+      res.status(413).json({ error: 'ছবির আকার ৮ এমবি-র বেশি' });
+      return;
+    }
+    const mimeType = ct === 'image/jpg' ? 'image/jpeg' : ct;
+    const base64Data = Buffer.from(arrayBuf).toString('base64');
+    res.json({ imageDataUrl: `data:${mimeType};base64,${base64Data}` });
+  } catch {
+    res.status(422).json({ error: 'সদস্যের ছবিটি ডাউনলোড করতে সময় শেষ হয়েছে বা ত্রুটি হয়েছে' });
   }
 });
 
@@ -4081,7 +4006,11 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('/{*path}', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);

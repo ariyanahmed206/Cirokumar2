@@ -311,7 +311,7 @@ export function HomePage({ navigate }: HomePageProps) {
                 >
                   <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
                     <ResilientImage
-                      src={getImages(post)[0] || ASSETS.hero}
+                      src={getImages(post)[0]}
                       alt={post.title}
                       fallbackLabel={post.title}
                       className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
