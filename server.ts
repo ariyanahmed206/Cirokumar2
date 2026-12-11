@@ -537,7 +537,16 @@ async function computeNextMemberNo(client: SupabaseClient): Promise<string> {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '12mb' }));
+app.use(
+  express.json({
+    limit: '12mb',
+    verify: (req: any, _res, buf) => {
+      if (typeof req.originalUrl === 'string' && req.originalUrl.startsWith('/api/facebook/webhook')) {
+        req.rawBody = buf;
+      }
+    },
+  }),
+);
 
 // --- Fast Bootstrap Cache, Async Media Manifest & RAM Binary Cache ---
 
@@ -3050,7 +3059,7 @@ app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req
     .not(
       'entity_type',
       'in',
-      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription")',
+      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config")',
     )
     .order('created_at', { ascending: false })
     .limit(200);
@@ -4750,6 +4759,1114 @@ app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res)
   res.json({
     imageDataUrl: `data:${fetched.entry.contentType};base64,${fetched.entry.buf.toString('base64')}`,
   });
+});
+
+// --- Persistent Live Chat & Two-Way Facebook Page Messenger Bridge ---
+
+const FB_PAGE_ACCESS_TOKEN = (process.env.FB_PAGE_ACCESS_TOKEN || '').trim();
+const FB_VERIFY_TOKEN = (process.env.FB_VERIFY_TOKEN || '').trim();
+const FB_APP_SECRET = (process.env.FB_APP_SECRET || '').trim();
+const FB_ENV_ADMIN_PSID = (process.env.FB_ADMIN_PSID || '').trim();
+const FB_GRAPH_BASE = 'https://graph.facebook.com/v21.0';
+
+const recentSentFbMids = new Set<string>();
+function rememberSentFbMid(mid: string | undefined) {
+  if (!mid) return;
+  recentSentFbMids.add(mid);
+  if (recentSentFbMids.size > 500) {
+    const first = recentSentFbMids.values().next().value;
+    if (first) recentSentFbMids.delete(first);
+  }
+}
+
+interface StoredChatThread {
+  id: string;
+  shortCode: string;
+  visitorTokenHash: string;
+  visitorName: string;
+  visitorPhone?: string;
+  source: 'website' | 'messenger';
+  fbPsid?: string;
+  status: 'open' | 'closed';
+  lastMessage: string;
+  lastSender: 'visitor' | 'admin' | 'facebook';
+  unreadByAdmin: number;
+  unreadByVisitor: number;
+  createdAt: string;
+  updatedAt: string;
+  storage: 'primary' | 'fallback';
+}
+
+interface StoredChatMessage {
+  id: string;
+  threadId: string;
+  sender: 'visitor' | 'admin' | 'facebook';
+  senderName: string;
+  text: string;
+  fbMid?: string;
+  createdAt: string;
+}
+
+interface StoredFbConfig {
+  adminPsid?: string;
+  pageName?: string;
+  linkCode?: string;
+  linkCodeExpiresAt?: string;
+  lastWebhookAt?: string;
+  lastForwardedAt?: string;
+  lastError?: string;
+}
+
+function hashVisitorToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function isValidVisitorToken(token: unknown): token is string {
+  return typeof token === 'string' && /^[a-f0-9]{48}$/.test(token);
+}
+
+function toPublicChatThread(t: StoredChatThread) {
+  return {
+    id: t.id,
+    shortCode: t.shortCode,
+    visitorName: t.visitorName,
+    visitorPhone: t.visitorPhone,
+    source: t.source,
+    status: t.status,
+    lastMessage: t.lastMessage,
+    lastSender: t.lastSender,
+    unreadByAdmin: t.unreadByAdmin,
+    unreadByVisitor: t.unreadByVisitor,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+  };
+}
+
+function mapChatThreadRow(r: any): StoredChatThread {
+  return {
+    id: String(r.id),
+    shortCode: String(r.short_code || '101'),
+    visitorTokenHash: String(r.visitor_token_hash || ''),
+    visitorName: String(r.visitor_name || 'অতিথি'),
+    visitorPhone: r.visitor_phone ? String(r.visitor_phone) : undefined,
+    source: r.source === 'messenger' ? 'messenger' : 'website',
+    fbPsid: r.fb_psid ? String(r.fb_psid) : undefined,
+    status: r.status === 'closed' ? 'closed' : 'open',
+    lastMessage: String(r.last_message || ''),
+    lastSender:
+      r.last_sender === 'admin' || r.last_sender === 'facebook' ? r.last_sender : 'visitor',
+    unreadByAdmin: Number(r.unread_by_admin) || 0,
+    unreadByVisitor: Number(r.unread_by_visitor) || 0,
+    createdAt: String(r.created_at || new Date().toISOString()),
+    updatedAt: String(r.updated_at || r.created_at || new Date().toISOString()),
+    storage: 'primary',
+  };
+}
+
+function mapChatThreadFallback(r: any): StoredChatThread | null {
+  const d = r?.after_data;
+  if (!d || typeof d !== 'object') return null;
+  return {
+    id: String(r.entity_id || r.id),
+    shortCode: String(d.shortCode || '101'),
+    visitorTokenHash: String(d.visitorTokenHash || ''),
+    visitorName: String(d.visitorName || 'অতিথি'),
+    visitorPhone: d.visitorPhone ? String(d.visitorPhone) : undefined,
+    source: d.source === 'messenger' ? 'messenger' : 'website',
+    fbPsid: d.fbPsid ? String(d.fbPsid) : undefined,
+    status: d.status === 'closed' ? 'closed' : 'open',
+    lastMessage: String(d.lastMessage || ''),
+    lastSender:
+      d.lastSender === 'admin' || d.lastSender === 'facebook' ? d.lastSender : 'visitor',
+    unreadByAdmin: Number(d.unreadByAdmin) || 0,
+    unreadByVisitor: Number(d.unreadByVisitor) || 0,
+    createdAt: String(d.createdAt || r.created_at || new Date().toISOString()),
+    updatedAt: String(d.updatedAt || r.created_at || new Date().toISOString()),
+    storage: 'fallback',
+  };
+}
+
+async function chatListThreads(limit = 200): Promise<StoredChatThread[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('live_chat_threads')
+    .select('*')
+    .order('updated_at', { ascending: false })
+    .limit(limit);
+  if (!error) return (data || []).map(mapChatThreadRow);
+  if (isMissingSchemaError(error)) {
+    const { data: fbRows } = await supabase
+      .from('moderator_activities')
+      .select('id, entity_id, after_data, created_at')
+      .eq('entity_type', 'live_chat_thread')
+      .limit(limit);
+    return (fbRows || [])
+      .map(mapChatThreadFallback)
+      .filter((x): x is StoredChatThread => x !== null)
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  }
+  return [];
+}
+
+async function chatFindThreadById(id: string): Promise<StoredChatThread | null> {
+  if (!supabase || !id) return null;
+  const { data, error } = await supabase
+    .from('live_chat_threads')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (!error) return data ? mapChatThreadRow(data) : null;
+  if (isMissingSchemaError(error)) {
+    const { data: fbRow } = await supabase
+      .from('moderator_activities')
+      .select('id, entity_id, after_data, created_at')
+      .eq('entity_type', 'live_chat_thread')
+      .eq('entity_id', id)
+      .maybeSingle();
+    return fbRow ? mapChatThreadFallback(fbRow) : null;
+  }
+  return null;
+}
+
+async function chatFindThreadByTokenHash(tokenHash: string): Promise<StoredChatThread | null> {
+  if (!supabase || !tokenHash) return null;
+  const { data, error } = await supabase
+    .from('live_chat_threads')
+    .select('*')
+    .eq('visitor_token_hash', tokenHash)
+    .maybeSingle();
+  if (!error) return data ? mapChatThreadRow(data) : null;
+  if (isMissingSchemaError(error)) {
+    const all = await chatListThreads(500);
+    return all.find((t) => t.visitorTokenHash === tokenHash) || null;
+  }
+  return null;
+}
+
+async function chatFindThreadByShortCode(shortCode: string): Promise<StoredChatThread | null> {
+  const normalized = shortCode.replace(/^#/, '').trim();
+  if (!supabase || !normalized) return null;
+  const { data, error } = await supabase
+    .from('live_chat_threads')
+    .select('*')
+    .eq('short_code', normalized)
+    .order('updated_at', { ascending: false })
+    .limit(1);
+  if (!error) return data?.[0] ? mapChatThreadRow(data[0]) : null;
+  if (isMissingSchemaError(error)) {
+    const all = await chatListThreads(500);
+    return all.find((t) => t.shortCode === normalized) || null;
+  }
+  return null;
+}
+
+async function chatFindMessengerThreadByPsid(psid: string): Promise<StoredChatThread | null> {
+  if (!supabase || !psid) return null;
+  const { data, error } = await supabase
+    .from('live_chat_threads')
+    .select('*')
+    .eq('source', 'messenger')
+    .eq('fb_psid', psid)
+    .maybeSingle();
+  if (!error) return data ? mapChatThreadRow(data) : null;
+  if (isMissingSchemaError(error)) {
+    const all = await chatListThreads(500);
+    return all.find((t) => t.source === 'messenger' && t.fbPsid === psid) || null;
+  }
+  return null;
+}
+
+async function chatComputeNextShortCode(): Promise<string> {
+  const threads = await chatListThreads(500);
+  let max = 100;
+  for (const t of threads) {
+    const n = Number(t.shortCode);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return String(max + 1);
+}
+
+async function chatSaveThread(thread: StoredChatThread): Promise<boolean> {
+  if (!supabase) return false;
+  const primaryRow = {
+    id: thread.id,
+    short_code: thread.shortCode,
+    visitor_token_hash: thread.visitorTokenHash,
+    visitor_name: thread.visitorName,
+    visitor_phone: thread.visitorPhone || null,
+    source: thread.source,
+    fb_psid: thread.fbPsid || null,
+    status: thread.status,
+    last_message: thread.lastMessage,
+    last_sender: thread.lastSender,
+    unread_by_admin: thread.unreadByAdmin,
+    unread_by_visitor: thread.unreadByVisitor,
+    created_at: thread.createdAt,
+    updated_at: thread.updatedAt,
+  };
+  const { error } = await supabase.from('live_chat_threads').upsert(primaryRow);
+  if (!error) return true;
+  if (isMissingSchemaError(error)) {
+    const { error: fbErr } = await supabase.from('moderator_activities').upsert({
+      id: `lct_${thread.id}`,
+      actor_username: 'live_chat',
+      action: 'update',
+      entity_type: 'live_chat_thread',
+      entity_id: thread.id,
+      summary: `Chat #${thread.shortCode} ${thread.visitorName}`.slice(0, 200),
+      after_data: {
+        shortCode: thread.shortCode,
+        visitorTokenHash: thread.visitorTokenHash,
+        visitorName: thread.visitorName,
+        visitorPhone: thread.visitorPhone,
+        source: thread.source,
+        fbPsid: thread.fbPsid,
+        status: thread.status,
+        lastMessage: thread.lastMessage,
+        lastSender: thread.lastSender,
+        unreadByAdmin: thread.unreadByAdmin,
+        unreadByVisitor: thread.unreadByVisitor,
+        createdAt: thread.createdAt,
+        updatedAt: thread.updatedAt,
+      },
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+    return !fbErr;
+  }
+  return false;
+}
+
+async function chatListMessages(threadId: string, limit = 250): Promise<StoredChatMessage[]> {
+  if (!supabase || !threadId) return [];
+  const { data, error } = await supabase
+    .from('live_chat_messages')
+    .select('*')
+    .eq('thread_id', threadId)
+    .order('created_at', { ascending: true })
+    .limit(limit);
+  if (!error) {
+    return (data || []).map((r: any) => ({
+      id: String(r.id),
+      threadId: String(r.thread_id),
+      sender: r.sender === 'admin' || r.sender === 'facebook' ? r.sender : 'visitor',
+      senderName: String(r.sender_name || ''),
+      text: String(r.text || ''),
+      fbMid: r.fb_mid ? String(r.fb_mid) : undefined,
+      createdAt: String(r.created_at || new Date().toISOString()),
+    }));
+  }
+  if (isMissingSchemaError(error)) {
+    const { data: fbRows } = await supabase
+      .from('moderator_activities')
+      .select('id, entity_id, after_data, created_at')
+      .eq('entity_type', 'live_chat_message')
+      .eq('entity_id', threadId)
+      .order('created_at', { ascending: true })
+      .limit(limit);
+    return (fbRows || [])
+      .map((r: any): StoredChatMessage | null => {
+        const d = r?.after_data;
+        if (!d || typeof d !== 'object') return null;
+        return {
+          id: String(d.id || r.id),
+          threadId: String(d.threadId || threadId),
+          sender: d.sender === 'admin' || d.sender === 'facebook' ? d.sender : 'visitor',
+          senderName: String(d.senderName || ''),
+          text: String(d.text || ''),
+          fbMid: d.fbMid ? String(d.fbMid) : undefined,
+          createdAt: String(d.createdAt || r.created_at || new Date().toISOString()),
+        };
+      })
+      .filter((x): x is StoredChatMessage => x !== null)
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  }
+  return [];
+}
+
+async function chatInsertMessage(msg: StoredChatMessage): Promise<boolean> {
+  if (!supabase) return false;
+  const { error } = await supabase.from('live_chat_messages').insert({
+    id: msg.id,
+    thread_id: msg.threadId,
+    sender: msg.sender,
+    sender_name: msg.senderName,
+    text: msg.text,
+    fb_mid: msg.fbMid || null,
+    created_at: msg.createdAt,
+  });
+  if (!error) return true;
+  if (isMissingSchemaError(error)) {
+    const { error: fbErr } = await supabase.from('moderator_activities').upsert({
+      id: msg.id,
+      actor_username: msg.sender,
+      action: 'create',
+      entity_type: 'live_chat_message',
+      entity_id: msg.threadId,
+      summary: msg.text.slice(0, 200),
+      after_data: msg,
+      created_at: msg.createdAt,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+    return !fbErr;
+  }
+  return false;
+}
+
+async function chatUpdateMessageFbMid(msgId: string, fbMid: string): Promise<void> {
+  if (!supabase || !msgId || !fbMid) return;
+  const { error } = await supabase
+    .from('live_chat_messages')
+    .update({ fb_mid: fbMid })
+    .eq('id', msgId);
+  if (error && isMissingSchemaError(error)) {
+    const { data: row } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', msgId)
+      .maybeSingle();
+    if (row?.after_data && typeof row.after_data === 'object') {
+      await supabase
+        .from('moderator_activities')
+        .update({ after_data: { ...(row.after_data as Record<string, any>), fbMid } })
+        .eq('id', msgId);
+    }
+  }
+}
+
+async function chatFindMessageByFbMid(fbMid: string): Promise<StoredChatMessage | null> {
+  if (!supabase || !fbMid) return null;
+  const { data, error } = await supabase
+    .from('live_chat_messages')
+    .select('*')
+    .eq('fb_mid', fbMid)
+    .maybeSingle();
+  if (!error) {
+    if (!data) return null;
+    return {
+      id: String(data.id),
+      threadId: String(data.thread_id),
+      sender: data.sender === 'admin' || data.sender === 'facebook' ? data.sender : 'visitor',
+      senderName: String(data.sender_name || ''),
+      text: String(data.text || ''),
+      fbMid: data.fb_mid ? String(data.fb_mid) : undefined,
+      createdAt: String(data.created_at),
+    };
+  }
+  if (isMissingSchemaError(error)) {
+    const { data: fbRows } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('entity_type', 'live_chat_message')
+      .order('created_at', { ascending: false })
+      .limit(300);
+    for (const r of fbRows || []) {
+      const d = r?.after_data as StoredChatMessage | undefined;
+      if (d?.fbMid === fbMid) return d;
+    }
+  }
+  return null;
+}
+
+async function chatDeleteThread(threadId: string): Promise<boolean> {
+  if (!supabase || !threadId) return false;
+  const { error } = await supabase.from('live_chat_threads').delete().eq('id', threadId);
+  if (!error) {
+    await supabase.from('live_chat_messages').delete().eq('thread_id', threadId);
+    return true;
+  }
+  if (isMissingSchemaError(error)) {
+    await supabase
+      .from('moderator_activities')
+      .delete()
+      .eq('entity_type', 'live_chat_thread')
+      .eq('entity_id', threadId);
+    await supabase
+      .from('moderator_activities')
+      .delete()
+      .eq('entity_type', 'live_chat_message')
+      .eq('entity_id', threadId);
+    return true;
+  }
+  return false;
+}
+
+async function getFbBridgeConfig(): Promise<StoredFbConfig> {
+  if (!supabase) return {};
+  const { data, error } = await supabase
+    .from('live_chat_fb_config')
+    .select('*')
+    .eq('id', 1)
+    .maybeSingle();
+  if (!error) {
+    if (!data) return {};
+    return {
+      adminPsid: data.admin_psid ? String(data.admin_psid) : undefined,
+      pageName: data.page_name ? String(data.page_name) : undefined,
+      linkCode: data.link_code ? String(data.link_code) : undefined,
+      linkCodeExpiresAt: data.link_code_expires_at ? String(data.link_code_expires_at) : undefined,
+      lastWebhookAt: data.last_webhook_at ? String(data.last_webhook_at) : undefined,
+      lastForwardedAt: data.last_forwarded_at ? String(data.last_forwarded_at) : undefined,
+      lastError: data.last_error ? String(data.last_error) : undefined,
+    };
+  }
+  if (isMissingSchemaError(error)) {
+    const { data: fbRow } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', 'sys_live_chat_fb_v1')
+      .maybeSingle();
+    const d = fbRow?.after_data as StoredFbConfig | undefined;
+    return d && typeof d === 'object' ? d : {};
+  }
+  return {};
+}
+
+async function saveFbBridgeConfig(patch: Partial<StoredFbConfig>): Promise<StoredFbConfig> {
+  const current = await getFbBridgeConfig();
+  const next: StoredFbConfig = { ...current, ...patch };
+  if (!supabase) return next;
+  const { error } = await supabase.from('live_chat_fb_config').upsert({
+    id: 1,
+    admin_psid: next.adminPsid || null,
+    page_name: next.pageName || null,
+    link_code: next.linkCode || null,
+    link_code_expires_at: next.linkCodeExpiresAt || null,
+    last_webhook_at: next.lastWebhookAt || null,
+    last_forwarded_at: next.lastForwardedAt || null,
+    last_error: next.lastError || null,
+  });
+  if (error && isMissingSchemaError(error)) {
+    await supabase.from('moderator_activities').upsert({
+      id: 'sys_live_chat_fb_v1',
+      actor_username: 'system',
+      action: 'update',
+      entity_type: 'live_chat_fb_config',
+      entity_id: 'fb_bridge',
+      summary: 'Facebook Page Bridge Config',
+      after_data: next,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+  }
+  return next;
+}
+
+function getEffectiveAdminPsid(cfg: StoredFbConfig): string | undefined {
+  return cfg.adminPsid || FB_ENV_ADMIN_PSID || undefined;
+}
+
+function buildPublicFbStatus(req: Request, cfg: StoredFbConfig) {
+  const effectivePsid = getEffectiveAdminPsid(cfg);
+  const linkValid =
+    Boolean(cfg.linkCode) &&
+    Boolean(cfg.linkCodeExpiresAt) &&
+    new Date(cfg.linkCodeExpiresAt!).getTime() > Date.now();
+  return {
+    hasPageToken: Boolean(FB_PAGE_ACCESS_TOKEN),
+    hasVerifyToken: Boolean(FB_VERIFY_TOKEN),
+    hasAppSecret: Boolean(FB_APP_SECRET),
+    adminPsidLinked: Boolean(effectivePsid),
+    pageName: cfg.pageName,
+    linkCode: linkValid ? cfg.linkCode : undefined,
+    linkCodeExpiresAt: linkValid ? cfg.linkCodeExpiresAt : undefined,
+    webhookUrl: `${getRequestOrigin(req)}/api/facebook/webhook`,
+    lastWebhookAt: cfg.lastWebhookAt,
+    lastForwardedAt: cfg.lastForwardedAt,
+    lastError: cfg.lastError,
+  };
+}
+
+async function fetchFacebookPageProfileName(): Promise<string | undefined> {
+  if (!FB_PAGE_ACCESS_TOKEN) return undefined;
+  try {
+    const resp = await fetch(`${FB_GRAPH_BASE}/me?fields=name`, {
+      headers: { Authorization: `Bearer ${FB_PAGE_ACCESS_TOKEN}` },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!resp.ok) return undefined;
+    const data = (await resp.json().catch(() => null)) as { name?: string } | null;
+    return data?.name ? cleanText(data.name, 100) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function fetchFacebookUserName(psid: string): Promise<string | undefined> {
+  if (!FB_PAGE_ACCESS_TOKEN || !psid) return undefined;
+  try {
+    const resp = await fetch(`${FB_GRAPH_BASE}/${encodeURIComponent(psid)}?fields=name,first_name`, {
+      headers: { Authorization: `Bearer ${FB_PAGE_ACCESS_TOKEN}` },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!resp.ok) return undefined;
+    const data = (await resp.json().catch(() => null)) as { name?: string; first_name?: string } | null;
+    return data?.name ? cleanText(data.name, 80) : data?.first_name ? cleanText(data.first_name, 80) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function sendFacebookMessengerText(
+  recipientPsid: string,
+  text: string,
+): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+  if (!FB_PAGE_ACCESS_TOKEN) {
+    return { ok: false, error: 'FB_PAGE_ACCESS_TOKEN কনফিগার করা হয়নি' };
+  }
+  if (!recipientPsid) {
+    return { ok: false, error: 'প্রাপকের Facebook PSID নেই' };
+  }
+  try {
+    const resp = await fetch(`${FB_GRAPH_BASE}/me/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${FB_PAGE_ACCESS_TOKEN}`,
+      },
+      body: JSON.stringify({
+        messaging_type: 'RESPONSE',
+        recipient: { id: recipientPsid },
+        message: { text: text.slice(0, 1900) },
+      }),
+      signal: AbortSignal.timeout(6000),
+    });
+    const body = (await resp.json().catch(() => ({}))) as {
+      message_id?: string;
+      error?: { message?: string };
+    };
+    if (!resp.ok) {
+      return { ok: false, error: body?.error?.message || `Graph API HTTP ${resp.status}` };
+    }
+    if (body.message_id) {
+      rememberSentFbMid(body.message_id);
+    }
+    return { ok: true, messageId: body.message_id };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Facebook API সংযোগ ত্রুটি' };
+  }
+}
+
+// Visitor Chat Session Restore (survives tab close & browser restart via localStorage token)
+app.get('/api/chat/session', requireSupabase, async (req, res) => {
+  const token = cleanText(req.query.token, 80);
+  const cfg = await getFbBridgeConfig();
+  const fbConnected = Boolean(FB_PAGE_ACCESS_TOKEN && getEffectiveAdminPsid(cfg));
+  if (!isValidVisitorToken(token)) {
+    res.json({ hasThread: false, thread: null, messages: [], fbConnected });
+    return;
+  }
+  const thread = await chatFindThreadByTokenHash(hashVisitorToken(token));
+  if (!thread) {
+    res.json({ hasThread: false, thread: null, messages: [], fbConnected });
+    return;
+  }
+  const messages = await chatListMessages(thread.id);
+  res.json({
+    hasThread: true,
+    thread: toPublicChatThread(thread),
+    messages: messages.map(({ fbMid: _m, ...rest }) => rest),
+    fbConnected,
+  });
+});
+
+// Visitor Sends Message (creates persistent thread on first message + forwards to Facebook Page)
+app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 60_000), async (req, res) => {
+  const text = cleanText(req.body?.text, 1500);
+  if (!text) {
+    res.status(400).json({ error: 'অনুগ্রহ করে আপনার বার্তা লিখুন' });
+    return;
+  }
+  const rawToken = cleanText(req.body?.token, 80);
+  const incomingName = cleanText(req.body?.name, 80);
+  const incomingPhone = cleanText(req.body?.phone, 30);
+
+  let visitorToken = isValidVisitorToken(rawToken) ? rawToken : '';
+  let thread = visitorToken ? await chatFindThreadByTokenHash(hashVisitorToken(visitorToken)) : null;
+  const now = new Date().toISOString();
+
+  if (!thread) {
+    visitorToken = crypto.randomBytes(24).toString('hex');
+    const shortCode = await chatComputeNextShortCode();
+    thread = {
+      id: makeId('chat'),
+      shortCode,
+      visitorTokenHash: hashVisitorToken(visitorToken),
+      visitorName: incomingName || 'অতিথি',
+      visitorPhone: incomingPhone || undefined,
+      source: 'website',
+      status: 'open',
+      lastMessage: text.slice(0, 240),
+      lastSender: 'visitor',
+      unreadByAdmin: 1,
+      unreadByVisitor: 0,
+      createdAt: now,
+      updatedAt: now,
+      storage: 'primary',
+    };
+  } else {
+    if (incomingName && (thread.visitorName === 'অতিথি' || !thread.visitorName)) {
+      thread.visitorName = incomingName;
+    }
+    if (incomingPhone && !thread.visitorPhone) {
+      thread.visitorPhone = incomingPhone;
+    }
+    thread.status = 'open';
+    thread.lastMessage = text.slice(0, 240);
+    thread.lastSender = 'visitor';
+    thread.unreadByAdmin = (thread.unreadByAdmin || 0) + 1;
+    thread.unreadByVisitor = 0;
+    thread.updatedAt = now;
+  }
+
+  const savedThread = await chatSaveThread(thread);
+  if (!savedThread) {
+    res.status(500).json({ error: 'বার্তা সংরক্ষণ করা যায়নি' });
+    return;
+  }
+
+  const msg: StoredChatMessage = {
+    id: makeId('cmsg'),
+    threadId: thread.id,
+    sender: 'visitor',
+    senderName: thread.visitorName,
+    text,
+    createdAt: now,
+  };
+  await chatInsertMessage(msg);
+
+  // Forward to linked Facebook Page Inbox
+  let fbForwarded = false;
+  const cfg = await getFbBridgeConfig();
+  const adminPsid = getEffectiveAdminPsid(cfg);
+  if (FB_PAGE_ACCESS_TOKEN && adminPsid) {
+    const header = `[ওয়েবসাইট চ্যাট #${thread.shortCode} · ${thread.visitorName}${thread.visitorPhone ? ` · ${thread.visitorPhone}` : ''}]`;
+    const fbRes = await sendFacebookMessengerText(adminPsid, `${header}\n${text}`);
+    if (fbRes.ok) {
+      fbForwarded = true;
+      if (fbRes.messageId) {
+        await chatUpdateMessageFbMid(msg.id, fbRes.messageId);
+      }
+      await saveFbBridgeConfig({ lastForwardedAt: new Date().toISOString(), lastError: undefined });
+    } else if (fbRes.error) {
+      await saveFbBridgeConfig({ lastError: fbRes.error });
+    }
+  }
+
+  res.status(201).json({
+    ok: true,
+    visitorToken,
+    thread: toPublicChatThread(thread),
+    message: {
+      id: msg.id,
+      threadId: msg.threadId,
+      sender: msg.sender,
+      senderName: msg.senderName,
+      text: msg.text,
+      createdAt: msg.createdAt,
+    },
+    fbForwarded,
+  });
+});
+
+app.post('/api/chat/read', requireSupabase, async (req, res) => {
+  const token = cleanText(req.body?.token, 80);
+  if (!isValidVisitorToken(token)) {
+    res.json({ ok: true });
+    return;
+  }
+  const thread = await chatFindThreadByTokenHash(hashVisitorToken(token));
+  if (thread && thread.unreadByVisitor > 0) {
+    thread.unreadByVisitor = 0;
+    await chatSaveThread(thread);
+  }
+  res.json({ ok: true });
+});
+
+// Facebook Page Webhook Verification (GET)
+app.get('/api/facebook/webhook', (req, res) => {
+  const mode = cleanText(req.query['hub.mode'], 40);
+  const token = typeof req.query['hub.verify_token'] === 'string' ? req.query['hub.verify_token'] : '';
+  const challenge = typeof req.query['hub.challenge'] === 'string' ? req.query['hub.challenge'] : '';
+  if (!FB_VERIFY_TOKEN) {
+    res.status(503).send('Verify token not configured');
+    return;
+  }
+  if (mode === 'subscribe' && token && verifyConstantTime(token, FB_VERIFY_TOKEN)) {
+    res.status(200).type('text/plain').send(challenge);
+    return;
+  }
+  res.status(403).send('Forbidden');
+});
+
+// Facebook Page Webhook Receiver (POST: handles Admin echoes & direct Messenger messages)
+app.post('/api/facebook/webhook', async (req: any, res) => {
+  if (FB_APP_SECRET) {
+    const sigHeader = String(req.headers['x-hub-signature-256'] || '');
+    const rawBuf: Buffer = Buffer.isBuffer(req.rawBody)
+      ? req.rawBody
+      : Buffer.from(JSON.stringify(req.body || {}));
+    const expected = `sha256=${crypto.createHmac('sha256', FB_APP_SECRET).update(rawBuf).digest('hex')}`;
+    if (!sigHeader || !verifyConstantTime(sigHeader, expected)) {
+      res.status(403).send('Invalid signature');
+      return;
+    }
+  }
+
+  const body = req.body as { object?: string; entry?: any[] } | undefined;
+  if (!body || body.object !== 'page' || !Array.isArray(body.entry)) {
+    res.status(404).send('Not Found');
+    return;
+  }
+
+  if (!supabase) {
+    res.status(200).send('EVENT_RECEIVED');
+    return;
+  }
+
+  let cfg = await getFbBridgeConfig();
+  const nowIso = new Date().toISOString();
+  await saveFbBridgeConfig({ lastWebhookAt: nowIso });
+
+  for (const entry of body.entry) {
+    const messagingList = Array.isArray(entry?.messaging) ? entry.messaging : [];
+    for (const ev of messagingList) {
+      const msgObj = ev?.message;
+      const postbackObj = ev?.postback;
+      if (!msgObj && !postbackObj) continue;
+
+      const isEcho = Boolean(msgObj?.is_echo);
+      const senderId = cleanText(ev?.sender?.id, 120);
+      const recipientId = cleanText(ev?.recipient?.id, 120);
+      const fbMid = cleanText(msgObj?.mid, 200);
+      const replyToMid = cleanText(msgObj?.reply_to?.mid, 200);
+
+      let rawText = cleanText(msgObj?.text || postbackObj?.title || postbackObj?.payload, 2000);
+      if (!rawText && Array.isArray(msgObj?.attachments) && msgObj.attachments.length > 0) {
+        rawText = '[ফেসবুক থেকে ছবি বা ফাইল পাঠানো হয়েছে]';
+      }
+      if (!rawText) continue;
+
+      // 1. Handle Page Admin echo (reply typed inside Facebook Page Inbox / Meta Business Suite)
+      if (isEcho) {
+        if (fbMid && (recentSentFbMids.has(fbMid) || (await chatFindMessageByFbMid(fbMid)))) {
+          continue; // Avoid echoing our own outbound API messages
+        }
+
+        let targetThread: StoredChatThread | null = null;
+        let cleanReplyText = rawText;
+
+        // Priority A: Exact Facebook Swipe/Reply-To match
+        if (replyToMid) {
+          const origMsg = await chatFindMessageByFbMid(replyToMid);
+          if (origMsg) {
+            targetThread = await chatFindThreadById(origMsg.threadId);
+          }
+        }
+
+        // Priority B: Explicit "#101 reply text" prefix
+        if (!targetThread) {
+          const codeMatch = rawText.match(/^#(\d{2,6})\b[\s:,-]*(.+)$/s);
+          if (codeMatch) {
+            targetThread = await chatFindThreadByShortCode(codeMatch[1]);
+            if (targetThread && codeMatch[2]?.trim()) {
+              cleanReplyText = codeMatch[2].trim();
+            }
+          }
+        }
+
+        // Priority C: Reply sent directly to an external Messenger user thread
+        if (!targetThread && recipientId && recipientId !== getEffectiveAdminPsid(cfg)) {
+          targetThread = await chatFindMessengerThreadByPsid(recipientId);
+        }
+
+        // Priority D: Fallback to most recently active open website thread
+        if (!targetThread) {
+          const allThreads = await chatListThreads(50);
+          targetThread =
+            allThreads.find((t) => t.source === 'website' && t.status === 'open') ||
+            allThreads[0] ||
+            null;
+        }
+
+        if (targetThread) {
+          const ts = new Date().toISOString();
+          await chatInsertMessage({
+            id: makeId('cmsg'),
+            threadId: targetThread.id,
+            sender: 'facebook',
+            senderName: cfg.pageName || 'ফেসবুক পেজ',
+            text: cleanReplyText,
+            fbMid: fbMid || undefined,
+            createdAt: ts,
+          });
+          targetThread.lastMessage = cleanReplyText.slice(0, 240);
+          targetThread.lastSender = 'facebook';
+          targetThread.unreadByVisitor = (targetThread.unreadByVisitor || 0) + 1;
+          targetThread.updatedAt = ts;
+          await chatSaveThread(targetThread);
+        }
+        continue;
+      }
+
+      // 2. Incoming message sent TO the Page
+      // 2A: One-time Admin Messenger Pairing Link Code
+      const hasValidLinkCode =
+        Boolean(cfg.linkCode) &&
+        Boolean(cfg.linkCodeExpiresAt) &&
+        new Date(cfg.linkCodeExpiresAt!).getTime() > Date.now();
+      if (hasValidLinkCode && rawText.trim().toUpperCase() === cfg.linkCode!.toUpperCase() && senderId) {
+        const fetchedPageName = await fetchFacebookPageProfileName();
+        cfg = await saveFbBridgeConfig({
+          adminPsid: senderId,
+          pageName: fetchedPageName || cfg.pageName || 'ফেসবুক পেজ',
+          linkCode: undefined,
+          linkCodeExpiresAt: undefined,
+          lastError: undefined,
+        });
+        await sendFacebookMessengerText(
+          senderId,
+          '✅ চিরকুমার সংঘ বাংলাদেশ ওয়েবসাইট লাইভ চ্যাট সফলভাবে যুক্ত হয়েছে! এখন থেকে ওয়েবসাইটের ভিজিটরদের মেসেজ এখানে আসবে এবং আপনি রিপ্লাই দিলে তা ওয়েবসাইটে পৌঁছে যাবে।',
+        );
+        continue;
+      }
+
+      // 2B: If the paired Page Admin sends a message to the Page directly
+      const adminPsid = getEffectiveAdminPsid(cfg);
+      if (adminPsid && senderId === adminPsid) {
+        let targetThread: StoredChatThread | null = null;
+        let cleanReplyText = rawText;
+        if (replyToMid) {
+          const orig = await chatFindMessageByFbMid(replyToMid);
+          if (orig) targetThread = await chatFindThreadById(orig.threadId);
+        }
+        if (!targetThread) {
+          const codeMatch = rawText.match(/^#(\d{2,6})\b[\s:,-]*(.+)$/s);
+          if (codeMatch) {
+            targetThread = await chatFindThreadByShortCode(codeMatch[1]);
+            if (targetThread && codeMatch[2]?.trim()) {
+              cleanReplyText = codeMatch[2].trim();
+            }
+          }
+        }
+        if (targetThread) {
+          const ts = new Date().toISOString();
+          await chatInsertMessage({
+            id: makeId('cmsg'),
+            threadId: targetThread.id,
+            sender: 'facebook',
+            senderName: cfg.pageName || 'ফেসবুক পেজ',
+            text: cleanReplyText,
+            fbMid: fbMid || undefined,
+            createdAt: ts,
+          });
+          targetThread.lastMessage = cleanReplyText.slice(0, 240);
+          targetThread.lastSender = 'facebook';
+          targetThread.unreadByVisitor = (targetThread.unreadByVisitor || 0) + 1;
+          targetThread.updatedAt = ts;
+          await chatSaveThread(targetThread);
+        }
+        continue;
+      }
+
+      // 2C: Direct Messenger user messaging the Facebook Page
+      if (senderId) {
+        let mThread = await chatFindMessengerThreadByPsid(senderId);
+        const ts = new Date().toISOString();
+        if (!mThread) {
+          const fbName = (await fetchFacebookUserName(senderId)) || 'Messenger ব্যবহারকারী';
+          const shortCode = await chatComputeNextShortCode();
+          mThread = {
+            id: makeId('chat'),
+            shortCode,
+            visitorTokenHash: hashVisitorToken(`fb:${senderId}:${crypto.randomBytes(12).toString('hex')}`),
+            visitorName: fbName,
+            source: 'messenger',
+            fbPsid: senderId,
+            status: 'open',
+            lastMessage: rawText.slice(0, 240),
+            lastSender: 'visitor',
+            unreadByAdmin: 1,
+            unreadByVisitor: 0,
+            createdAt: ts,
+            updatedAt: ts,
+            storage: 'primary',
+          };
+        } else {
+          mThread.status = 'open';
+          mThread.lastMessage = rawText.slice(0, 240);
+          mThread.lastSender = 'visitor';
+          mThread.unreadByAdmin = (mThread.unreadByAdmin || 0) + 1;
+          mThread.updatedAt = ts;
+        }
+        await chatSaveThread(mThread);
+        await chatInsertMessage({
+          id: makeId('cmsg'),
+          threadId: mThread.id,
+          sender: 'visitor',
+          senderName: mThread.visitorName,
+          text: rawText,
+          fbMid: fbMid || undefined,
+          createdAt: ts,
+        });
+      }
+    }
+  }
+
+  res.status(200).send('EVENT_RECEIVED');
+});
+
+// Admin & Moderator Live Chat Inbox APIs
+app.get('/api/admin/chat/threads', requireSupabase, requireStaff, async (req, res) => {
+  const [threads, cfg] = await Promise.all([chatListThreads(200), getFbBridgeConfig()]);
+  res.json({
+    threads: threads.map(toPublicChatThread),
+    fbStatus: buildPublicFbStatus(req, cfg),
+  });
+});
+
+app.get('/api/admin/chat/threads/:id/messages', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const thread = await chatFindThreadById(id);
+  if (!thread) {
+    res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
+    return;
+  }
+  if (thread.unreadByAdmin > 0) {
+    thread.unreadByAdmin = 0;
+    await chatSaveThread(thread);
+  }
+  const messages = await chatListMessages(thread.id);
+  res.json({
+    thread: toPublicChatThread(thread),
+    messages: messages.map(({ fbMid: _m, ...rest }) => rest),
+  });
+});
+
+app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const text = cleanText(req.body?.text, 1500);
+  if (!text) {
+    res.status(400).json({ error: 'উত্তর লিখুন' });
+    return;
+  }
+  const thread = await chatFindThreadById(id);
+  if (!thread) {
+    res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
+    return;
+  }
+  const adminName = String(res.locals.adminUser || 'এডমিন');
+  const now = new Date().toISOString();
+
+  let sentFbMid: string | undefined;
+  let fbDeliveryError: string | undefined;
+  if (thread.source === 'messenger' && thread.fbPsid && FB_PAGE_ACCESS_TOKEN) {
+    const fbRes = await sendFacebookMessengerText(thread.fbPsid, text);
+    if (fbRes.ok) {
+      sentFbMid = fbRes.messageId;
+    } else {
+      fbDeliveryError = fbRes.error;
+    }
+  }
+
+  const msg: StoredChatMessage = {
+    id: makeId('cmsg'),
+    threadId: thread.id,
+    sender: 'admin',
+    senderName: adminName,
+    text,
+    fbMid: sentFbMid,
+    createdAt: now,
+  };
+  await chatInsertMessage(msg);
+
+  thread.lastMessage = text.slice(0, 240);
+  thread.lastSender = 'admin';
+  thread.unreadByAdmin = 0;
+  thread.unreadByVisitor = (thread.unreadByVisitor || 0) + 1;
+  thread.updatedAt = now;
+  await chatSaveThread(thread);
+
+  res.status(201).json({
+    ok: true,
+    thread: toPublicChatThread(thread),
+    message: {
+      id: msg.id,
+      threadId: msg.threadId,
+      sender: msg.sender,
+      senderName: msg.senderName,
+      text: msg.text,
+      createdAt: msg.createdAt,
+    },
+    fbDeliveryError,
+  });
+});
+
+app.put('/api/admin/chat/threads/:id/status', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const status = req.body?.status === 'closed' ? 'closed' : 'open';
+  const thread = await chatFindThreadById(id);
+  if (!thread) {
+    res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
+    return;
+  }
+  thread.status = status;
+  thread.updatedAt = new Date().toISOString();
+  await chatSaveThread(thread);
+  res.json({ ok: true, thread: toPublicChatThread(thread) });
+});
+
+app.delete('/api/admin/chat/threads/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const ok = await chatDeleteThread(id);
+  if (!ok) {
+    res.status(500).json({ error: 'মুছে ফেলা যায়নি' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/chat/fb-link-code', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const digits = crypto.randomInt(1000, 9999);
+  const linkCode = `CKSB-${digits}`;
+  const linkCodeExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  const cfg = await saveFbBridgeConfig({ linkCode, linkCodeExpiresAt });
+  res.json({ ok: true, fbStatus: buildPublicFbStatus(req, cfg) });
+});
+
+app.post('/api/admin/chat/fb-unlink', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const cfg = await saveFbBridgeConfig({
+    adminPsid: undefined,
+    linkCode: undefined,
+    linkCodeExpiresAt: undefined,
+    lastError: undefined,
+  });
+  res.json({ ok: true, fbStatus: buildPublicFbStatus(req, cfg) });
+});
+
+app.post('/api/admin/chat/fb-test', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const cfg = await getFbBridgeConfig();
+  const adminPsid = getEffectiveAdminPsid(cfg);
+  if (!FB_PAGE_ACCESS_TOKEN) {
+    res.status(400).json({ error: 'সার্ভারে FB_PAGE_ACCESS_TOKEN সেট করা নেই' });
+    return;
+  }
+  if (!adminPsid) {
+    res.status(400).json({ error: 'প্রথমে লিংক কোড দিয়ে ফেসবুক ইনবক্স যুক্ত করুন' });
+    return;
+  }
+  const fbRes = await sendFacebookMessengerText(
+    adminPsid,
+    '✅ চিরকুমার সংঘ বাংলাদেশ: এটি একটি টেস্ট বার্তা। আপনার ফেসবুক পেজ ইনবক্স ওয়েবসাইটের লাইভ চ্যাটের সাথে যুক্ত আছে!',
+  );
+  if (!fbRes.ok) {
+    await saveFbBridgeConfig({ lastError: fbRes.error });
+    res.status(502).json({ error: fbRes.error || 'ফেসবুকে টেস্ট বার্তা পাঠানো যায়নি' });
+    return;
+  }
+  const updated = await saveFbBridgeConfig({
+    lastForwardedAt: new Date().toISOString(),
+    lastError: undefined,
+  });
+  res.json({ ok: true, fbStatus: buildPublicFbStatus(req, updated) });
 });
 
 // Public OpenGraph thumbnail endpoints (converts base64 data URIs to HTTP images for Messenger/WhatsApp)

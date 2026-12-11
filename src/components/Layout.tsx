@@ -5,6 +5,7 @@ import { ASSETS } from '../data/seed';
 import { toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
+import { LiveChatWidget } from './LiveChatWidget';
 import { preloadRoute } from '../App';
 
 interface LayoutProps {
@@ -339,16 +340,18 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           aria-label="উপরে যান"
           title="উপরে যান"
-          className="fixed bottom-5 right-5 z-30 inline-flex items-center justify-center w-11 h-11 rounded-full bg-slate-900 text-white shadow-md hover:bg-blue-700 transition-colors cursor-pointer no-print"
+          className="fixed bottom-20 right-5 z-30 inline-flex items-center justify-center w-11 h-11 rounded-full bg-slate-900 text-white shadow-md hover:bg-blue-700 transition-colors cursor-pointer no-print"
         >
           <ArrowUp className="w-4 h-4" />
         </button>
       ) : null}
 
+      {!currentPath.startsWith('/admin') ? <LiveChatWidget /> : null}
+
       {/* Toast notifications */}
       <div
         aria-live="polite"
-        className="fixed bottom-5 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 flex flex-col gap-2 pointer-events-none no-print"
+        className="fixed bottom-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-50 flex flex-col gap-2 pointer-events-none no-print"
       >
         {toasts.map((toast) => (
           <div

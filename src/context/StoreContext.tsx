@@ -153,6 +153,7 @@ interface StoreContextValue {
 
   importBackupJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
   resetAllData: () => void;
+  getAuthHeaders: () => Record<string, string>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -2326,6 +2327,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       rejectMemberEditRequest,
       importBackupJson,
       resetAllData,
+      getAuthHeaders: authHeaders,
     }),
     [
       state,
@@ -2390,6 +2392,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       rejectMemberEditRequest,
       importBackupJson,
       resetAllData,
+      authHeaders,
     ],
   );
 

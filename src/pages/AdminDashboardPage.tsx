@@ -3,6 +3,7 @@ import {
   Bell,
   BellRing,
   Calendar,
+  Camera,
   CreditCard,
   Download,
   FileText,
@@ -10,6 +11,7 @@ import {
   History,
   Lock,
   LogOut,
+  MessageCircle,
   Newspaper,
   Pencil,
   Plus,
@@ -31,6 +33,7 @@ import {
   downloadFullBackupJson,
   downloadMembersCsv,
   formatBnDate,
+  getInitials,
   getTodayIso,
   parseMembersCsv,
   readImageFile,
@@ -43,6 +46,7 @@ import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActi
 import { HeroSlideshowManager } from '../components/HeroSlideshowManager';
 import { MultiImagePicker } from '../components/MultiImagePicker';
 import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
+import { AdminLiveChatPanel } from '../components/AdminLiveChatPanel';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ASSETS } from '../data/seed';
 
@@ -53,6 +57,7 @@ interface AdminDashboardPageProps {
 type AdminTab =
   | 'members'
   | 'edits'
+  | 'live_chat'
   | 'notices'
   | 'events'
   | 'news'
@@ -72,6 +77,7 @@ const TABS: {
 }[] = [
   { id: 'members', label: 'সদস্য ব্যবস্থাপনা', icon: Users },
   { id: 'edits', label: 'সংশোধন', icon: UserCheck, adminOnly: true },
+  { id: 'live_chat', label: 'লাইভ চ্যাট', icon: MessageCircle },
   { id: 'notices', label: 'নোটিশ ব্যবস্থাপনা', icon: FileText },
   { id: 'events', label: 'ইভেন্ট ব্যবস্থাপনা', icon: Calendar },
   { id: 'news', label: 'নিউজ ব্যবস্থাপনা', icon: Newspaper },
@@ -127,6 +133,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     refreshMemberEditRequests,
     importBackupJson,
     resetAllData,
+    getAuthHeaders,
   } = useStore();
 
   const isSuperAdmin = currentRole !== 'moderator';
@@ -137,6 +144,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const pendingEditsCount = memberEditRequests.filter((r) => r.status === 'pending').length;
 
   const [tab, setTab] = useState<AdminTab>('members');
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
 
   // Member modal/form state
   const [adminMemberQuery, setAdminMemberQuery] = useState('');
@@ -151,7 +159,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [mEmail, setMEmail] = useState('');
   const [mHobbies, setMHobbies] = useState('');
   const [mAbout, setMAbout] = useState('');
+  const [mPhotoUrl, setMPhotoUrl] = useState<string | undefined>(undefined);
+  const [mPhotoChanged, setMPhotoChanged] = useState(false);
   const [mPhotoVisible, setMPhotoVisible] = useState(true);
+  const memberPhotoRef = useRef<HTMLInputElement | null>(null);
 
   // Notice form state
   const [nTitle, setNTitle] = useState('');
@@ -295,6 +306,23 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     }
   }, [tab, currentAdmin, getPushStats]);
 
+  useEffect(() => {
+    if (!currentAdmin || !isCloudSynced) return;
+    let active = true;
+    fetch('/api/admin/chat/threads', { headers: getAuthHeaders(), credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { threads?: { unreadByAdmin?: number }[] } | null) => {
+        if (!active || !body?.threads) return;
+        setChatUnreadCount(
+          body.threads.reduce((acc, t) => acc + (Number(t.unreadByAdmin) || 0), 0),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentAdmin, isCloudSynced, getAuthHeaders]);
+
   if (isBootstrapping) {
     return (
       <section className="py-20 bg-slate-50 min-h-[75vh] flex items-center justify-center">
@@ -319,6 +347,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setMEmail('');
     setMHobbies('');
     setMAbout('');
+    setMPhotoUrl(undefined);
+    setMPhotoChanged(false);
     setMPhotoVisible(true);
     setMemberFormOpen(true);
   };
@@ -334,8 +364,29 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setMEmail(m.email || '');
     setMHobbies(m.hobbies || '');
     setMAbout(m.about || '');
+    setMPhotoUrl(m.photoUrl);
+    setMPhotoChanged(false);
     setMPhotoVisible(m.photoVisible);
     setMemberFormOpen(true);
+  };
+
+  const handleAdminMemberPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (memberPhotoRef.current) memberPhotoRef.current.value = '';
+    if (!file) return;
+    const res = await readImageFile(file, {
+      maxDim: 720,
+      quality: 0.82,
+      targetBytes: 85_000,
+    });
+    if (!res.ok) {
+      showToast(res.error || 'ছবি পড়া যায়নি', 'error');
+      return;
+    }
+    setMPhotoUrl(res.dataUrl);
+    setMPhotoChanged(true);
+    setMPhotoVisible(true);
+    showToast('নতুন ছবি নির্বাচন হয়েছে — সংরক্ষণ করুন');
   };
 
   const saveMember = async (e: React.FormEvent) => {
@@ -356,18 +407,23 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       hobbies: mHobbies.trim() || undefined,
       about: mAbout.trim() || undefined,
       photoVisible: mPhotoVisible,
+      ...(mPhotoChanged ? { photoUrl: mPhotoUrl || '' } : {}),
     };
     if (editingMemberId) {
       const ok = await updateMember(editingMemberId, payload);
       if (!ok) return;
       showToast('সদস্য আপডেট করা হয়েছে');
     } else {
-      const created = await addMember(payload);
+      const created = await addMember({
+        ...payload,
+        photoUrl: mPhotoUrl || undefined,
+      });
       if (!created) return;
       showToast('সদস্য যোগ করা হয়েছে');
     }
     setMemberFormOpen(false);
     setEditingMemberId(null);
+    setMPhotoChanged(false);
   };
 
   const renderMemberForm = (isInlineEdit: boolean) => (
@@ -455,15 +511,60 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
           className="sm:col-span-2 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
         />
       </div>
-      <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={mPhotoVisible}
-          onChange={(e) => setMPhotoVisible(e.target.checked)}
-          className="accent-blue-700"
-        />
-        <span>সদস্য তালিকায় ছবি দেখান</span>
-      </label>
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 flex flex-wrap items-center gap-4">
+        {mPhotoUrl ? (
+          <ResilientImage
+            src={mPhotoUrl}
+            alt={mName || 'সদস্যের ছবি'}
+            className="w-16 h-16 rounded-full object-cover border border-slate-300 bg-slate-100 shrink-0"
+          />
+        ) : (
+          <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-xl flex items-center justify-center shrink-0">
+            {getInitials(mName || 'স')}
+          </div>
+        )}
+        <div className="flex-1 min-w-[200px] space-y-2">
+          <input
+            ref={memberPhotoRef}
+            type="file"
+            accept="image/*"
+            onChange={handleAdminMemberPhotoFile}
+            className="hidden"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => memberPhotoRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>{mPhotoUrl ? 'ছবি পরিবর্তন করুন' : 'ছবি আপলোড করুন'}</span>
+            </button>
+            {mPhotoUrl ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMPhotoUrl(undefined);
+                  setMPhotoChanged(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium text-red-600 bg-white border border-red-200 rounded-lg hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ছবি সরান</span>
+              </button>
+            ) : null}
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={mPhotoVisible}
+              onChange={(e) => setMPhotoVisible(e.target.checked)}
+              className="accent-blue-700"
+            />
+            <span>সদস্য তালিকায় ছবি দেখান</span>
+          </label>
+        </div>
+      </div>
       <div className="flex items-center justify-end gap-2">
         <button
           type="button"
@@ -703,6 +804,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     >
                       {toBnDigits(pendingEditsCount)}
                     </span>
+                  ) : item.id === 'live_chat' && chatUnreadCount > 0 ? (
+                    <span
+                      className={`text-[11px] font-bold tabular-nums shrink-0 px-1.5 py-0.5 rounded-full ${
+                        active ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-800'
+                      }`}
+                    >
+                      {toBnDigits(chatUnreadCount)}
+                    </span>
                   ) : item.id === 'activities' && activeUndoCount > 0 ? (
                     <span
                       className={`text-[11px] font-bold tabular-nums shrink-0 ${
@@ -841,7 +950,20 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                   {m.memberNo}
                                 </td>
                                 <td className="py-3 pr-4 font-medium text-slate-900 whitespace-nowrap">
-                                  {m.name}
+                                  <div className="flex items-center gap-2.5">
+                                    {m.photoUrl ? (
+                                      <ResilientImage
+                                        src={m.photoUrl}
+                                        alt={m.name}
+                                        className="w-8 h-8 rounded-full object-cover border border-slate-200 bg-slate-100 shrink-0"
+                                      />
+                                    ) : (
+                                      <span className="w-8 h-8 rounded-full bg-blue-50 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0">
+                                        {getInitials(m.name)}
+                                      </span>
+                                    )}
+                                    <span>{m.name}</span>
+                                  </div>
                                 </td>
                                 <td className="py-3 pr-4 text-slate-600">{m.profession}</td>
                                 <td className="py-3 pr-4 text-slate-600 whitespace-nowrap">
@@ -2346,6 +2468,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   )}
                 </div>
               </div>
+            ) : null}
+
+            {/* 6.4. Live Chat & Facebook Page Bridge */}
+            {tab === 'live_chat' ? (
+              <AdminLiveChatPanel onUnreadChange={setChatUnreadCount} />
             ) : null}
 
             {/* 6.5. Moderator Activity Log (Admin only) */}

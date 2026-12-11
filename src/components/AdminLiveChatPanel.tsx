@@ -1,0 +1,745 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Link2,
+  Link2Off,
+  MessageCircle,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Trash2,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { FbBridgeStatus, LiveChatMessage, LiveChatThread } from '../types';
+import { toBnDigits } from '../utils/bengali';
+
+function formatShortTimeBn(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('bn-BD', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count: number) => void }) {
+  const { currentRole, isCloudSynced, getAuthHeaders, showToast } = useStore();
+  const isSuperAdmin = currentRole !== 'moderator';
+
+  const [threads, setThreads] = useState<LiveChatThread[]>([]);
+  const [fbStatus, setFbStatus] = useState<FbBridgeStatus | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<LiveChatMessage[]>([]);
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [query, setQuery] = useState('');
+  const [replyDraft, setReplyDraft] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [fbBusy, setFbBusy] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const fetchThreads = useCallback(
+    async (silent = false) => {
+      if (!isCloudSynced) {
+        setLoadingThreads(false);
+        return;
+      }
+      if (!silent) setLoadingThreads(true);
+      try {
+        const res = await fetch('/api/admin/chat/threads', {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        });
+        if (!res.ok) return;
+        const body = (await res.json().catch(() => null)) as {
+          threads?: LiveChatThread[];
+          fbStatus?: FbBridgeStatus;
+        } | null;
+        if (!body) return;
+        const list = Array.isArray(body.threads) ? body.threads : [];
+        setThreads(list);
+        if (body.fbStatus) setFbStatus(body.fbStatus);
+        const totalUnread = list.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0);
+        onUnreadChange?.(totalUnread);
+        setSelectedId((prev) => {
+          if (prev && list.some((t) => t.id === prev)) return prev;
+          return list[0]?.id || null;
+        });
+      } catch {
+        // ignore transient errors
+      } finally {
+        if (!silent) setLoadingThreads(false);
+      }
+    },
+    [isCloudSynced, getAuthHeaders, onUnreadChange],
+  );
+
+  const fetchThreadMessages = useCallback(
+    async (threadId: string, silent = false) => {
+      if (!isCloudSynced || !threadId) return;
+      if (!silent) setLoadingMessages(true);
+      try {
+        const res = await fetch(`/api/admin/chat/threads/${encodeURIComponent(threadId)}/messages`, {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        });
+        if (!res.ok) return;
+        const body = (await res.json().catch(() => null)) as {
+          thread?: LiveChatThread;
+          messages?: LiveChatMessage[];
+        } | null;
+        if (!body) return;
+        if (Array.isArray(body.messages)) {
+          setMessages(body.messages);
+        }
+        if (body.thread) {
+          setThreads((prev) =>
+            prev.map((t) => (t.id === body.thread!.id ? { ...t, ...body.thread! } : t)),
+          );
+        }
+      } catch {
+        // ignore
+      } finally {
+        if (!silent) setLoadingMessages(false);
+      }
+    },
+    [isCloudSynced, getAuthHeaders],
+  );
+
+  useEffect(() => {
+    void fetchThreads();
+  }, [fetchThreads]);
+
+  useEffect(() => {
+    if (selectedId) {
+      void fetchThreadMessages(selectedId);
+    } else {
+      setMessages([]);
+    }
+  }, [selectedId, fetchThreadMessages]);
+
+  useEffect(() => {
+    if (!isCloudSynced) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchThreads(true);
+        if (selectedId) void fetchThreadMessages(selectedId, true);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [isCloudSynced, selectedId, fetchThreads, fetchThreadMessages]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, selectedId]);
+
+  const filteredThreads = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter(
+      (t) =>
+        t.visitorName.toLowerCase().includes(q) ||
+        t.shortCode.toLowerCase().includes(q) ||
+        (t.visitorPhone && t.visitorPhone.toLowerCase().includes(q)) ||
+        t.lastMessage.toLowerCase().includes(q),
+    );
+  }, [threads, query]);
+
+  const activeThread = useMemo(
+    () => threads.find((t) => t.id === selectedId) || null,
+    [threads, selectedId],
+  );
+
+  const totalUnread = useMemo(
+    () => threads.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0),
+    [threads],
+  );
+
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeThread || !replyDraft.trim() || sendingReply) return;
+    setSendingReply(true);
+    try {
+      const res = await fetch(
+        `/api/admin/chat/threads/${encodeURIComponent(activeThread.id)}/reply`,
+        {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ text: replyDraft.trim() }),
+        },
+      );
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        thread?: LiveChatThread;
+        message?: LiveChatMessage;
+        fbDeliveryError?: string;
+        error?: string;
+      };
+      if (!res.ok || !body.ok || !body.message) {
+        showToast(body.error || 'উত্তর পাঠানো যায়নি', 'error');
+        return;
+      }
+      setMessages((prev) => [...prev, body.message!]);
+      if (body.thread) {
+        setThreads((prev) => prev.map((t) => (t.id === body.thread!.id ? body.thread! : t)));
+      }
+      setReplyDraft('');
+      if (body.fbDeliveryError) {
+        showToast(`ওয়েবসাইটে সংরক্ষিত, তবে ফেসবুকে পাঠানো যায়নি: ${body.fbDeliveryError}`, 'info');
+      }
+    } catch {
+      showToast('নেটওয়ার্ক ত্রুটি', 'error');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleToggleStatus = async (thread: LiveChatThread) => {
+    const nextStatus = thread.status === 'closed' ? 'open' : 'closed';
+    try {
+      const res = await fetch(
+        `/api/admin/chat/threads/${encodeURIComponent(thread.id)}/status`,
+        {
+          method: 'PUT',
+          headers: getAuthHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ status: nextStatus }),
+        },
+      );
+      const body = (await res.json().catch(() => ({}))) as { thread?: LiveChatThread };
+      if (res.ok && body.thread) {
+        setThreads((prev) => prev.map((t) => (t.id === body.thread!.id ? body.thread! : t)));
+        showToast(nextStatus === 'closed' ? 'চ্যাট বন্ধ করা হয়েছে' : 'চ্যাট পুনরায় খোলা হয়েছে');
+      }
+    } catch {
+      showToast('স্ট্যাটাস পরিবর্তন করা যায়নি', 'error');
+    }
+  };
+
+  const handleDeleteThread = async (thread: LiveChatThread) => {
+    try {
+      const res = await fetch(`/api/admin/chat/threads/${encodeURIComponent(thread.id)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        showToast('মুছে ফেলা যায়নি', 'error');
+        return;
+      }
+      setThreads((prev) => {
+        const remaining = prev.filter((t) => t.id !== thread.id);
+        if (selectedId === thread.id) {
+          setSelectedId(remaining[0]?.id || null);
+        }
+        return remaining;
+      });
+      showToast('কথোপকথন মুছে ফেলা হয়েছে', 'info');
+    } catch {
+      showToast('মুছে ফেলা যায়নি', 'error');
+    }
+  };
+
+  const handleGenerateLinkCode = async () => {
+    setFbBusy(true);
+    try {
+      const res = await fetch('/api/admin/chat/fb-link-code', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        fbStatus?: FbBridgeStatus;
+        error?: string;
+      };
+      if (!res.ok || !body.fbStatus) {
+        showToast(body.error || 'লিংক কোড তৈরি করা যায়নি', 'error');
+        return;
+      }
+      setFbStatus(body.fbStatus);
+      showToast('নতুন লিংক কোড তৈরি হয়েছে (১৫ মিনিট মেয়াদ)');
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
+  const handleUnlinkFb = async () => {
+    setFbBusy(true);
+    try {
+      const res = await fetch('/api/admin/chat/fb-unlink', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const body = (await res.json().catch(() => ({}))) as { fbStatus?: FbBridgeStatus };
+      if (res.ok && body.fbStatus) {
+        setFbStatus(body.fbStatus);
+        showToast('ফেসবুক পেজ ইনবক্স সংযোগ বিচ্ছিন্ন করা হয়েছে', 'info');
+      }
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
+  const handleTestFb = async () => {
+    setFbBusy(true);
+    try {
+      const res = await fetch('/api/admin/chat/fb-test', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        fbStatus?: FbBridgeStatus;
+        error?: string;
+      };
+      if (body.fbStatus) setFbStatus(body.fbStatus);
+      if (!res.ok || !body.ok) {
+        showToast(body.error || 'টেস্ট মেসেজ পাঠানো যায়নি', 'error');
+        return;
+      }
+      showToast('ফেসবুক পেজে টেস্ট মেসেজ পাঠানো হয়েছে!');
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
+  const copyText = (value: string, label: string) => {
+    navigator.clipboard
+      ?.writeText(value)
+      .then(() => showToast(`${label} কপি হয়েছে`))
+      .catch(() => showToast('কপি করা যায়নি', 'error'));
+  };
+
+  if (!isCloudSynced) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
+        লাইভ চ্যাট ও ফেসবুক পেজ ব্রিজ ব্যবহারের জন্য ক্লাউড ডাটাবেস সংযোগ প্রয়োজন।
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Top Status & Controls */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <MessageCircle className="w-5 h-5 text-blue-700" />
+              <h2 className="text-lg font-bold text-slate-900">
+                লাইভ চ্যাট ও ফেসবুক ইনবক্স ({toBnDigits(threads.length)})
+              </h2>
+              {totalUnread > 0 ? (
+                <span className="px-2 py-0.5 text-xs font-bold bg-amber-100 text-amber-800 rounded-full tabular-nums">
+                  {toBnDigits(totalUnread)} নতুন
+                </span>
+              ) : null}
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              ওয়েবসাইটের সকল চ্যাট ও ফেসবুক পেজের মেসেজ এখান থেকেই দেখুন এবং উত্তর দিন।
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void fetchThreads();
+                if (selectedId) void fetchThreadMessages(selectedId);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>রিফ্রেশ</span>
+            </button>
+            {isSuperAdmin ? (
+              <button
+                type="button"
+                onClick={() => setSetupOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                  fbStatus?.adminPsidLinked && fbStatus.hasPageToken
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-blue-300 bg-blue-50 text-blue-800'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>
+                  {fbStatus?.adminPsidLinked && fbStatus.hasPageToken
+                    ? 'ফেসবুক পেজ সংযুক্ত'
+                    : 'ফেসবুক পেজ সেটআপ'}
+                </span>
+                {setupOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Collapsible Facebook Page Connection Setup */}
+        {isSuperAdmin && setupOpen && fbStatus ? (
+          <div className="border-t border-slate-200 pt-4 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <div
+                className={`p-3 rounded-lg border ${
+                  fbStatus.hasPageToken
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+              >
+                <p className="font-bold">Page Access Token</p>
+                <p className="mt-0.5">
+                  {fbStatus.hasPageToken ? 'সেট করা আছে' : 'FB_PAGE_ACCESS_TOKEN দিন'}
+                </p>
+              </div>
+              <div
+                className={`p-3 rounded-lg border ${
+                  fbStatus.hasVerifyToken
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+              >
+                <p className="font-bold">Webhook Verify Token</p>
+                <p className="mt-0.5">
+                  {fbStatus.hasVerifyToken ? 'সেট করা আছে' : 'FB_VERIFY_TOKEN দিন'}
+                </p>
+              </div>
+              <div
+                className={`p-3 rounded-lg border ${
+                  fbStatus.hasAppSecret
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}
+              >
+                <p className="font-bold">App Secret নিরাপত্তা</p>
+                <p className="mt-0.5">
+                  {fbStatus.hasAppSecret ? 'HMAC স্বাক্ষর সক্রিয়' : 'FB_APP_SECRET (সুপারিশকৃত)'}
+                </p>
+              </div>
+              <div
+                className={`p-3 rounded-lg border ${
+                  fbStatus.adminPsidLinked
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+              >
+                <p className="font-bold">পেজ ইনবক্স লিংক</p>
+                <p className="mt-0.5 truncate">
+                  {fbStatus.adminPsidLinked
+                    ? fbStatus.pageName || 'সংযুক্ত'
+                    : 'লিংক কোড দিয়ে যুক্ত করুন'}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2.5 text-xs text-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-900">Webhook Callback URL:</span>
+                <div className="flex items-center gap-1.5 max-w-full">
+                  <code className="px-2 py-1 bg-white border border-slate-200 rounded text-[11px] truncate max-w-[260px] sm:max-w-md">
+                    {fbStatus.webhookUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => copyText(fbStatus.webhookUrl, 'Webhook URL')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded font-semibold hover:bg-slate-100 cursor-pointer shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>কপি</span>
+                  </button>
+                </div>
+              </div>
+              <ol className="list-decimal pl-5 space-y-1 leading-relaxed text-slate-600">
+                <li>
+                  সার্ভার/Vercel Environment Variables-এ <code>FB_PAGE_ACCESS_TOKEN</code>,{' '}
+                  <code>FB_VERIFY_TOKEN</code> এবং <code>FB_APP_SECRET</code> সেট করুন।
+                </li>
+                <li>
+                  Meta App Dashboard → Messenger → Webhooks-এ উপরের Webhook URL ও Verify Token দিয়ে{' '}
+                  <code>messages</code>, <code>messaging_postbacks</code> এবং{' '}
+                  <code>message_echoes</code> ফিল্ড সাবস্ক্রাইব করুন।
+                </li>
+                <li>
+                  নিচের <strong>লিংক কোড তৈরি করুন</strong> বাটনে ক্লিক করে কোডটি আপনার ফেসবুক পেজের
+                  Messenger-এ একবার মেসেজ পাঠান — স্বয়ংক্রিয়ভাবে পেজ ইনবক্স যুক্ত হয়ে যাবে।
+                </li>
+                <li>
+                  ওয়েবসাইটের মেসেজ ফেসবুকে <code>#১০১</code> কোডসহ যাবে; পেজ থেকে রিপ্লাই দিলে (অথবা{' '}
+                  <code>#১০১ উত্তর</code> লিখলে) তা সরাসরি ওয়েবসাইট চ্যাটে চলে যাবে।
+                </li>
+              </ol>
+
+              {fbStatus.linkCode ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-blue-50 border border-blue-200">
+                  <div>
+                    <p className="font-bold text-blue-900">
+                      লিংক কোড: <span className="text-sm tracking-wider">{fbStatus.linkCode}</span>
+                    </p>
+                    <p className="text-[11px] text-blue-700">
+                      আপনার ফেসবুক পেজের Messenger ইনবক্সে এই কোডটি পাঠান (মেয়াদ:{' '}
+                      {formatShortTimeBn(fbStatus.linkCodeExpiresAt)})
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText(fbStatus.linkCode!, 'লিংক কোড')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>কোড কপি</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {fbStatus.lastError ? (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
+                  সর্বশেষ ফেসবুক ত্রুটি: {fbStatus.lastError}
+                </p>
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={fbBusy}
+                  onClick={handleGenerateLinkCode}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>লিংক কোড তৈরি করুন</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={fbBusy || !fbStatus.hasPageToken || !fbStatus.adminPsidLinked}
+                  onClick={handleTestFb}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>টেস্ট মেসেজ পাঠান</span>
+                </button>
+                {fbStatus.adminPsidLinked ? (
+                  <button
+                    type="button"
+                    disabled={fbBusy}
+                    onClick={handleUnlinkFb}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Link2Off className="w-3.5 h-3.5" />
+                    <span>লিংক বিচ্ছিন্ন করুন</span>
+                  </button>
+                ) : null}
+              </div>
+              {(fbStatus.lastWebhookAt || fbStatus.lastForwardedAt) && (
+                <p className="text-[11px] text-slate-500">
+                  {fbStatus.lastForwardedAt
+                    ? `সর্বশেষ ফরওয়ার্ড: ${formatShortTimeBn(fbStatus.lastForwardedAt)}`
+                    : ''}
+                  {fbStatus.lastForwardedAt && fbStatus.lastWebhookAt ? ' · ' : ''}
+                  {fbStatus.lastWebhookAt
+                    ? `সর্বশেষ Webhook: ${formatShortTimeBn(fbStatus.lastWebhookAt)}`
+                    : ''}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Two-Column Inbox */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Thread List */}
+        <div className="lg:col-span-4 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col max-h-[580px]">
+          <div className="p-3 border-b border-slate-200">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="নাম, কোড (#১০১) বা বার্তা খুঁজুন..."
+                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+            {loadingThreads && threads.length === 0 ? (
+              <p className="p-5 text-xs text-slate-500 text-center">কথোপকথন লোড হচ্ছে...</p>
+            ) : filteredThreads.length === 0 ? (
+              <p className="p-5 text-xs text-slate-500 text-center">কোনো চ্যাট কথোপকথন নেই</p>
+            ) : (
+              filteredThreads.map((t) => {
+                const isSelected = t.id === selectedId;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedId(t.id)}
+                    className={`w-full text-left px-3.5 py-3 transition-colors cursor-pointer ${
+                      isSelected ? 'bg-blue-50 border-l-4 border-l-blue-700' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        <span className="text-blue-700 tabular-nums mr-1">
+                          #{toBnDigits(t.shortCode)}
+                        </span>
+                        {t.visitorName}
+                      </p>
+                      {t.unreadByAdmin > 0 ? (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums shrink-0">
+                          {toBnDigits(t.unreadByAdmin)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-xs text-slate-600 truncate mt-1">{t.lastMessage}</p>
+                    <div className="flex items-center justify-between gap-2 mt-1.5 text-[10px] text-slate-400">
+                      <span>
+                        {t.source === 'messenger' ? 'Messenger' : 'ওয়েবসাইট'}
+                        {t.status === 'closed' ? ' · বন্ধ' : ''}
+                      </span>
+                      <span className="tabular-nums">{formatShortTimeBn(t.updatedAt)}</span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Active Conversation */}
+        <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col min-h-[420px] max-h-[580px]">
+          {!activeThread ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 space-y-2">
+              <MessageCircle className="w-8 h-8 text-slate-300" />
+              <p className="text-sm font-medium text-slate-700">কোনো কথোপকথন নির্বাচিত নেই</p>
+              <p className="text-xs">বাম পাশ থেকে একটি চ্যাট নির্বাচন করুন।</p>
+            </div>
+          ) : (
+            <>
+              {/* Header */}
+              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900 truncate">
+                    <span className="text-blue-700 tabular-nums mr-1.5">
+                      #{toBnDigits(activeThread.shortCode)}
+                    </span>
+                    {activeThread.visitorName}
+                    {activeThread.visitorPhone ? (
+                      <span className="text-xs font-normal text-slate-600 ml-2 tabular-nums">
+                        ({activeThread.visitorPhone})
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    মাধ্যম: {activeThread.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
+                    {activeThread.status === 'closed' ? 'বন্ধ' : 'চলমান'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStatus(activeThread)}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                  >
+                    {activeThread.status === 'closed' ? 'পুনরায় খুলুন' : 'বন্ধ করুন'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteThread(activeThread)}
+                    aria-label="কথোপকথন মুছুন"
+                    className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Message Feed */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50/70">
+                {loadingMessages && messages.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-8">বার্তা লোড হচ্ছে...</p>
+                ) : messages.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-8">কোনো বার্তা নেই</p>
+                ) : (
+                  messages.map((msg) => {
+                    const isStaffSide = msg.sender === 'admin' || msg.sender === 'facebook';
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex flex-col ${isStaffSide ? 'items-end' : 'items-start'}`}
+                      >
+                        <div
+                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                            msg.sender === 'admin'
+                              ? 'bg-blue-700 text-white rounded-br-sm'
+                              : msg.sender === 'facebook'
+                                ? 'bg-indigo-700 text-white rounded-br-sm'
+                                : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
+                          }`}
+                        >
+                          <p
+                            className={`text-[10px] font-bold mb-0.5 ${
+                              isStaffSide ? 'text-blue-100' : 'text-blue-700'
+                            }`}
+                          >
+                            {msg.senderName ||
+                              (msg.sender === 'facebook'
+                                ? 'ফেসবুক পেজ'
+                                : msg.sender === 'admin'
+                                  ? 'এডমিন'
+                                  : activeThread.visitorName)}
+                            {msg.sender === 'facebook' ? ' (ফেসবুক থেকে উত্তর)' : ''}
+                          </p>
+                          <p>{msg.text}</p>
+                        </div>
+                        <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
+                          {formatShortTimeBn(msg.createdAt)}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Reply Form */}
+              <form
+                onSubmit={handleSendReply}
+                className="p-3 border-t border-slate-200 bg-white flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={replyDraft}
+                  onChange={(e) => setReplyDraft(e.target.value)}
+                  placeholder="এখানে উত্তর লিখুন (ভিজিটর সাথে সাথেই পাবেন)..."
+                  maxLength={1500}
+                  className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  disabled={!replyDraft.trim() || sendingReply}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>পাঠান</span>
+                </button>
+              </form>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

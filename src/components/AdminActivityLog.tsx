@@ -122,6 +122,54 @@ alter table public.push_subscriptions enable row level security;
 alter table public.push_config enable row level security;
 grant all privileges on table public.push_subscriptions to service_role;
 grant all privileges on table public.push_config to service_role;
+
+create table if not exists public.live_chat_threads (
+  id text primary key,
+  short_code text not null,
+  visitor_token_hash text not null unique,
+  visitor_name text not null default 'অতিথি',
+  visitor_phone text,
+  source text not null default 'website' check (source in ('website', 'messenger')),
+  fb_psid text,
+  status text not null default 'open' check (status in ('open', 'closed')),
+  last_message text not null default '',
+  last_sender text not null default 'visitor' check (last_sender in ('visitor', 'admin', 'facebook')),
+  unread_by_admin integer not null default 0,
+  unread_by_visitor integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.live_chat_messages (
+  id text primary key,
+  thread_id text not null,
+  sender text not null check (sender in ('visitor', 'admin', 'facebook')),
+  sender_name text not null default '',
+  text text not null,
+  fb_mid text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.live_chat_fb_config (
+  id integer primary key check (id = 1),
+  admin_psid text,
+  page_name text,
+  link_code text,
+  link_code_expires_at timestamptz,
+  last_webhook_at timestamptz,
+  last_forwarded_at timestamptz,
+  last_error text
+);
+
+create index if not exists idx_live_chat_threads_updated on public.live_chat_threads (updated_at desc);
+create index if not exists idx_live_chat_messages_thread on public.live_chat_messages (thread_id, created_at asc);
+create index if not exists idx_live_chat_messages_fb_mid on public.live_chat_messages (fb_mid);
+alter table public.live_chat_threads enable row level security;
+alter table public.live_chat_messages enable row level security;
+alter table public.live_chat_fb_config enable row level security;
+grant all privileges on table public.live_chat_threads to service_role;
+grant all privileges on table public.live_chat_messages to service_role;
+grant all privileges on table public.live_chat_fb_config to service_role;
 notify pgrst, 'reload schema';`;
 
 const ACTION_LABEL: Record<ModeratorActionType, { text: string; color: string }> = {

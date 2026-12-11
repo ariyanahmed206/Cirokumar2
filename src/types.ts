@@ -218,6 +218,45 @@ export interface PollItem {
   comments?: PollComment[];
 }
 
+export interface LiveChatMessage {
+  id: string;
+  threadId: string;
+  sender: 'visitor' | 'admin' | 'facebook';
+  senderName: string;
+  text: string;
+  fbMid?: string;
+  createdAt: string;
+}
+
+export interface LiveChatThread {
+  id: string;
+  shortCode: string;
+  visitorName: string;
+  visitorPhone?: string;
+  source?: 'website' | 'messenger';
+  status: 'open' | 'closed';
+  lastMessage: string;
+  lastSender: 'visitor' | 'admin' | 'facebook';
+  unreadByAdmin: number;
+  unreadByVisitor: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FbBridgeStatus {
+  hasPageToken: boolean;
+  hasVerifyToken: boolean;
+  hasAppSecret: boolean;
+  adminPsidLinked: boolean;
+  pageName?: string;
+  linkCode?: string;
+  linkCodeExpiresAt?: string;
+  webhookUrl: string;
+  lastWebhookAt?: string;
+  lastForwardedAt?: string;
+  lastError?: string;
+}
+
 export interface StoreState {
   members: Member[];
   committees: Committee[];
