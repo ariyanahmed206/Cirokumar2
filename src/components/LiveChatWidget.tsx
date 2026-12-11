@@ -236,6 +236,7 @@ export function LiveChatWidget() {
         visitorToken?: string;
         thread?: LiveChatThread;
         message?: LiveChatMessage;
+        fbForwarded?: boolean;
         error?: string;
       };
       if (!res.ok || !body.ok || !body.message || !body.thread) {
@@ -246,13 +247,16 @@ export function LiveChatWidget() {
         setToken(body.visitorToken);
         saveToken(body.visitorToken);
       }
+      const nextFbConnected =
+        typeof body.fbForwarded === 'boolean' ? body.fbForwarded || fbConnected : fbConnected;
+      setFbConnected(nextFbConnected);
       const nextMsgs = [...messages.filter((m) => m.id !== body.message!.id), body.message];
       setThread(body.thread);
       setMessages(nextMsgs);
       saveCachedChat({
         thread: body.thread,
         messages: nextMsgs,
-        fbConnected,
+        fbConnected: nextFbConnected,
       });
       setDraft('');
     } catch {

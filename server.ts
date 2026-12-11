@@ -5315,31 +5315,55 @@ async function sendFacebookMessengerText(
   if (!recipientPsid) {
     return { ok: false, error: 'প্রাপকের Facebook PSID নেই' };
   }
-  try {
+
+  const postMessage = async (payload: Record<string, any>) => {
     const resp = await fetch(`${FB_GRAPH_BASE}/me/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${FB_PAGE_ACCESS_TOKEN}`,
       },
-      body: JSON.stringify({
-        messaging_type: 'RESPONSE',
-        recipient: { id: recipientPsid },
-        message: { text: text.slice(0, 1900) },
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(6000),
     });
     const body = (await resp.json().catch(() => ({}))) as {
       message_id?: string;
-      error?: { message?: string };
+      error?: { message?: string; code?: number; error_subcode?: number };
     };
-    if (!resp.ok) {
-      return { ok: false, error: body?.error?.message || `Graph API HTTP ${resp.status}` };
+    return { ok: resp.ok, status: resp.status, body };
+  };
+
+  try {
+    const trimmedText = text.slice(0, 1900);
+    let attempt = await postMessage({
+      messaging_type: 'RESPONSE',
+      recipient: { id: recipientPsid },
+      message: { text: trimmedText },
+    });
+
+    // Retry with HUMAN_AGENT tag if the 24-hour standard messaging window expired
+    if (
+      !attempt.ok &&
+      (attempt.body?.error?.code === 10 || attempt.body?.error?.error_subcode === 2018278)
+    ) {
+      const retry = await postMessage({
+        messaging_type: 'MESSAGE_TAG',
+        tag: 'HUMAN_AGENT',
+        recipient: { id: recipientPsid },
+        message: { text: trimmedText },
+      });
+      if (retry.ok) attempt = retry;
     }
-    if (body.message_id) {
-      rememberSentFbMid(body.message_id);
+
+    if (!attempt.ok) {
+      const code = attempt.body?.error?.code;
+      const msg = attempt.body?.error?.message || `Graph API HTTP ${attempt.status}`;
+      return { ok: false, error: code ? `(${code}) ${msg}` : msg };
     }
-    return { ok: true, messageId: body.message_id };
+    if (attempt.body.message_id) {
+      rememberSentFbMid(attempt.body.message_id);
+    }
+    return { ok: true, messageId: attempt.body.message_id };
   } catch (err: any) {
     return { ok: false, error: err?.message || 'Facebook API সংযোগ ত্রুটি' };
   }
@@ -5437,7 +5461,16 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
   let fbForwarded = false;
   const cfg = await getFbBridgeConfig();
   const adminPsid = getEffectiveAdminPsid(cfg);
-  if (FB_PAGE_ACCESS_TOKEN && adminPsid) {
+  if (!FB_PAGE_ACCESS_TOKEN) {
+    await saveFbBridgeConfig({
+      lastError: 'ওয়েবসাইটের মেসেজ ফেসবুকে পাঠাতে সার্ভারে FB_PAGE_ACCESS_TOKEN সেট করুন',
+    });
+  } else if (!adminPsid) {
+    await saveFbBridgeConfig({
+      lastError:
+        'ফেসবুক পেজ ইনবক্স লিংক করা নেই — এডমিন ড্যাশবোর্ডের লাইভ চ্যাট → ফেসবুক পেজ সেটআপ থেকে লিংক কোড দিয়ে যুক্ত করুন',
+    });
+  } else {
     const header = `[ওয়েবসাইট চ্যাট #${thread.shortCode} · ${thread.visitorName}${thread.visitorPhone ? ` · ${thread.visitorPhone}` : ''}]`;
     const fbRes = await sendFacebookMessengerText(adminPsid, `${header}\n${text}`);
     if (fbRes.ok) {
@@ -5484,7 +5517,8 @@ app.post('/api/chat/read', requireSupabase, async (req, res) => {
 // Facebook Page Webhook Verification (GET)
 app.get('/api/facebook/webhook', (req, res) => {
   const mode = cleanText(req.query['hub.mode'], 40);
-  const token = typeof req.query['hub.verify_token'] === 'string' ? req.query['hub.verify_token'] : '';
+  const token =
+    typeof req.query['hub.verify_token'] === 'string' ? req.query['hub.verify_token'].trim() : '';
   const challenge = typeof req.query['hub.challenge'] === 'string' ? req.query['hub.challenge'] : '';
   if (!FB_VERIFY_TOKEN) {
     res.status(503).send('Verify token not configured');
@@ -5613,7 +5647,10 @@ app.post('/api/facebook/webhook', async (req: any, res) => {
         Boolean(cfg.linkCode) &&
         Boolean(cfg.linkCodeExpiresAt) &&
         new Date(cfg.linkCodeExpiresAt!).getTime() > Date.now();
-      if (hasValidLinkCode && rawText.trim().toUpperCase() === cfg.linkCode!.toUpperCase() && senderId) {
+      const matchedCode =
+        hasValidLinkCode &&
+        rawText.trim().toUpperCase().includes(cfg.linkCode!.trim().toUpperCase());
+      if (matchedCode && senderId) {
         const fetchedPageName = await fetchFacebookPageProfileName();
         cfg = await saveFbBridgeConfig({
           adminPsid: senderId,
@@ -5622,10 +5659,13 @@ app.post('/api/facebook/webhook', async (req: any, res) => {
           linkCodeExpiresAt: undefined,
           lastError: undefined,
         });
-        await sendFacebookMessengerText(
+        const ack = await sendFacebookMessengerText(
           senderId,
           '✅ চিরকুমার সংঘ বাংলাদেশ ওয়েবসাইট লাইভ চ্যাট সফলভাবে যুক্ত হয়েছে! এখন থেকে ওয়েবসাইটের ভিজিটরদের মেসেজ এখানে আসবে এবং আপনি রিপ্লাই দিলে তা ওয়েবসাইটে পৌঁছে যাবে।',
         );
+        if (!ack.ok && ack.error) {
+          cfg = await saveFbBridgeConfig({ lastError: ack.error });
+        }
         continue;
       }
 
@@ -5716,7 +5756,13 @@ app.post('/api/facebook/webhook', async (req: any, res) => {
 
 // Admin & Moderator Live Chat Inbox APIs
 app.get('/api/admin/chat/threads', requireSupabase, requireStaff, async (req, res) => {
-  const [threads, cfg] = await Promise.all([chatListThreads(200), getFbBridgeConfig()]);
+  let [threads, cfg] = await Promise.all([chatListThreads(200), getFbBridgeConfig()]);
+  if (FB_PAGE_ACCESS_TOKEN && !cfg.pageName) {
+    const fetchedPageName = await fetchFacebookPageProfileName();
+    if (fetchedPageName) {
+      cfg = await saveFbBridgeConfig({ pageName: fetchedPageName });
+    }
+  }
   res.json({
     threads: threads.map(toPublicChatThread),
     fbStatus: buildPublicFbStatus(req, cfg),
@@ -5758,12 +5804,22 @@ app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, asy
 
   let sentFbMid: string | undefined;
   let fbDeliveryError: string | undefined;
-  if (thread.source === 'messenger' && thread.fbPsid && FB_PAGE_ACCESS_TOKEN) {
-    const fbRes = await sendFacebookMessengerText(thread.fbPsid, text);
-    if (fbRes.ok) {
-      sentFbMid = fbRes.messageId;
+  if (thread.source === 'messenger') {
+    if (!FB_PAGE_ACCESS_TOKEN) {
+      fbDeliveryError = 'সার্ভারে FB_PAGE_ACCESS_TOKEN সেট করা নেই';
+    } else if (!thread.fbPsid) {
+      fbDeliveryError = 'প্রাপকের Messenger আইডি পাওয়া যায়নি';
     } else {
-      fbDeliveryError = fbRes.error;
+      const fbRes = await sendFacebookMessengerText(thread.fbPsid, text);
+      if (fbRes.ok) {
+        sentFbMid = fbRes.messageId;
+        await saveFbBridgeConfig({ lastForwardedAt: new Date().toISOString(), lastError: undefined });
+      } else {
+        fbDeliveryError = fbRes.error;
+        if (fbRes.error) {
+          await saveFbBridgeConfig({ lastError: fbRes.error });
+        }
+      }
     }
   }
 
@@ -5867,6 +5923,43 @@ app.post('/api/admin/chat/fb-test', requireSupabase, requireSuperAdmin, async (r
     lastError: undefined,
   });
   res.json({ ok: true, fbStatus: buildPublicFbStatus(req, updated) });
+});
+
+// 1-Click link an existing Messenger thread sender as the Page Admin Inbox receiver
+app.post('/api/admin/chat/threads/:id/link-as-admin', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const thread = await chatFindThreadById(id);
+  if (!thread || thread.source !== 'messenger' || !thread.fbPsid) {
+    res.status(400).json({ error: 'এটি বৈধ Messenger কথোপকথন নয়' });
+    return;
+  }
+  const fetchedPageName = await fetchFacebookPageProfileName();
+  let cfg = await saveFbBridgeConfig({
+    adminPsid: thread.fbPsid,
+    pageName: fetchedPageName || 'ফেসবুক পেজ',
+    linkCode: undefined,
+    linkCodeExpiresAt: undefined,
+    lastError: undefined,
+  });
+
+  let sendError: string | undefined;
+  if (FB_PAGE_ACCESS_TOKEN) {
+    const fbRes = await sendFacebookMessengerText(
+      thread.fbPsid,
+      '✅ চিরকুমার সংঘ বাংলাদেশ: এই মেসেঞ্জার অ্যাকাউন্টটি ওয়েবসাইটের লাইভ চ্যাট এডমিন ইনবক্স হিসেবে যুক্ত করা হয়েছে। এখন থেকে ওয়েবসাইটের নতুন মেসেজ এখানেই পাবেন।',
+    );
+    if (fbRes.ok) {
+      cfg = await saveFbBridgeConfig({ lastForwardedAt: new Date().toISOString(), lastError: undefined });
+    } else if (fbRes.error) {
+      sendError = fbRes.error;
+      cfg = await saveFbBridgeConfig({ lastError: fbRes.error });
+    }
+  } else {
+    sendError = 'সার্ভারে FB_PAGE_ACCESS_TOKEN সেট করা নেই';
+    cfg = await saveFbBridgeConfig({ lastError: sendError });
+  }
+
+  res.json({ ok: !sendError, fbStatus: buildPublicFbStatus(req, cfg), sendError });
 });
 
 // Public OpenGraph thumbnail endpoints (converts base64 data URIs to HTTP images for Messenger/WhatsApp)

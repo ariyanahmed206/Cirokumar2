@@ -46,6 +46,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
   const [fbBusy, setFbBusy] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const autoCheckedSetupRef = useRef(false);
 
   const fetchThreads = useCallback(
     async (silent = false) => {
@@ -67,7 +68,19 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         if (!body) return;
         const list = Array.isArray(body.threads) ? body.threads : [];
         setThreads(list);
-        if (body.fbStatus) setFbStatus(body.fbStatus);
+        if (body.fbStatus) {
+          setFbStatus(body.fbStatus);
+          if (
+            !autoCheckedSetupRef.current &&
+            isSuperAdmin &&
+            (!body.fbStatus.hasPageToken ||
+              !body.fbStatus.adminPsidLinked ||
+              Boolean(body.fbStatus.lastError))
+          ) {
+            autoCheckedSetupRef.current = true;
+            setSetupOpen(true);
+          }
+        }
         const totalUnread = list.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0);
         onUnreadChange?.(totalUnread);
         setSelectedId((prev) => {
@@ -315,6 +328,38 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
     }
   };
 
+  const handleLinkMessengerThreadAsAdmin = async (thread: LiveChatThread) => {
+    setFbBusy(true);
+    try {
+      const res = await fetch(
+        `/api/admin/chat/threads/${encodeURIComponent(thread.id)}/link-as-admin`,
+        {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        },
+      );
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        fbStatus?: FbBridgeStatus;
+        sendError?: string;
+        error?: string;
+      };
+      if (body.fbStatus) setFbStatus(body.fbStatus);
+      if (!res.ok) {
+        showToast(body.error || 'লিংক করা যায়নি', 'error');
+        return;
+      }
+      if (body.sendError) {
+        showToast(`ইনবক্স যুক্ত হয়েছে, তবে টেস্ট পাঠানো যায়নি: ${body.sendError}`, 'info');
+      } else {
+        showToast(`'${thread.visitorName}'-এর মেসেঞ্জার এডমিন ইনবক্স হিসেবে যুক্ত হয়েছে!`);
+      }
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
   const copyText = (value: string, label: string) => {
     navigator.clipboard
       ?.writeText(value)
@@ -388,6 +433,21 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
             ) : null}
           </div>
         </div>
+
+        {/* Always-visible warning when Website -> Facebook forwarding is incomplete or errored */}
+        {isSuperAdmin &&
+        fbStatus &&
+        (!fbStatus.hasPageToken || !fbStatus.adminPsidLinked || fbStatus.lastError) ? (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+            <span className="leading-relaxed">
+              {!fbStatus.hasPageToken
+                ? 'ওয়েবসাইটের মেসেজ ফেসবুক পেজে পাঠাতে Vercel Environment Variables-এ FB_PAGE_ACCESS_TOKEN যোগ করে Redeploy করুন।'
+                : !fbStatus.adminPsidLinked
+                  ? 'ওয়েবসাইটের মেসেজ ফেসবুকে ফরওয়ার্ড করতে নিচের লিংক কোড পেজে পাঠান অথবা নিচের যেকোনো Messenger কথোপকথনে "এডমিন ইনবক্স লিংক" চাপুন।'
+                  : `সর্বশেষ ফেসবুক ফরওয়ার্ড ত্রুটি: ${fbStatus.lastError}`}
+            </span>
+          </div>
+        ) : null}
 
         {/* Collapsible Facebook Page Connection Setup */}
         {isSuperAdmin && setupOpen && fbStatus ? (
@@ -647,7 +707,18 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                     {activeThread.status === 'closed' ? 'বন্ধ' : 'চলমান'}
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {isSuperAdmin && activeThread.source === 'messenger' ? (
+                    <button
+                      type="button"
+                      disabled={fbBusy}
+                      onClick={() => handleLinkMessengerThreadAsAdmin(activeThread)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>এডমিন ইনবক্স লিংক</span>
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => handleToggleStatus(activeThread)}
