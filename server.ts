@@ -3,12 +3,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createRequire } from 'node:module';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-
-const require = createRequire(import.meta.url);
-const webPush = require('web-push') as typeof import('web-push');
+import * as webPush from 'web-push';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -4796,14 +4793,16 @@ app.get('/polls', async (req, res, next) => {
 
 // Start Vite dev middleware or serve static production build
 async function startServer() {
-  if (!IS_PROD) {
-    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+  if (!IS_PROD && !process.env.VERCEL) {
+    const vitePkg = 'vite';
+    const vitePromise = import(/* @vite-ignore */ vitePkg).then(
+      ({ createServer: createViteServer }: typeof import('vite')) =>
       createViteServer({
         plugins: [
           {
             name: 'disable-hmr-websocket-in-middleware',
             enforce: 'post',
-            transform(code, id) {
+            transform(code: string, id: string) {
               const cleanId = id.split('?')[0].replace(/\\/g, '/');
               if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
                 return code.replace(
