@@ -15,8 +15,6 @@ import { useStore } from '../context/StoreContext';
 import { ASSETS, OFFICIAL_SLOGANS, ORGANIZATION_RULES } from '../data/seed';
 import {
   BD_DIVISIONS,
-  getDistrictsForDivision,
-  getUpazilasForDistrict,
   parseMemberLocation,
 } from '../data/bdLocations';
 import {
@@ -69,9 +67,6 @@ export function HomePage({ navigate }: HomePageProps) {
     return () => window.clearInterval(timer);
   }, [heroSlides.length]);
 
-  const [selectedDiv, setSelectedDiv] = useState<string>('');
-  const [selectedDist, setSelectedDist] = useState<string>('');
-
   const parsedMemberLocations = useMemo(
     () => state.members.map((m) => parseMemberLocation(m.area)),
     [state.members],
@@ -90,36 +85,6 @@ export function HomePage({ navigate }: HomePageProps) {
       count: counts.get(d.name) || 0,
     })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }, [parsedMemberLocations]);
-
-  const districtStats = useMemo(() => {
-    if (!selectedDiv) return [];
-    const list = getDistrictsForDivision(selectedDiv);
-    const counts = new Map<string, number>();
-    list.forEach((d) => counts.set(d.name, 0));
-    parsedMemberLocations.forEach((loc) => {
-      if (loc.division === selectedDiv && loc.district) {
-        counts.set(loc.district, (counts.get(loc.district) || 0) + 1);
-      }
-    });
-    return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [parsedMemberLocations, selectedDiv]);
-
-  const upazilaStats = useMemo(() => {
-    if (!selectedDiv || !selectedDist) return [];
-    const list = getUpazilasForDistrict(selectedDiv, selectedDist);
-    const counts = new Map<string, number>();
-    list.forEach((u) => counts.set(u, 0));
-    parsedMemberLocations.forEach((loc) => {
-      if (loc.district === selectedDist && loc.upazila) {
-        counts.set(loc.upazila, (counts.get(loc.upazila) || 0) + 1);
-      }
-    });
-    return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [parsedMemberLocations, selectedDiv, selectedDist]);
 
   const activePolls = useMemo(
     () => (state.polls || []).filter((p) => p.status === 'active').slice(0, 2),
@@ -155,9 +120,18 @@ export function HomePage({ navigate }: HomePageProps) {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-between space-y-8">
               <div className="space-y-5">
-                <p className="text-xs sm:text-sm font-medium text-blue-700">
-                  অফিসিয়াল ওয়েবসাইট · প্রতিষ্ঠিত ২০২৫ · বাংলাদেশ
-                </p>
+                <div className="flex items-center gap-3">
+                  <ResilientImage
+                    src={state.settings.logoUrl || ASSETS.crest}
+                    fallbackSrc={ASSETS.crest}
+                    alt="চিরকুমার সংঘ বাংলাদেশ লোগো"
+                    priority
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl border border-slate-200 bg-white p-1 object-contain shrink-0"
+                  />
+                  <p className="text-xs sm:text-sm font-medium text-blue-700">
+                    অফিসিয়াল ওয়েবসাইট · প্রতিষ্ঠিত ২০২৫ · বাংলাদেশ
+                  </p>
+                </div>
 
                 <h1
                   className="font-bold tracking-tight text-slate-900 leading-[1.15]"
@@ -325,14 +299,14 @@ export function HomePage({ navigate }: HomePageProps) {
         </div>
       </section>
 
-      {/* Division, District & Upazila Member Network Stats */}
+      {/* Division Member Network Stats (click a division to see all members of that division) */}
       <section className="py-12 lg:py-16 bg-slate-50/70 border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
               <p className="text-xs font-medium text-blue-700 mb-1.5">সারাদেশব্যাপী পরিসংখ্যান</p>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-                বিভাগ, জেলা ও উপজেলা ভিত্তিক সদস্য
+                বিভাগ ভিত্তিক সদস্য
               </h2>
             </div>
             <button
@@ -347,123 +321,21 @@ export function HomePage({ navigate }: HomePageProps) {
 
           {/* 8 Division Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
-            {divisionStats.map((div) => {
-              const active = selectedDiv === div.name;
-              return (
-                <button
-                  key={div.name}
-                  type="button"
-                  onClick={() => {
-                    if (active) {
-                      setSelectedDiv('');
-                      setSelectedDist('');
-                    } else {
-                      setSelectedDiv(div.name);
-                      setSelectedDist('');
-                    }
-                  }}
-                  className={`rounded-xl border p-3 text-left transition-all cursor-pointer ${
-                    active
-                      ? 'bg-blue-700 text-white border-blue-700 shadow-xs'
-                      : 'bg-white text-slate-900 border-slate-200 hover:border-blue-300'
-                  }`}
-                >
-                  <p className={`text-xs font-semibold truncate ${active ? 'text-blue-100' : 'text-slate-600'}`}>
-                    {div.name}
-                  </p>
-                  <p className="text-xl font-bold mt-1 tabular-nums">
-                    {isBootstrapping ? '…' : toBnDigits(div.count)}
-                  </p>
-                  <p className={`text-[11px] mt-0.5 ${active ? 'text-blue-100' : 'text-slate-500'}`}>
-                    জন সদস্য
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* District drill-down when a Division is selected */}
-          {selectedDiv ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-bold text-slate-900">
-                  {selectedDiv} বিভাগের জেলাসমূহ (জেলায় ক্লিক করে উপজেলা দেখুন)
+            {divisionStats.map((div) => (
+              <button
+                key={div.name}
+                type="button"
+                onClick={() => navigate(`/members?division=${encodeURIComponent(div.name)}`)}
+                className="rounded-xl border border-slate-200 bg-white text-slate-900 p-3 text-left transition-all hover:border-blue-500 hover:bg-blue-50/40 cursor-pointer"
+              >
+                <p className="text-xs font-semibold truncate text-slate-600">{div.name}</p>
+                <p className="text-xl font-bold mt-1 tabular-nums text-slate-900">
+                  {isBootstrapping ? '…' : toBnDigits(div.count)}
                 </p>
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigate(`/members?division=${encodeURIComponent(selectedDiv)}`)
-                  }
-                  className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
-                >
-                  {selectedDiv} বিভাগের সদস্য দেখুন →
-                </button>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {districtStats.map((dist) => {
-                  const isDistActive = selectedDist === dist.name;
-                  return (
-                    <button
-                      key={dist.name}
-                      type="button"
-                      onClick={() => setSelectedDist(isDistActive ? '' : dist.name)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
-                        isDistActive
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : dist.count > 0
-                            ? 'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100'
-                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {dist.name} ({toBnDigits(dist.count)})
-                    </button>
-                  );
-                })}
-              </div>
-
-              {selectedDist && upazilaStats.length > 0 ? (
-                <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-bold text-slate-700">
-                      {selectedDist} জেলার উপজেলা / থানাসমূহ:
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        navigate(
-                          `/members?division=${encodeURIComponent(selectedDiv)}&district=${encodeURIComponent(selectedDist)}`,
-                        )
-                      }
-                      className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
-                    >
-                      {selectedDist} জেলার সদস্য দেখুন →
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {upazilaStats.map((upz) => (
-                      <button
-                        key={upz.name}
-                        type="button"
-                        onClick={() =>
-                          navigate(
-                            `/members?division=${encodeURIComponent(selectedDiv)}&district=${encodeURIComponent(selectedDist)}&upazila=${encodeURIComponent(upz.name)}`,
-                          )
-                        }
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer tabular-nums ${
-                          upz.count > 0
-                            ? 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
-                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {upz.name} ({toBnDigits(upz.count)})
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+                <p className="text-[11px] mt-0.5 text-slate-500">জন সদস্য</p>
+              </button>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -825,6 +697,7 @@ export function HomePage({ navigate }: HomePageProps) {
             <div className="lg:col-span-4 space-y-5">
               <ResilientImage
                 src={state.settings.logoUrl || ASSETS.crest}
+                fallbackSrc={ASSETS.crest}
                 alt="সংগঠনের প্রতীক"
                 className="w-20 h-20 rounded-lg border border-slate-200 p-2 bg-white object-contain"
               />

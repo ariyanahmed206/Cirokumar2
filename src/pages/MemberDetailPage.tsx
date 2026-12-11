@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
+import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { ResilientImage } from '../components/ResilientImage';
 import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
@@ -140,10 +141,17 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
       reason: eReason.trim() || undefined,
     };
 
-    if (eName.trim() !== member.name) payload.name = eName.trim();
+    const finalName = hasEnglishLetters(eName)
+      ? translateEnglishToBengali(eName, 'name').trim()
+      : eName.trim();
+    const finalArea = hasEnglishLetters(eArea)
+      ? translateEnglishToBengali(eArea, 'location').trim()
+      : eArea.trim();
+
+    if (finalName !== member.name) payload.name = finalName;
     if (ageNum !== member.age) payload.age = ageNum;
     if (eProfession.trim() !== member.profession) payload.profession = eProfession.trim();
-    if (eArea.trim() !== member.area) payload.area = eArea.trim();
+    if (finalArea !== member.area) payload.area = finalArea;
     if ((eEducation.trim() || null) !== (member.education || null)) {
       payload.education = eEducation.trim() || null;
     }
@@ -510,6 +518,11 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
                     required
                     value={eName}
                     onChange={(e) => setEName(e.target.value)}
+                    onBlur={() => {
+                      if (hasEnglishLetters(eName)) {
+                        setEName(translateEnglishToBengali(eName, 'name').trim());
+                      }
+                    }}
                     className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
                   />
                 </div>

@@ -2541,6 +2541,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   <div className="flex items-center gap-4">
                     <ResilientImage
                       src={state.settings.logoUrl || ASSETS.crest}
+                      fallbackSrc={ASSETS.crest}
                       alt="বর্তমান লোগো"
                       className="w-16 h-16 rounded-lg border border-slate-200 p-1 object-contain bg-white"
                     />

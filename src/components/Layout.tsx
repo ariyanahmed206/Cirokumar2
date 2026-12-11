@@ -81,7 +81,9 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
           >
             <ResilientImage
               src={state.settings.logoUrl || ASSETS.crest}
+              fallbackSrc={ASSETS.crest}
               alt="চিরকুমার সংঘ বাংলাদেশ লোগো"
+              priority
               className="w-7 h-7 sm:w-8 sm:h-8 rounded object-contain bg-white"
             />
             <span>চিরকুমার সংঘ বাংলাদেশ</span>
@@ -201,6 +203,7 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
               <div className="flex items-center gap-2.5">
                 <ResilientImage
                   src={state.settings.logoUrl || ASSETS.crest}
+                  fallbackSrc={ASSETS.crest}
                   alt="চিরকুমার সংঘ বাংলাদেশ লোগো"
                   className="w-8 h-8 rounded object-contain bg-white border border-slate-200 p-0.5"
                 />

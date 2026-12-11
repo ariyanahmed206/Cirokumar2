@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { CheckCircle2, Trash2, Upload } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { isValidEmail, readImageFile } from '../utils/bengali';
+import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { Member } from '../types';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 
@@ -78,12 +79,22 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
       return;
     }
 
+    const normalizedName = hasEnglishLetters(name)
+      ? translateEnglishToBengali(name, 'name').trim()
+      : name.trim();
+    const normalizedArea = hasEnglishLetters(area)
+      ? translateEnglishToBengali(area, 'location').trim()
+      : area.trim();
+
+    if (normalizedName !== name) setName(normalizedName);
+    if (normalizedArea !== area) setArea(normalizedArea);
+
     setSubmitting(true);
     const created = await addMember({
-      name: name.trim(),
+      name: normalizedName,
       age: parsedAge,
       profession: profession.trim(),
-      area: area.trim(),
+      area: normalizedArea,
       education: education.trim() || undefined,
       phone: phone.trim() || undefined,
       email: email.trim() || undefined,
@@ -161,19 +172,47 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
           ) : null}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <div className="sm:col-span-2">
-              <label htmlFor="bio-name" className="block text-sm font-medium text-slate-800 mb-1.5">
-                নাম *
-              </label>
+            <div className="sm:col-span-2 space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <label htmlFor="bio-name" className="block text-sm font-medium text-slate-800">
+                  নাম *
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  ইংরেজিতে লিখলেও স্বয়ংক্রিয়ভাবে বাংলা হবে
+                </span>
+              </div>
               <input
                 id="bio-name"
                 type="text"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="আপনার পূর্ণ নাম"
+                onBlur={() => {
+                  if (hasEnglishLetters(name)) {
+                    const converted = translateEnglishToBengali(name, 'name').trim();
+                    if (converted && converted !== name) setName(converted);
+                  }
+                }}
+                placeholder="আপনার পূর্ণ নাম (যেমন: মোঃ নাজমুল সেখ অথবা Md Nazmul)"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
               />
+              {hasEnglishLetters(name) ? (
+                <div className="flex items-center justify-between gap-2 text-xs text-blue-700 bg-blue-50/70 border border-blue-200/80 rounded-lg px-3 py-1.5">
+                  <span className="truncate">
+                    বাংলা রূপান্তর: {translateEnglishToBengali(name, 'name')}
+                  </span>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setName(translateEnglishToBengali(name, 'name').trim());
+                    }}
+                    className="font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    বাংলা করুন
+                  </button>
+                </div>
+              ) : null}
             </div>
 
             <div>

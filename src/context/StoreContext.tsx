@@ -447,7 +447,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...(body.data.settings || {}),
           logoUrl:
             body.data.settings?.logoUrl ??
-            (mediaPending ? prevSnap.settings.logoUrl : undefined),
+            (mediaPending
+              ? prevSnap.settings.logoUrl || INITIAL_STORE_STATE.settings.logoUrl
+              : INITIAL_STORE_STATE.settings.logoUrl),
           heroImages:
             Array.isArray(body.data.settings?.heroImages) &&
             body.data.settings.heroImages.length > 0
@@ -514,7 +516,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             }),
             settings: {
               ...curr.settings,
-              logoUrl: manifest.settings?.logoUrl || undefined,
+              logoUrl:
+                manifest.settings?.logoUrl ||
+                curr.settings.logoUrl ||
+                INITIAL_STORE_STATE.settings.logoUrl,
               heroImages: Array.isArray(manifest.settings?.heroImages)
                 ? manifest.settings.heroImages
                 : [],

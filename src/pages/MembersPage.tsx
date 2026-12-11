@@ -21,7 +21,6 @@ import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
 import {
   BD_DIVISIONS,
   getDistrictsForDivision,
-  getUpazilasForDistrict,
   parseMemberLocation,
 } from '../data/bdLocations';
 
@@ -42,21 +41,18 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
   const [query, setQuery] = useState('');
   const [divisionFilter, setDivisionFilter] = useState('সব');
   const [districtFilter, setDistrictFilter] = useState('সব');
-  const [upazilaFilter, setUpazilaFilter] = useState('সব');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const [idCardMember, setIdCardMember] = useState<Member | null>(null);
 
-  // Sync URL query params (e.g. /members?division=ঢাকা&district=ঢাকা&upazila=মিরপুর)
+  // Sync URL query params (e.g. /members?division=ঢাকা&district=ঢাকা)
   useEffect(() => {
     const params = new URLSearchParams(locationSearch || window.location.search || '');
     const div = params.get('division');
     const dist = params.get('district');
-    const upz = params.get('upazila');
-    if (div || dist || upz) {
+    if (div || dist) {
       setDivisionFilter(div || 'সব');
       setDistrictFilter(dist || 'সব');
-      setUpazilaFilter(upz || 'সব');
       setPage(1);
     }
   }, [locationSearch]);
@@ -111,32 +107,12 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }, [membersWithLoc, divisionFilter]);
 
-  // Upazila options for selected district (with member counts)
-  const upazilaStats = useMemo(() => {
-    if (districtFilter === 'সব') return [];
-    const baseUpazilas = getUpazilasForDistrict(
-      divisionFilter !== 'সব' ? divisionFilter : undefined,
-      districtFilter,
-    );
-    const counts = new Map<string, number>();
-    baseUpazilas.forEach((u) => counts.set(u, 0));
-    membersWithLoc.forEach(({ loc }) => {
-      if (loc.district === districtFilter && loc.upazila) {
-        counts.set(loc.upazila, (counts.get(loc.upazila) || 0) + 1);
-      }
-    });
-    return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [membersWithLoc, divisionFilter, districtFilter]);
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = membersWithLoc
       .filter(({ member: m, loc }) => {
         if (divisionFilter !== 'সব' && loc.division !== divisionFilter) return false;
         if (districtFilter !== 'সব' && loc.district !== districtFilter) return false;
-        if (upazilaFilter !== 'সব' && loc.upazila !== upazilaFilter) return false;
         if (!q) return true;
         return (
           m.name.toLowerCase().includes(q) ||
@@ -151,7 +127,7 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
       const diff = memberNoValue(a.memberNo) - memberNoValue(b.memberNo);
       return sortOrder === 'asc' ? diff : -diff;
     });
-  }, [membersWithLoc, query, divisionFilter, districtFilter, upazilaFilter, sortOrder]);
+  }, [membersWithLoc, query, divisionFilter, districtFilter, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -160,14 +136,12 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
   const hasActiveFilter =
     Boolean(query.trim()) ||
     divisionFilter !== 'সব' ||
-    districtFilter !== 'সব' ||
-    upazilaFilter !== 'সব';
+    districtFilter !== 'সব';
 
   const resetFilters = () => {
     setQuery('');
     setDivisionFilter('সব');
     setDistrictFilter('সব');
-    setUpazilaFilter('সব');
     setPage(1);
   };
 
@@ -196,12 +170,12 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
           </button>
         </div>
 
-        {/* Interactive Division -> District -> Upazila Quick Breakdown */}
+        {/* Interactive Division -> District Quick Breakdown */}
         <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
               <MapPin className="w-4 h-4 text-blue-700" />
-              <span>বিভাগ, জেলা ও উপজেলা ভিত্তিক সদস্য পরিসংখ্যান</span>
+              <span>বিভাগ ও জেলা ভিত্তিক সদস্য পরিসংখ্যান</span>
             </p>
             {hasActiveFilter ? (
               <button
@@ -222,7 +196,6 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
               onClick={() => {
                 setDivisionFilter('সব');
                 setDistrictFilter('সব');
-                setUpazilaFilter('সব');
                 setPage(1);
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
@@ -240,7 +213,6 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                 onClick={() => {
                   setDivisionFilter(d.name);
                   setDistrictFilter('সব');
-                  setUpazilaFilter('সব');
                   setPage(1);
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
@@ -267,7 +239,6 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                     type="button"
                     onClick={() => {
                       setDistrictFilter(districtFilter === dist.name ? 'সব' : dist.name);
-                      setUpazilaFilter('সব');
                       setPage(1);
                     }}
                     className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer tabular-nums ${
@@ -284,41 +255,11 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
               </div>
             </div>
           ) : null}
-
-          {/* Upazila breakdown when a district is selected */}
-          {districtFilter !== 'সব' && upazilaStats.length > 0 ? (
-            <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
-              <p className="text-[11px] font-semibold text-slate-500">
-                {districtFilter} জেলার উপজেলা / থানা:
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {upazilaStats.map((upz) => (
-                  <button
-                    key={upz.name}
-                    type="button"
-                    onClick={() => {
-                      setUpazilaFilter(upazilaFilter === upz.name ? 'সব' : upz.name);
-                      setPage(1);
-                    }}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer tabular-nums ${
-                      upazilaFilter === upz.name
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : upz.count > 0
-                          ? 'bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
-                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {upz.name} ({toBnDigits(upz.count)})
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
         </div>
 
         {/* Search, Cascading Area Dropdowns & Sort Controls */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
-          <div className="relative lg:col-span-4">
+          <div className="relative lg:col-span-5">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -338,7 +279,6 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
             onChange={(e) => {
               setDivisionFilter(e.target.value);
               setDistrictFilter('সব');
-              setUpazilaFilter('সব');
               setPage(1);
             }}
             className="lg:col-span-2 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
@@ -356,33 +296,14 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
             value={districtFilter}
             onChange={(e) => {
               setDistrictFilter(e.target.value);
-              setUpazilaFilter('সব');
               setPage(1);
             }}
-            className="lg:col-span-2 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
+            className="lg:col-span-3 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
           >
             <option value="সব">সকল জেলা</option>
             {districtStats.map((d) => (
               <option key={d.name} value={d.name}>
                 {d.name} ({toBnDigits(d.count)})
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="উপজেলা নির্বাচন করুন"
-            value={upazilaFilter}
-            disabled={districtFilter === 'সব'}
-            onChange={(e) => {
-              setUpazilaFilter(e.target.value);
-              setPage(1);
-            }}
-            className="lg:col-span-2 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
-          >
-            <option value="সব">সকল উপজেলা</option>
-            {upazilaStats.map((u) => (
-              <option key={u.name} value={u.name}>
-                {u.name} ({toBnDigits(u.count)})
               </option>
             ))}
           </select>

@@ -3,6 +3,7 @@ import { Shield } from 'lucide-react';
 
 interface ResilientImageProps {
   src?: string;
+  fallbackSrc?: string;
   alt: string;
   className?: string;
   fallbackLabel?: string;
@@ -11,18 +12,21 @@ interface ResilientImageProps {
 
 export function ResilientImage({
   src,
+  fallbackSrc,
   alt,
   className = '',
   fallbackLabel,
   priority = false,
 }: ResilientImageProps) {
+  const [activeSrc, setActiveSrc] = useState<string | undefined>(src || fallbackSrc);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setActiveSrc(src || fallbackSrc);
     setFailed(false);
-  }, [src]);
+  }, [src, fallbackSrc]);
 
-  if (!src || failed) {
+  if (!activeSrc || failed) {
     return (
       <div
         role="img"
@@ -39,13 +43,19 @@ export function ResilientImage({
 
   return (
     <img
-      src={src}
+      src={activeSrc}
       alt={alt}
       loading={priority ? 'eager' : 'lazy'}
       decoding="async"
       fetchPriority={priority ? 'high' : undefined}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => {
+        if (fallbackSrc && activeSrc !== fallbackSrc) {
+          setActiveSrc(fallbackSrc);
+        } else {
+          setFailed(true);
+        }
+      }}
       className={className}
     />
   );

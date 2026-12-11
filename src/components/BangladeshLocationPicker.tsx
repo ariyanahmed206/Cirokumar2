@@ -3,9 +3,9 @@ import {
   BD_DIVISIONS,
   formatLocationArea,
   getDistrictsForDivision,
-  getUpazilasForDistrict,
   parseMemberLocation,
 } from '../data/bdLocations';
+import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 
 interface BangladeshLocationPickerProps {
   value: string;
@@ -19,37 +19,32 @@ export function BangladeshLocationPicker({
   value,
   onChange,
   required = false,
-  label = 'এলাকা (বিভাগ, জেলা ও উপজেলা)',
+  label = 'এলাকা / ঠিকানা (বিভাগ ও জেলা)',
   compact = false,
 }: BangladeshLocationPickerProps) {
   const initialParsed = parseMemberLocation(value);
   const [division, setDivision] = useState(initialParsed.division || '');
   const [district, setDistrict] = useState(initialParsed.district || '');
-  const [upazila, setUpazila] = useState(initialParsed.upazila || '');
 
-  // Sync if value changes externally (e.g. opening edit modal for another member)
+  // Sync if value changes externally or user types a recognizable division/district
   useEffect(() => {
     const parsed = parseMemberLocation(value);
-    if (parsed.division || parsed.district || parsed.upazila) {
+    if (parsed.division || parsed.district) {
       setDivision(parsed.division || '');
       setDistrict(parsed.district || '');
-      setUpazila(parsed.upazila || '');
     } else if (!value.trim()) {
       setDivision('');
       setDistrict('');
-      setUpazila('');
     }
   }, [value]);
 
   const districts = getDistrictsForDivision(division);
-  const upazilas = getUpazilasForDistrict(division, district);
 
   const handleDivisionChange = (nextDiv: string) => {
     setDivision(nextDiv);
     setDistrict('');
-    setUpazila('');
     if (nextDiv) {
-      onChange(formatLocationArea(nextDiv, '', ''));
+      onChange(formatLocationArea(nextDiv, ''));
     } else {
       onChange('');
     }
@@ -57,14 +52,21 @@ export function BangladeshLocationPicker({
 
   const handleDistrictChange = (nextDist: string) => {
     setDistrict(nextDist);
-    setUpazila('');
-    onChange(formatLocationArea(division, nextDist, ''));
+    onChange(formatLocationArea(division, nextDist));
   };
 
-  const handleUpazilaChange = (nextUpz: string) => {
-    setUpazila(nextUpz);
-    onChange(formatLocationArea(division, district, nextUpz));
+  const handleAreaBlur = () => {
+    if (hasEnglishLetters(value)) {
+      const converted = translateEnglishToBengali(value, 'location').trim();
+      if (converted && converted !== value) {
+        onChange(converted);
+      }
+    }
   };
+
+  const previewBn = hasEnglishLetters(value)
+    ? translateEnglishToBengali(value, 'location')
+    : '';
 
   const selectCls = compact
     ? 'w-full px-3 py-2 min-h-[38px] text-xs bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none'
@@ -76,7 +78,7 @@ export function BangladeshLocationPicker({
         {label} {required ? '*' : ''}
       </label>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
           <select
             aria-label="বিভাগ নির্বাচন করুন"
@@ -109,23 +111,6 @@ export function BangladeshLocationPicker({
             ))}
           </select>
         </div>
-
-        <div>
-          <select
-            aria-label="উপজেলা / থানা নির্বাচন করুন"
-            value={upazila}
-            disabled={!district}
-            onChange={(e) => handleUpazilaChange(e.target.value)}
-            className={`${selectCls} disabled:bg-slate-100 disabled:text-slate-400`}
-          >
-            <option value="">উপজেলা / থানা</option>
-            {upazilas.map((upz) => (
-              <option key={upz} value={upz}>
-                {upz}
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
 
       <input
@@ -133,11 +118,30 @@ export function BangladeshLocationPicker({
         required={required}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="অথবা সরাসরি এলাকা/উপজেলা, জেলা লিখুন (যেমন: মিরপুর, ঢাকা)"
-        className={compact
-          ? 'w-full px-3 py-2 min-h-[38px] text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:border-blue-700 focus:outline-none'
-          : 'w-full px-3.5 py-2 min-h-[42px] text-sm bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:border-blue-700 focus:outline-none'}
+        onBlur={handleAreaBlur}
+        placeholder="অথবা সরাসরি জেলা বা ঠিকানা লিখুন (ইংরেজিতে লিখলেও বাংলা হবে, যেমন: Mirpur, Dhaka)"
+        className={
+          compact
+            ? 'w-full px-3 py-2 min-h-[38px] text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:border-blue-700 focus:outline-none'
+            : 'w-full px-3.5 py-2 min-h-[42px] text-sm bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:border-blue-700 focus:outline-none'
+        }
       />
+
+      {previewBn ? (
+        <div className="flex items-center justify-between gap-2 text-xs text-blue-700 bg-blue-50/70 border border-blue-200/80 rounded-lg px-3 py-1.5">
+          <span className="truncate">বাংলা রূপান্তর: {previewBn}</span>
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onChange(previewBn);
+            }}
+            className="font-semibold underline shrink-0 cursor-pointer"
+          >
+            বাংলা করুন
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
