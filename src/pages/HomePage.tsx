@@ -2,10 +2,9 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Calendar,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Download,
+  ExternalLink,
   Eye,
   MapPin,
   Share2,
@@ -31,45 +30,135 @@ import {
 } from '../components/ShareAndPreview';
 import { NoticeItem } from '../types';
 
-const SloganRotator = memo(function SloganRotator() {
+const OFFICIAL_FACEBOOK_PAGE_URL = 'https://www.facebook.com/cirokumarsanghabd';
+const LEGACY_FACEBOOK_DEFAULT = 'https://www.facebook.com/profile.php?id=61576054679841';
+
+function resolveFacebookPageUrl(configuredUrl: string | undefined): string {
+  const candidate = (configuredUrl || '').trim();
+  if (!candidate || candidate === LEGACY_FACEBOOK_DEFAULT) {
+    return OFFICIAL_FACEBOOK_PAGE_URL;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // fallback to official URL
+  }
+  return OFFICIAL_FACEBOOK_PAGE_URL;
+}
+
+function getFacebookAppAwareLink(safeHttpUrl: string): { href: string; openInNewTab: boolean } {
+  try {
+    const u = new URL(safeHttpUrl);
+    if (
+      typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      /Android/i.test(navigator.userAgent) &&
+      window.self === window.top
+    ) {
+      const intentTarget = `${u.host}${u.pathname}${u.search}`;
+      return {
+        href: `intent://${intentTarget}#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=${encodeURIComponent(safeHttpUrl)};end`,
+        openInNewTab: false,
+      };
+    }
+  } catch {
+    // ignore URL parse error
+  }
+  return { href: safeHttpUrl, openInNewTab: true };
+}
+
+interface TickerItem {
+  id: string;
+  label?: string;
+  text: string;
+  path?: string;
+}
+
+const HeadlineTickerBar = memo(function HeadlineTickerBar({
+  items,
+  onNavigate,
+  className = '',
+}: {
+  items: TickerItem[];
+  onNavigate: (path: string) => void;
+  className?: string;
+}) {
+  if (items.length === 0) return null;
+  const totalChars = items.reduce((sum, it) => sum + it.text.length + (it.label?.length || 0) + 6, 0);
+  const durationSec = Math.max(14, Math.min(48, Math.round(totalChars * 0.24)));
+
+  const renderGroup = (suffix: string) => (
+    <div className="flex items-center shrink-0 min-w-full gap-6 pr-8">
+      {items.map((item) => (
+        <span key={`${item.id}-${suffix}`} className="inline-flex items-center gap-2 shrink-0">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" aria-hidden="true" />
+          {item.label ? (
+            <span className="text-[11px] font-bold text-amber-300">{item.label}:</span>
+          ) : null}
+          {item.path ? (
+            <button
+              type="button"
+              onClick={() => onNavigate(item.path!)}
+              className="text-xs sm:text-sm font-medium text-white hover:text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {item.text}
+            </button>
+          ) : (
+            <span className="text-xs sm:text-sm font-medium text-white whitespace-nowrap">
+              {item.text}
+            </span>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+
+  return (
+    <div
+      className={`flex items-stretch rounded-xl overflow-hidden border border-slate-300 bg-slate-900 shadow-xs ${className}`}
+    >
+      <div className="bg-red-700 text-white px-3 sm:px-3.5 py-2 text-xs font-bold tracking-wide shrink-0 flex items-center gap-1.5 select-none">
+        <span className="w-2 h-2 rounded-full bg-white animate-pulse" aria-hidden="true" />
+        <span>শিরোনাম</span>
+      </div>
+      <div className="flex-1 overflow-hidden flex items-center py-2">
+        <div
+          className="animate-cksb-ticker-rtl items-center"
+          style={{ animationDuration: `${durationSec}s` }}
+        >
+          {renderGroup('a')}
+          {renderGroup('b')}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const SloganRotator = memo(function SloganRotator({ slogans }: { slogans: string[] }) {
+  const list = slogans.length > 0 ? slogans : OFFICIAL_SLOGANS;
   const [sloganIndex, setSloganIndex] = useState(0);
 
   useEffect(() => {
+    setSloganIndex(0);
+    if (list.length <= 1) return;
     const timer = window.setInterval(() => {
-      setSloganIndex((prev) => (prev + 1) % OFFICIAL_SLOGANS.length);
-    }, 5200);
+      setSloganIndex((prev) => (prev + 1) % list.length);
+    }, 2000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [list]);
+
+  const safeIdx = sloganIndex % list.length;
 
   return (
-    <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-5">
-      <div className="flex items-center justify-between gap-4 mb-2">
-        <span className="text-xs font-medium text-slate-500">
-          মূলমন্ত্র {toBnDigits(sloganIndex + 1)} / {toBnDigits(OFFICIAL_SLOGANS.length)}
-        </span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              setSloganIndex((prev) => (prev - 1 + OFFICIAL_SLOGANS.length) % OFFICIAL_SLOGANS.length)
-            }
-            aria-label="পূর্ববর্তী স্লোগান"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 transition-colors cursor-pointer"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setSloganIndex((prev) => (prev + 1) % OFFICIAL_SLOGANS.length)}
-            aria-label="পরবর্তী স্লোগান"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 transition-colors cursor-pointer"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-      <p className="font-serif text-lg sm:text-xl font-semibold text-slate-900 leading-snug min-h-[3.25rem]">
-        “{OFFICIAL_SLOGANS[sloganIndex]}”
+    <div className="rounded-xl border border-slate-200 bg-slate-50 px-5 py-4 overflow-hidden">
+      <p
+        key={`${safeIdx}-${list[safeIdx]}`}
+        className="font-serif text-lg sm:text-xl font-semibold text-slate-900 leading-snug min-h-[3.25rem] flex items-center animate-cksb-slogan-enter"
+      >
+        “{list[safeIdx]}”
       </p>
     </div>
   );
@@ -204,6 +293,115 @@ export function HomePage({ navigate }: HomePageProps) {
     return undefined;
   };
 
+  const tickerItems = useMemo<TickerItem[]>(() => {
+    const cfg = state.settings.headlineTicker;
+    const enabled = cfg ? cfg.enabled !== false : true;
+    const items: TickerItem[] = [];
+    if (!enabled) return items;
+
+    if (cfg) {
+      (cfg.customHeadlines || []).forEach((text, i) => {
+        if (text.trim()) items.push({ id: `c_${i}`, text: text.trim() });
+      });
+      const noticeMap = new Map(state.notices.map((n) => [n.id, n]));
+      const eventMap = new Map(state.events.map((ev) => [ev.id, ev]));
+      const newsMap = new Map((state.news || []).map((nw) => [nw.id, nw]));
+
+      (cfg.selectedNoticeIds || []).forEach((id) => {
+        const n = noticeMap.get(id);
+        if (n) {
+          items.push({
+            id: `sn_${n.id}`,
+            label: 'নোটিশ',
+            text: n.title,
+            path: `/notices/${encodeURIComponent(n.id)}`,
+          });
+        }
+      });
+      (cfg.selectedEventIds || []).forEach((id) => {
+        const ev = eventMap.get(id);
+        if (ev) {
+          items.push({
+            id: `se_${ev.id}`,
+            label: 'ইভেন্ট',
+            text: ev.title,
+            path: `/events/${encodeURIComponent(ev.id)}`,
+          });
+        }
+      });
+      (cfg.selectedNewsIds || []).forEach((id) => {
+        const nw = newsMap.get(id);
+        if (nw) {
+          items.push({
+            id: `snw_${nw.id}`,
+            label: 'নিউজ',
+            text: nw.title,
+            path: `/news/${encodeURIComponent(nw.id)}`,
+          });
+        }
+      });
+      if (cfg.includeLatestNotices) {
+        state.notices.slice(0, 3).forEach((n) => {
+          if (!items.some((it) => it.id === `sn_${n.id}`)) {
+            items.push({
+              id: `ln_${n.id}`,
+              label: 'নোটিশ',
+              text: n.title,
+              path: `/notices/${encodeURIComponent(n.id)}`,
+            });
+          }
+        });
+      }
+      if (cfg.includeLatestEvents) {
+        state.events.slice(0, 3).forEach((ev) => {
+          if (!items.some((it) => it.id === `se_${ev.id}`)) {
+            items.push({
+              id: `le_${ev.id}`,
+              label: 'ইভেন্ট',
+              text: ev.title,
+              path: `/events/${encodeURIComponent(ev.id)}`,
+            });
+          }
+        });
+      }
+      if (cfg.includeLatestNews) {
+        (state.news || []).slice(0, 3).forEach((nw) => {
+          if (!items.some((it) => it.id === `snw_${nw.id}`)) {
+            items.push({
+              id: `lnw_${nw.id}`,
+              label: 'নিউজ',
+              text: nw.title,
+              path: `/news/${encodeURIComponent(nw.id)}`,
+            });
+          }
+        });
+      }
+    } else {
+      state.notices.slice(0, 3).forEach((n) => {
+        items.push({
+          id: `dn_${n.id}`,
+          label: 'নোটিশ',
+          text: n.title,
+          path: `/notices/${encodeURIComponent(n.id)}`,
+        });
+      });
+      (state.news || []).slice(0, 3).forEach((nw) => {
+        items.push({
+          id: `dnw_${nw.id}`,
+          label: 'নিউজ',
+          text: nw.title,
+          path: `/news/${encodeURIComponent(nw.id)}`,
+        });
+      });
+    }
+    return items;
+  }, [state.settings.headlineTicker, state.notices, state.events, state.news]);
+
+  const activeSlogans =
+    state.settings.slogans && state.settings.slogans.length > 0
+      ? state.settings.slogans
+      : OFFICIAL_SLOGANS;
+
   return (
     <div>
       {/* Browser & PWA Push Notification Opt-in Banner */}
@@ -211,7 +409,13 @@ export function HomePage({ navigate }: HomePageProps) {
 
       {/* Hero Section — Balanced 2-column split */}
       <section className="border-b border-slate-200 bg-white">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 lg:py-20">
+        <div
+          className={`max-w-6xl mx-auto px-4 sm:px-6 pb-12 lg:pb-20 ${
+            tickerItems.length > 0 ? 'pt-5 sm:pt-6 lg:pt-8' : 'pt-12 lg:pt-20'
+          }`}
+        >
+          <HeadlineTickerBar items={tickerItems} onNavigate={navigate} className="mb-6 lg:mb-8" />
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-between space-y-8">
               <div className="space-y-5">
@@ -239,27 +443,52 @@ export function HomePage({ navigate }: HomePageProps) {
                   চিরকুমার সংঘ এর অফিসিয়াল ওয়েবসাইটে আপনাকে স্বাগতম। যারা স্বাধীনতাকে ভালোবাসেন, তাদের জন্য একটি বিশেষ প্ল্যাটফর্ম।
                 </p>
 
-                {/* Rotating Official Slogan Box */}
-                <SloganRotator />
+                <SloganRotator slogans={activeSlogans} />
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => navigate('/biodata')}
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span>বায়োডাটা জমা দিন</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate('/members')}
-                  className="inline-flex items-center justify-center px-6 py-3 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  সদস্যদের দেখুন
-                </button>
-              </div>
+              {(() => {
+                const pageUrl = resolveFacebookPageUrl(state.settings.facebookUrl);
+                const fbTarget = getFacebookAppAwareLink(pageUrl);
+                return (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => navigate('/biodata')}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <span>বায়োডাটা জমা দিন</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/members')}
+                        className="inline-flex items-center justify-center px-6 py-3 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        সদস্যদের দেখুন
+                      </button>
+                    </div>
+                    <div>
+                      <a
+                        href={fbTarget.href}
+                        target={fbTarget.openInNewTab ? '_blank' : undefined}
+                        rel={fbTarget.openInNewTab ? 'noopener noreferrer' : undefined}
+                        className="inline-flex items-center justify-center gap-2.5 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-[#1877F2] rounded-lg hover:bg-[#166FE5] active:scale-[0.99] transition-all duration-150 whitespace-nowrap"
+                      >
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 24 24"
+                          className="w-4 h-4 fill-current shrink-0"
+                        >
+                          <path d="M22.675 0h-21.35C.595 0 0 .593 0 1.326v21.348C0 23.407.595 24 1.325 24H12.82v-9.294H9.692v-3.622h3.128V8.413c0-3.1 1.893-4.788 4.659-4.788 1.325 0 2.463.099 2.795.143v3.24l-1.918.001c-1.504 0-1.795.715-1.795 1.763v2.313h3.587l-.467 3.622h-3.12V24h6.116C23.405 24 24 23.407 24 22.674V1.326C24 .593 23.405 0 22.675 0z" />
+                        </svg>
+                        <span>ফেসবুক পেজে ফলো দিন</span>
+                        <ExternalLink className="w-3.5 h-3.5 opacity-90" />
+                      </a>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="lg:col-span-6">

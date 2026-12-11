@@ -1009,6 +1009,52 @@ function mapBootstrapMemberRow(row: Record<string, any>, photoUrl?: string) {
   };
 }
 
+interface StoredSiteExtras {
+  slogans?: string[];
+  headlineTicker?: {
+    enabled: boolean;
+    customHeadlines: string[];
+    selectedNoticeIds: string[];
+    selectedEventIds: string[];
+    selectedNewsIds: string[];
+    includeLatestNotices?: boolean;
+    includeLatestEvents?: boolean;
+    includeLatestNews?: boolean;
+  };
+}
+
+async function loadSiteExtras(): Promise<StoredSiteExtras> {
+  if (!supabase) return {};
+  try {
+    const { data, error } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', 'sys_site_extras_v1')
+      .maybeSingle();
+    if (error || !data?.after_data || typeof data.after_data !== 'object') return {};
+    return data.after_data as StoredSiteExtras;
+  } catch {
+    return {};
+  }
+}
+
+async function saveSiteExtras(patch: Partial<StoredSiteExtras>): Promise<boolean> {
+  if (!supabase) return false;
+  const current = await loadSiteExtras();
+  const next: StoredSiteExtras = { ...current, ...patch };
+  const { error } = await supabase.from('moderator_activities').upsert({
+    id: 'sys_site_extras_v1',
+    actor_username: 'system',
+    action: 'update',
+    entity_type: 'site_config_extra',
+    entity_id: 'site_extras',
+    summary: 'Site Slogans & Headline Ticker',
+    after_data: next,
+    expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+  });
+  return !error;
+}
+
 // Health / bootstrap (text & structure first — zero image blobs queried from DB)
 app.get('/api/bootstrap', async (req, res) => {
   if (!supabase) {
@@ -1054,6 +1100,7 @@ app.get('/api/bootstrap', async (req, res) => {
       notifsRes,
       paymentsRes,
       settingsRes,
+      siteExtras,
       adminsCountRes,
       contactRes,
       pollsBundle,
@@ -1095,6 +1142,7 @@ app.get('/api/bootstrap', async (req, res) => {
         .select('id, app_download_url, facebook_url, designer_credit')
         .eq('id', 1)
         .maybeSingle(),
+      loadSiteExtras(),
       supabase.from('admins').select('id', { count: 'exact', head: true }),
       isStaff
         ? supabase
@@ -1268,15 +1316,21 @@ app.get('/api/bootstrap', async (req, res) => {
               heroImages,
               appDownloadUrl: settingsRes.data.app_download_url || '',
               facebookUrl:
-                settingsRes.data.facebook_url ||
-                'https://www.facebook.com/profile.php?id=61576054679841',
+                settingsRes.data.facebook_url &&
+                settingsRes.data.facebook_url !== 'https://www.facebook.com/profile.php?id=61576054679841'
+                  ? settingsRes.data.facebook_url
+                  : 'https://www.facebook.com/cirokumarsanghabd',
               designerCredit: settingsRes.data.designer_credit || 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
+              ...(Array.isArray(siteExtras.slogans) ? { slogans: siteExtras.slogans } : {}),
+              ...(siteExtras.headlineTicker ? { headlineTicker: siteExtras.headlineTicker } : {}),
             }
           : {
               heroImages: [],
               appDownloadUrl: '',
-              facebookUrl: 'https://www.facebook.com/profile.php?id=61576054679841',
+              facebookUrl: 'https://www.facebook.com/cirokumarsanghabd',
               designerCredit: 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
+              ...(Array.isArray(siteExtras.slogans) ? { slogans: siteExtras.slogans } : {}),
+              ...(siteExtras.headlineTicker ? { headlineTicker: siteExtras.headlineTicker } : {}),
             },
       },
     };
@@ -2800,18 +2854,77 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
   if (b.designerCredit !== undefined) {
     updates.designer_credit = cleanText(b.designerCredit, 120);
   }
-  const { error } = await supabase!.from('site_settings').upsert(updates);
-  if (error) {
-    if (isMissingSchemaError(error)) {
-      res.status(400).json({
-        error: 'ডাটাবেস আপডেট প্রয়োজন — Supabase SQL Editor-এ নতুন SQL মাইগ্রেশন রান করুন',
-        schemaPending: true,
-      });
+
+  const extrasPatch: Partial<StoredSiteExtras> = {};
+  let hasExtrasPatch = false;
+
+  if (b.slogans !== undefined) {
+    if (!Array.isArray(b.slogans)) {
+      res.status(400).json({ error: 'মূলমন্ত্রের তালিকা সঠিক নয়' });
       return;
     }
-    res.status(500).json({ error: 'সেটিংস সংরক্ষণ ব্যর্থ' });
-    return;
+    const cleanedSlogans = b.slogans
+      .map((s: unknown) => cleanText(s, 300))
+      .filter((s: string) => s.length > 0)
+      .slice(0, 30);
+    if (cleanedSlogans.length === 0) {
+      res.status(400).json({ error: 'কমপক্ষে একটি মূলমন্ত্র থাকতে হবে' });
+      return;
+    }
+    extrasPatch.slogans = cleanedSlogans;
+    hasExtrasPatch = true;
   }
+
+  if (b.headlineTicker !== undefined) {
+    const raw = b.headlineTicker && typeof b.headlineTicker === 'object' ? b.headlineTicker : {};
+    const cleanIdList = (arr: unknown): string[] =>
+      Array.isArray(arr)
+        ? arr
+            .map((x) => cleanText(x, 80))
+            .filter((x) => x.length > 0)
+            .slice(0, 40)
+        : [];
+    extrasPatch.headlineTicker = {
+      enabled: raw.enabled !== false,
+      customHeadlines: Array.isArray(raw.customHeadlines)
+        ? raw.customHeadlines
+            .map((x: unknown) => cleanText(x, 220))
+            .filter((x: string) => x.length > 0)
+            .slice(0, 25)
+        : [],
+      selectedNoticeIds: cleanIdList(raw.selectedNoticeIds),
+      selectedEventIds: cleanIdList(raw.selectedEventIds),
+      selectedNewsIds: cleanIdList(raw.selectedNewsIds),
+      includeLatestNotices: Boolean(raw.includeLatestNotices),
+      includeLatestEvents: Boolean(raw.includeLatestEvents),
+      includeLatestNews: Boolean(raw.includeLatestNews),
+    };
+    hasExtrasPatch = true;
+  }
+
+  if (Object.keys(updates).length > 1) {
+    const { error } = await supabase!.from('site_settings').upsert(updates);
+    if (error) {
+      if (isMissingSchemaError(error)) {
+        res.status(400).json({
+          error: 'ডাটাবেস আপডেট প্রয়োজন — Supabase SQL Editor-এ নতুন SQL মাইগ্রেশন রান করুন',
+          schemaPending: true,
+        });
+        return;
+      }
+      res.status(500).json({ error: 'সেটিংস সংরক্ষণ ব্যর্থ' });
+      return;
+    }
+  }
+
+  if (hasExtrasPatch) {
+    const okExtras = await saveSiteExtras(extrasPatch);
+    if (!okExtras) {
+      res.status(500).json({ error: 'মূলমন্ত্র বা শিরোনাম সংরক্ষণ ব্যর্থ হয়েছে' });
+      return;
+    }
+  }
+
   invalidateBootstrapCache();
   res.json({ ok: true });
 });
@@ -3059,7 +3172,7 @@ app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req
     .not(
       'entity_type',
       'in',
-      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config")',
+      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra")',
     )
     .order('created_at', { ascending: false })
     .limit(200);

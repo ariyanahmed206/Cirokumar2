@@ -311,7 +311,7 @@ export const INITIAL_STORE_STATE: StoreState = {
   settings: {
     logoUrl: ASSETS.crest,
     appDownloadUrl: '',
-    facebookUrl: 'https://www.facebook.com/profile.php?id=61576054679841',
+    facebookUrl: 'https://www.facebook.com/cirokumarsanghabd',
     designerCredit: 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
   },
   rsvpEventIds: [],

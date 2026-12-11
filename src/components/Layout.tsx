@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowUp, Bell, CheckCircle2, Download, Menu, X, AlertCircle, Info } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Bell, CheckCircle2, Download, Menu, X, AlertCircle, Info } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { toBnDigits } from '../utils/bengali';
@@ -11,6 +11,7 @@ import { preloadRoute } from '../App';
 interface LayoutProps {
   currentPath: string;
   navigate: (path: string) => void;
+  onGoBack?: () => void;
   children: React.ReactNode;
 }
 
@@ -39,7 +40,7 @@ const ALL_NAV_MOBILE = [
   { label: 'এডমিন প্যানেল', path: '/admin' },
 ];
 
-export function Layout({ currentPath, navigate, children }: LayoutProps) {
+export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProps) {
   const { state, currentAdmin, toasts, dismissToast } = useStore();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -203,7 +204,23 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1">{children}</main>
+      <main className="flex-1">
+        {currentPath !== '/' ? (
+          <div className="border-b border-slate-200 bg-white no-print">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => (onGoBack ? onGoBack() : navigate('/'))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>ফিরে যান</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {children}
+      </main>
 
       {/* Quiet Institutional Footer */}
       <footer className="border-t border-slate-200 bg-slate-50 text-slate-600 no-print">

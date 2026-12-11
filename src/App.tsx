@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { StoreProvider } from './context/StoreContext';
 import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
@@ -118,6 +118,7 @@ function getTitleForPath(path: string): string {
 function AppRoutes() {
   const [path, setPath] = useState<string>(resolveInitialCleanPath);
   const [search, setSearch] = useState<string>(() => window.location.search || '');
+  const historyDepthRef = useRef(0);
 
   useEffect(() => {
     const warmPrimaryRoutes = () => {
@@ -139,6 +140,7 @@ function AppRoutes() {
 
   useEffect(() => {
     const onPopState = () => {
+      if (historyDepthRef.current > 0) historyDepthRef.current -= 1;
       setPath(normalizeCleanPath(window.location.pathname || '/'));
       setSearch(window.location.search || '');
       window.scrollTo({ top: 0, behavior: 'auto' });
@@ -171,6 +173,7 @@ function AppRoutes() {
     const currentFullUrl = `${normalizeCleanPath(window.location.pathname || '/')}${window.location.search || ''}`;
 
     if (currentFullUrl !== nextFullUrl) {
+      historyDepthRef.current += 1;
       window.history.pushState(null, '', nextFullUrl);
       window.scrollTo({ top: 0, behavior: 'auto' });
     } else {
@@ -179,6 +182,22 @@ function AppRoutes() {
     setPath(normalizedPath);
     setSearch(nextSearch);
   }, []);
+
+  const goBack = useCallback(() => {
+    if (historyDepthRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    try {
+      if (document.referrer && new URL(document.referrer).origin === window.location.origin) {
+        window.history.back();
+        return;
+      }
+    } catch {
+      // ignore invalid referrer
+    }
+    navigate('/');
+  }, [navigate]);
 
   const renderPage = () => {
     if (path === '/') return <HomePage navigate={navigate} />;
@@ -218,7 +237,7 @@ function AppRoutes() {
   };
 
   return (
-    <Layout currentPath={path} navigate={navigate}>
+    <Layout currentPath={path} navigate={navigate} onGoBack={goBack}>
       <Suspense fallback={<RouteLoadingFallback />}>{renderPage()}</Suspense>
     </Layout>
   );

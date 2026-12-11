@@ -144,12 +144,25 @@ export interface ModeratorActivity {
   restoredBy?: string | null;
 }
 
+export interface HeadlineTickerSettings {
+  enabled: boolean;
+  customHeadlines: string[];
+  selectedNoticeIds: string[];
+  selectedEventIds: string[];
+  selectedNewsIds: string[];
+  includeLatestNotices?: boolean;
+  includeLatestEvents?: boolean;
+  includeLatestNews?: boolean;
+}
+
 export interface SiteSettings {
   logoUrl?: string;
   heroImages?: string[];
   appDownloadUrl: string;
   facebookUrl: string;
   designerCredit: string;
+  slogans?: string[];
+  headlineTicker?: HeadlineTickerSettings;
 }
 
 export interface ToastMessage {

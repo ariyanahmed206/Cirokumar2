@@ -44,6 +44,7 @@ import { ResilientImage } from '../components/ResilientImage';
 import { AdminCommitteeManager } from '../components/AdminCommitteeManager';
 import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActivityLog';
 import { HeroSlideshowManager } from '../components/HeroSlideshowManager';
+import { AdminSlogansAndTickerManager } from '../components/AdminSlogansAndTickerManager';
 import { MultiImagePicker } from '../components/MultiImagePicker';
 import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
 import { AdminLiveChatPanel } from '../components/AdminLiveChatPanel';
@@ -2657,6 +2658,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             {tab === 'settings' && isSuperAdmin ? (
               <div className="space-y-6">
                 <HeroSlideshowManager />
+                <AdminSlogansAndTickerManager />
 
                 <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
                   <div>
