@@ -37,6 +37,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.defer-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+
 @media print {
   .no-print {
     display: none !important;

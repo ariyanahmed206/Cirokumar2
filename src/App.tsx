@@ -3,49 +3,69 @@ import { StoreProvider } from './context/StoreContext';
 import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
 
-const MembersPage = lazy(() =>
-  import('./pages/MembersPage').then((m) => ({ default: m.MembersPage })),
-);
+const loadMembersPage = () => import('./pages/MembersPage');
+const loadMemberDetailPage = () => import('./pages/MemberDetailPage');
+const loadBiodataPage = () => import('./pages/BiodataPage');
+const loadCommitteesPage = () => import('./pages/CommitteesPage');
+const loadEventsPage = () => import('./pages/EventsPage');
+const loadNoticesPage = () => import('./pages/NoticesPage');
+const loadNewsPage = () => import('./pages/NewsPage');
+const loadNotificationsPage = () => import('./pages/NotificationsPage');
+const loadPollsPage = () => import('./pages/PollsPage');
+const loadDonatePage = () => import('./pages/DonatePage');
+const loadContactPage = () => import('./pages/ContactPage');
+const loadAdminLoginPage = () => import('./pages/AdminLoginPage');
+const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
+const loadNotFoundPage = () => import('./pages/NotFoundPage');
+
+const MembersPage = lazy(() => loadMembersPage().then((m) => ({ default: m.MembersPage })));
 const MemberDetailPage = lazy(() =>
-  import('./pages/MemberDetailPage').then((m) => ({ default: m.MemberDetailPage })),
+  loadMemberDetailPage().then((m) => ({ default: m.MemberDetailPage })),
 );
-const BiodataPage = lazy(() =>
-  import('./pages/BiodataPage').then((m) => ({ default: m.BiodataPage })),
-);
+const BiodataPage = lazy(() => loadBiodataPage().then((m) => ({ default: m.BiodataPage })));
 const CommitteesPage = lazy(() =>
-  import('./pages/CommitteesPage').then((m) => ({ default: m.CommitteesPage })),
+  loadCommitteesPage().then((m) => ({ default: m.CommitteesPage })),
 );
 const CommitteeDetailPage = lazy(() =>
-  import('./pages/CommitteesPage').then((m) => ({ default: m.CommitteeDetailPage })),
+  loadCommitteesPage().then((m) => ({ default: m.CommitteeDetailPage })),
 );
-const EventsPage = lazy(() =>
-  import('./pages/EventsPage').then((m) => ({ default: m.EventsPage })),
-);
-const NoticesPage = lazy(() =>
-  import('./pages/NoticesPage').then((m) => ({ default: m.NoticesPage })),
-);
-const NewsPage = lazy(() => import('./pages/NewsPage').then((m) => ({ default: m.NewsPage })));
+const EventsPage = lazy(() => loadEventsPage().then((m) => ({ default: m.EventsPage })));
+const NoticesPage = lazy(() => loadNoticesPage().then((m) => ({ default: m.NoticesPage })));
+const NewsPage = lazy(() => loadNewsPage().then((m) => ({ default: m.NewsPage })));
 const NotificationsPage = lazy(() =>
-  import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })),
+  loadNotificationsPage().then((m) => ({ default: m.NotificationsPage })),
 );
-const PollsPage = lazy(() =>
-  import('./pages/PollsPage').then((m) => ({ default: m.PollsPage })),
-);
-const DonatePage = lazy(() =>
-  import('./pages/DonatePage').then((m) => ({ default: m.DonatePage })),
-);
-const ContactPage = lazy(() =>
-  import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })),
-);
+const PollsPage = lazy(() => loadPollsPage().then((m) => ({ default: m.PollsPage })));
+const DonatePage = lazy(() => loadDonatePage().then((m) => ({ default: m.DonatePage })));
+const ContactPage = lazy(() => loadContactPage().then((m) => ({ default: m.ContactPage })));
 const AdminLoginPage = lazy(() =>
-  import('./pages/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })),
+  loadAdminLoginPage().then((m) => ({ default: m.AdminLoginPage })),
 );
 const AdminDashboardPage = lazy(() =>
-  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
+  loadAdminDashboardPage().then((m) => ({ default: m.AdminDashboardPage })),
 );
-const NotFoundPage = lazy(() =>
-  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
-);
+const NotFoundPage = lazy(() => loadNotFoundPage().then((m) => ({ default: m.NotFoundPage })));
+
+const prefetchedPaths = new Set<string>();
+
+export function preloadRoute(rawPath: string) {
+  const path = normalizeCleanPath(rawPath);
+  if (path === '/' || prefetchedPaths.has(path)) return;
+  prefetchedPaths.add(path);
+  if (path === '/members') void loadMembersPage();
+  else if (path.startsWith('/member/')) void loadMemberDetailPage();
+  else if (path === '/biodata') void loadBiodataPage();
+  else if (path === '/committees' || path.startsWith('/committee/')) void loadCommitteesPage();
+  else if (path === '/events' || path.startsWith('/events/')) void loadEventsPage();
+  else if (path === '/notices' || path.startsWith('/notices/')) void loadNoticesPage();
+  else if (path === '/news' || path.startsWith('/news/')) void loadNewsPage();
+  else if (path === '/polls') void loadPollsPage();
+  else if (path === '/notifications') void loadNotificationsPage();
+  else if (path === '/donate') void loadDonatePage();
+  else if (path === '/contact') void loadContactPage();
+  else if (path === '/admin/login') void loadAdminLoginPage();
+  else if (path === '/admin') void loadAdminDashboardPage();
+}
 
 function RouteLoadingFallback() {
   return (
@@ -98,6 +118,24 @@ function getTitleForPath(path: string): string {
 function AppRoutes() {
   const [path, setPath] = useState<string>(resolveInitialCleanPath);
   const [search, setSearch] = useState<string>(() => window.location.search || '');
+
+  useEffect(() => {
+    const warmPrimaryRoutes = () => {
+      ['/members', '/committees', '/events', '/notices', '/news', '/polls', '/biodata'].forEach(
+        preloadRoute,
+      );
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(warmPrimaryRoutes, { timeout: 2000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warmPrimaryRoutes, 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {

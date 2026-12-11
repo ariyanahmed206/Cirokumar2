@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Committee,
   EventItem,
@@ -19,11 +19,13 @@ import {
 } from '../types';
 import { INITIAL_STORE_STATE } from '../data/seed';
 import { generateId, getTodayIso, hashPassword } from '../utils/bengali';
+import { prewarmSiteMedia } from '../utils/mediaPreloader';
 
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
 
 const STORAGE_KEY = 'cksb_store_v1';
 const CLOUD_CACHE_KEY = 'cksb_cloud_cache_v1';
+const CLOUD_ETAG_KEY = 'cksb_cloud_etag_v1';
 const READ_NOTIFS_KEY = 'cksb_read_notifs_v1';
 const RSVP_EVENTS_KEY = 'cksb_rsvp_events_v1';
 
@@ -258,6 +260,14 @@ function loadCachedCloudSnapshot(): { state: StoreState; hasAdmins: boolean } | 
   }
 }
 
+function loadCachedEtag(): string | null {
+  try {
+    return localStorage.getItem(CLOUD_ETAG_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const initialCloudCacheRef = useRef(loadCachedCloudSnapshot());
   const [state, setState] = useState<StoreState>(
@@ -283,6 +293,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<StoreState>(state);
   stateRef.current = state;
   const mediaSyncEpochRef = useRef(0);
+  const bootstrapEtagRef = useRef<string | null>(
+    initialCloudCacheRef.current ? loadCachedEtag() : null,
+  );
+  const lastBgCheckAtRef = useRef(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const dismissToast = useCallback((id: string) => {
@@ -331,7 +345,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const persistPublicCloudCache = useCallback(
-    (snapshot: StoreState, hasAdminsVal: boolean) => {
+    (snapshot: StoreState, hasAdminsVal: boolean, etag?: string | null) => {
       try {
         localStorage.setItem(
           CLOUD_CACHE_KEY,
@@ -350,6 +364,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             },
           }),
         );
+        if (etag) {
+          localStorage.setItem(CLOUD_ETAG_KEY, etag);
+        } else if (etag === null) {
+          localStorage.removeItem(CLOUD_ETAG_KEY);
+        }
       } catch {
         // Ignore storage quota errors gracefully
       }
@@ -357,18 +376,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
-  const refreshFromServer = useCallback(async () => {
+  const refreshFromServer = useCallback(async (opts?: { background?: boolean }) => {
     const syncEpoch = ++mediaSyncEpochRef.current;
+    lastBgCheckAtRef.current = Date.now();
     try {
+      const headers: Record<string, string> = {};
+      if (adminTokenRef.current) {
+        headers.Authorization = `Bearer ${adminTokenRef.current}`;
+      } else if (
+        opts?.background &&
+        bootstrapEtagRef.current &&
+        stateRef.current !== EMPTY_BOOT_STATE
+      ) {
+        headers['If-None-Match'] = bootstrapEtagRef.current;
+      }
+
       const res = await fetch('/api/bootstrap', {
-        headers: adminTokenRef.current
-          ? { Authorization: `Bearer ${adminTokenRef.current}` }
-          : undefined,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
       });
+      if (res.status === 304) {
+        return;
+      }
       if (!res.ok) {
         setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
         return;
       }
+      const nextEtag = res.headers.get('etag');
       const body = await res.json();
       if (!body.configured || !body.data) {
         setIsCloudSynced(false);
@@ -465,13 +498,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setIsBootstrapping(false);
 
       if (!mediaPending) {
+        bootstrapEtagRef.current = !isStaffUser ? nextEtag || null : null;
         if (!isStaffUser) {
-          persistPublicCloudCache(nextState, Boolean(body.hasAdmins));
+          persistPublicCloudCache(nextState, Boolean(body.hasAdmins), nextEtag || null);
         }
+        prewarmSiteMedia(nextState);
         return;
       }
 
       // Deferred non-blocking image manifest hydration
+      bootstrapEtagRef.current = null;
       void (async () => {
         try {
           const mRes = await fetch('/api/media-manifest', {
@@ -528,8 +564,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           stateRef.current = hydrated;
           setState(hydrated);
           if (!isStaffUser) {
-            persistPublicCloudCache(hydrated, Boolean(body.hasAdmins));
+            persistPublicCloudCache(hydrated, Boolean(body.hasAdmins), null);
           }
+          prewarmSiteMedia(hydrated);
         } catch {
           // Ignore deferred media load failure cleanly
         }
@@ -543,7 +580,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [persistPublicCloudCache]);
 
   useEffect(() => {
-    refreshFromServer();
+    if (initialCloudCacheRef.current) {
+      prewarmSiteMedia(initialCloudCacheRef.current.state);
+      void refreshFromServer({ background: true });
+    } else {
+      void refreshFromServer();
+    }
   }, [refreshFromServer]);
 
   // Periodic live check (every 60s when visible) for brand-new notifications on open website/PWA
@@ -600,14 +642,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.notifications, isBootstrapping]);
 
+  // Silent background auto-refresh: 20s poll + instant check when returning to tab or reconnecting
   useEffect(() => {
     if (!isCloudSynced) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void refreshFromServer();
-      }
-    }, 60_000);
-    return () => window.clearInterval(timer);
+    const maybeSilentRefresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastBgCheckAtRef.current < 10_000) return;
+      void refreshFromServer({ background: true });
+    };
+    const timer = window.setInterval(maybeSilentRefresh, 20_000);
+    document.addEventListener('visibilitychange', maybeSilentRefresh);
+    window.addEventListener('focus', maybeSilentRefresh);
+    window.addEventListener('online', maybeSilentRefresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', maybeSilentRefresh);
+      window.removeEventListener('focus', maybeSilentRefresh);
+      window.removeEventListener('online', maybeSilentRefresh);
+    };
   }, [isCloudSynced, refreshFromServer]);
 
   // Persist local state only when running in offline/local fallback mode (never overwrite during initial boot)
@@ -2210,76 +2262,138 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const hasAdmins = isCloudSynced ? cloudHasAdmins : state.admins.length > 0;
 
-  return (
-    <StoreContext.Provider
-      value={{
-        state,
-        isBootstrapping,
-        isCloudSynced,
-        hasAdmins,
-        currentAdmin,
-        currentRole,
-        schemaPending,
-        staffAccounts,
-        moderatorActivities,
-        toasts,
-        showToast,
-        dismissToast,
-        addMember,
-        updateMember,
-        deleteMember,
-        addNotice,
-        updateNotice,
-        deleteNotice,
-        addEvent,
-        updateEvent,
-        deleteEvent,
-        toggleEventRsvp,
-        addNews,
-        updateNews,
-        deleteNews,
-        addCommittee,
-        deleteCommittee,
-        assignCommitteeMember,
-        bulkAssignCommitteeMembers,
-        removeCommitteeMember,
-        bulkRemoveCommitteeMembers,
-        addNotification,
-        updateNotification,
-        markNotificationRead,
-        markAllNotificationsRead,
-        deleteNotification,
-        createPoll,
-        togglePollStatus,
-        deletePoll,
-        votePoll,
-        getPushStats,
-        sendTestPush,
-        updatePayment,
-        updateSettings,
-        submitContactMessage,
-        deleteContactMessage,
-        setupFirstAdmin,
-        loginAdmin,
-        logoutAdmin,
-        changeAdminPassword,
-        createAdminAccount,
-        deleteStaffAccount,
-        refreshStaffAccounts,
-        refreshModeratorActivities,
-        restoreModeratorActivity,
-        memberEditRequests,
-        refreshMemberEditRequests,
-        submitMemberEditRequest,
-        approveMemberEditRequest,
-        rejectMemberEditRequest,
-        importBackupJson,
-        resetAllData,
-      }}
-    >
-      {children}
-    </StoreContext.Provider>
+  const contextValue = useMemo<StoreContextValue>(
+    () => ({
+      state,
+      isBootstrapping,
+      isCloudSynced,
+      hasAdmins,
+      currentAdmin,
+      currentRole,
+      schemaPending,
+      staffAccounts,
+      moderatorActivities,
+      toasts,
+      showToast,
+      dismissToast,
+      addMember,
+      updateMember,
+      deleteMember,
+      addNotice,
+      updateNotice,
+      deleteNotice,
+      addEvent,
+      updateEvent,
+      deleteEvent,
+      toggleEventRsvp,
+      addNews,
+      updateNews,
+      deleteNews,
+      addCommittee,
+      deleteCommittee,
+      assignCommitteeMember,
+      bulkAssignCommitteeMembers,
+      removeCommitteeMember,
+      bulkRemoveCommitteeMembers,
+      addNotification,
+      updateNotification,
+      markNotificationRead,
+      markAllNotificationsRead,
+      deleteNotification,
+      createPoll,
+      togglePollStatus,
+      deletePoll,
+      votePoll,
+      getPushStats,
+      sendTestPush,
+      updatePayment,
+      updateSettings,
+      submitContactMessage,
+      deleteContactMessage,
+      setupFirstAdmin,
+      loginAdmin,
+      logoutAdmin,
+      changeAdminPassword,
+      createAdminAccount,
+      deleteStaffAccount,
+      refreshStaffAccounts,
+      refreshModeratorActivities,
+      restoreModeratorActivity,
+      memberEditRequests,
+      refreshMemberEditRequests,
+      submitMemberEditRequest,
+      approveMemberEditRequest,
+      rejectMemberEditRequest,
+      importBackupJson,
+      resetAllData,
+    }),
+    [
+      state,
+      isBootstrapping,
+      isCloudSynced,
+      hasAdmins,
+      currentAdmin,
+      currentRole,
+      schemaPending,
+      staffAccounts,
+      moderatorActivities,
+      toasts,
+      showToast,
+      dismissToast,
+      addMember,
+      updateMember,
+      deleteMember,
+      addNotice,
+      updateNotice,
+      deleteNotice,
+      addEvent,
+      updateEvent,
+      deleteEvent,
+      toggleEventRsvp,
+      addNews,
+      updateNews,
+      deleteNews,
+      addCommittee,
+      deleteCommittee,
+      assignCommitteeMember,
+      bulkAssignCommitteeMembers,
+      removeCommitteeMember,
+      bulkRemoveCommitteeMembers,
+      addNotification,
+      updateNotification,
+      markNotificationRead,
+      markAllNotificationsRead,
+      deleteNotification,
+      createPoll,
+      togglePollStatus,
+      deletePoll,
+      votePoll,
+      getPushStats,
+      sendTestPush,
+      updatePayment,
+      updateSettings,
+      submitContactMessage,
+      deleteContactMessage,
+      setupFirstAdmin,
+      loginAdmin,
+      logoutAdmin,
+      changeAdminPassword,
+      createAdminAccount,
+      deleteStaffAccount,
+      refreshStaffAccounts,
+      refreshModeratorActivities,
+      restoreModeratorActivity,
+      memberEditRequests,
+      refreshMemberEditRequests,
+      submitMemberEditRequest,
+      approveMemberEditRequest,
+      rejectMemberEditRequest,
+      importBackupJson,
+      resetAllData,
+    ],
   );
+
+  return <StoreContext.Provider value={contextValue}>{children}</StoreContext.Provider>;
 }
 
 export function useStore(): StoreContextValue {

@@ -1,28 +1,77 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
+  CheckCircle2,
   Download,
+  IdCard,
   Loader2,
   Printer,
   RotateCcw,
   Share2,
   SlidersHorizontal,
-  Upload,
   X,
 } from 'lucide-react';
 import { Member } from '../types';
+import { useStore } from '../context/StoreContext';
 import { getInitials, readImageFile } from '../utils/bengali';
 
-const BLANK_TEMPLATE_URL = '/assets/aistudio/image_f3c3222e.png';
-const CARD_W = 904;
-const CARD_H = 1280;
-// Exact measured center & radius of the teal circle on the 904x1280 blank card template
-const CIRCLE_CX = 451.5;
-const CIRCLE_CY = 485.5;
-const CIRCLE_PHOTO_R = 239.5; // Leaves crisp ~8px #0C7EA2 teal border ring matching reference card
+const BLANK_TEMPLATE_URL = '/assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg';
+const CARD_FONT_URL = '/fonts/HindSiliguri-Regular.ttf';
+const CARD_FONT_FAMILY = 'HindSiliguriRegular';
+const CARD_SIZE = 960;
+
+// Exact measured rounded-square photo box on the 960x960 blank photocard template
+const PHOTO_X = 258;
+const PHOTO_Y = 305;
+const PHOTO_W = 444;
+const PHOTO_H = 444;
+const PHOTO_R = 24;
+
+// Dark navy name pill matching the filled reference photocard
+const PILL_Y = 776;
+const PILL_H = 84;
+const PILL_R = 14;
+const MOTTO_TEXT = 'সিঙ্গেল আছি, থাকবো, পুঁজিবাদী প্রেমের বিরুদ্ধে লড়বো।';
+
+interface CommitteeRoleEntry {
+  committeeId: string;
+  committeeName: string;
+  role: string;
+}
 
 interface DigitalIdCardModalProps {
   member: Member;
+  initialCommitteeId?: string;
   onClose: () => void;
+}
+
+let cardFontLoadPromise: Promise<void> | null = null;
+
+function ensureCardFontLoaded(): Promise<void> {
+  if (typeof window === 'undefined' || typeof FontFace === 'undefined') {
+    return Promise.resolve();
+  }
+  if (!cardFontLoadPromise) {
+    cardFontLoadPromise = (async () => {
+      try {
+        const alreadyLoaded = Array.from(document.fonts).some(
+          (f) => f.family.replace(/['"]/g, '') === CARD_FONT_FAMILY && f.status === 'loaded',
+        );
+        if (!alreadyLoaded) {
+          const face = new FontFace(CARD_FONT_FAMILY, `url(${CARD_FONT_URL})`, {
+            weight: '400',
+            style: 'normal',
+          });
+          const loadedFace = await face.load();
+          document.fonts.add(loadedFace);
+        }
+        await document.fonts.ready;
+      } catch {
+        // Fallback to stylesheet Hind Siliguri if FontFace fails
+      }
+    })();
+  }
+  return cardFontLoadPromise;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -43,40 +92,92 @@ function drawRoundedRect(
   h: number,
   r: number,
 ) {
+  const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
 }
 
-export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps) {
+export function DigitalIdCardModal({
+  member,
+  initialCommitteeId,
+  onClose,
+}: DigitalIdCardModalProps) {
+  const { state, submitMemberEditRequest, showToast } = useStore();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
 
+  const memberCommittees = useMemo<CommitteeRoleEntry[]>(() => {
+    const list: CommitteeRoleEntry[] = [];
+    for (const comm of state.committees) {
+      const assignment = comm.assignments.find((a) => a.memberId === member.id);
+      if (assignment) {
+        list.push({
+          committeeId: comm.id,
+          committeeName: comm.name,
+          role: assignment.role || 'সদস্য',
+        });
+      }
+    }
+    return list;
+  }, [state.committees, member.id]);
+
+  // Default to the specific committee if opened from a committee, otherwise first committee if any, else general member
+  const defaultCardSelection = useMemo(() => {
+    if (
+      initialCommitteeId &&
+      memberCommittees.some((c) => c.committeeId === initialCommitteeId)
+    ) {
+      return initialCommitteeId;
+    }
+    if (memberCommittees.length > 0) {
+      return memberCommittees[0].committeeId;
+    }
+    return 'member';
+  }, [initialCommitteeId, memberCommittees]);
+
+  const [selectedCardId, setSelectedCardId] = useState<string>(defaultCardSelection);
+
+  useEffect(() => {
+    setSelectedCardId(defaultCardSelection);
+  }, [defaultCardSelection]);
+
+  const activeCommittee = useMemo(
+    () => memberCommittees.find((c) => c.committeeId === selectedCardId) || null,
+    [memberCommittees, selectedCardId],
+  );
+
   const [templateImg, setTemplateImg] = useState<HTMLImageElement | null>(null);
+  const [fontReady, setFontReady] = useState(false);
   const [photoImg, setPhotoImg] = useState<HTMLImageElement | null>(null);
   const [loadingPhoto, setLoadingPhoto] = useState(false);
+  const [submittingPic, setSubmittingPic] = useState(false);
+  const [picRequestSent, setPicRequestSent] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
 
   // Manual crop controls (centered upper-body default, adjustable via sliders)
   const [cx, setCx] = useState(500);
-  const [cy, setCy] = useState(360);
-  const [zoom, setZoom] = useState(1.1); // 1 = full shorter side, higher = closer crop
+  const [cy, setCy] = useState(380);
+  const [zoom, setZoom] = useState(1.0);
   const [showAdjust, setShowAdjust] = useState(true);
 
-  // Load blank card template once
+  // Load blank photocard template & HindSiliguri-Regular.ttf font
   useEffect(() => {
     let active = true;
+    void ensureCardFontLoaded().then(() => {
+      if (active) setFontReady(true);
+    });
     loadImage(BLANK_TEMPLATE_URL)
       .then((img) => {
         if (active) setTemplateImg(img);
       })
       .catch(() => {
-        if (active) setStatusNote('আইডি কার্ড টেমপ্লেট লোড করা যায়নি');
+        if (active) setStatusNote('ফটোকার্ড টেমপ্লেট লোড করা যায়নি');
       });
     return () => {
       active = false;
@@ -96,11 +197,10 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
     setLoadingPhoto(true);
     setStatusNote(null);
     setCx(500);
-    setCy(360);
-    setZoom(1.1);
+    setCy(380);
+    setZoom(1.0);
 
     try {
-      // Load inline data URIs and same-origin assets directly first
       if (url.startsWith('data:image/') || url.startsWith('/')) {
         try {
           const direct = await loadImage(url);
@@ -118,61 +218,78 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.imageDataUrl) {
-        setStatusNote(body.error || 'ছবিটি লোড করা যায়নি — চাইলে নিজের ছবি আপলোড করুন');
+        setStatusNote(body.error || 'ছবিটি লোড করা যায়নি — চাইলে "চেঞ্জ পিক" থেকে নতুন ছবি আবেদন করুন');
         setPhotoImg(null);
         return;
       }
       const loaded = await loadImage(body.imageDataUrl);
       setPhotoImg(loaded);
     } catch {
-      setStatusNote('ছবি প্রসেস করতে ত্রুটি হয়েছে — নিজের ছবি আপলোড করে চেষ্টা করুন');
+      setStatusNote('ছবি লোড করতে ত্রুটি হয়েছে — চাইলে "চেঞ্জ পিক" থেকে নতুন ছবি আবেদন করুন');
       setPhotoImg(null);
     } finally {
       setLoadingPhoto(false);
     }
   }, []);
 
-  // Load member photo directly for manual cropping when modal opens
   useEffect(() => {
+    setPicRequestSent(false);
     const url = member.photoVisible && member.photoUrl ? member.photoUrl.trim() : '';
     if (!url) {
       setPhotoImg(null);
-      setStatusNote('এই সদস্যের ছবি যুক্ত নেই — চাইলে নিচে থেকে ছবি আপলোড করতে পারেন');
+      setStatusNote('এই সদস্যের অনুমোদিত ছবি যুক্ত নেই — ছবি যুক্ত করতে "চেঞ্জ পিক" এ ক্লিক করুন');
       return;
     }
     void loadMemberPhoto(url);
   }, [member.id, member.photoUrl, member.photoVisible, loadMemberPhoto]);
 
-  // Render high-res 904x1280 card on canvas whenever inputs change
+  // Render crisp 960x960 photocard on canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !templateImg) return;
 
     let cancelled = false;
     const render = async () => {
-      if (document.fonts && document.fonts.ready) {
-        try {
-          await document.fonts.ready;
-        } catch {
-          // ignore
-        }
-      }
+      await ensureCardFontLoaded();
       if (cancelled) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      canvas.width = CARD_W;
-      canvas.height = CARD_H;
+      const fontStack = `"${CARD_FONT_FAMILY}", "Hind Siliguri", sans-serif`;
 
-      // 1. Blank template background
-      ctx.clearRect(0, 0, CARD_W, CARD_H);
-      ctx.drawImage(templateImg, 0, 0, CARD_W, CARD_H);
+      canvas.width = CARD_SIZE;
+      canvas.height = CARD_SIZE;
 
-      // 2. Circular portrait photo (leaves crisp ~8px teal ring from template)
+      // 1. Draw Blank Photocard Template
+      ctx.clearRect(0, 0, CARD_SIZE, CARD_SIZE);
+      ctx.drawImage(templateImg, 0, 0, CARD_SIZE, CARD_SIZE);
+
+      // 2. Draw Top Header Subtitle above photo ("সদস্য" OR Committee Name)
+      const abovePhotoLabel = activeCommittee
+        ? activeCommittee.committeeName.trim()
+        : 'সদস্য';
+
+      let topFontSize = 36;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      while (topFontSize > 22) {
+        ctx.font = `400 ${topFontSize}px ${fontStack}`;
+        if (ctx.measureText(abovePhotoLabel).width <= 820) break;
+        topFontSize -= 2;
+      }
+
       ctx.save();
-      ctx.beginPath();
-      ctx.arc(CIRCLE_CX, CIRCLE_CY, CIRCLE_PHOTO_R, 0, Math.PI * 2);
-      ctx.closePath();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(abovePhotoLabel, CARD_SIZE / 2, 260);
+      ctx.restore();
+
+      // 3. Draw Photo inside the rounded-square frame
+      ctx.save();
+      drawRoundedRect(ctx, PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H, PHOTO_R);
       ctx.clip();
 
       if (photoImg) {
@@ -184,7 +301,6 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
         const targetCx = (cx / 1000) * iw;
         const targetCy = (cy / 1000) * ih;
 
-        // Clamp source rectangle inside image bounds so there are no empty gaps inside circle
         const maxSx = Math.max(0, iw - cropSide);
         const maxSy = Math.max(0, ih - cropSide);
         const sx = Math.min(maxSx, Math.max(0, targetCx - cropSide / 2));
@@ -192,94 +308,119 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
         const sw = Math.min(iw, cropSide);
         const sh = Math.min(ih, cropSide);
 
-        ctx.fillStyle = '#0c7ea2';
-        ctx.fillRect(
-          CIRCLE_CX - CIRCLE_PHOTO_R,
-          CIRCLE_CY - CIRCLE_PHOTO_R,
-          CIRCLE_PHOTO_R * 2,
-          CIRCLE_PHOTO_R * 2,
-        );
-        ctx.drawImage(
-          photoImg,
-          sx,
-          sy,
-          sw,
-          sh,
-          CIRCLE_CX - CIRCLE_PHOTO_R,
-          CIRCLE_CY - CIRCLE_PHOTO_R,
-          CIRCLE_PHOTO_R * 2,
-          CIRCLE_PHOTO_R * 2,
-        );
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
+        ctx.drawImage(photoImg, sx, sy, sw, sh, PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
       } else {
-        // Fallback crisp monogram inside teal circle
         const grad = ctx.createRadialGradient(
-          CIRCLE_CX,
-          CIRCLE_CY - 60,
+          PHOTO_X + PHOTO_W / 2,
+          PHOTO_Y + PHOTO_H / 2 - 40,
           30,
-          CIRCLE_CX,
-          CIRCLE_CY,
-          CIRCLE_PHOTO_R,
+          PHOTO_X + PHOTO_W / 2,
+          PHOTO_Y + PHOTO_H / 2,
+          PHOTO_W * 0.65,
         );
-        grad.addColorStop(0, '#1497be');
-        grad.addColorStop(1, '#095f7b');
+        grad.addColorStop(0, '#1e4e79');
+        grad.addColorStop(1, '#0f2d4a');
         ctx.fillStyle = grad;
-        ctx.fillRect(
-          CIRCLE_CX - CIRCLE_PHOTO_R,
-          CIRCLE_CY - CIRCLE_PHOTO_R,
-          CIRCLE_PHOTO_R * 2,
-          CIRCLE_PHOTO_R * 2,
-        );
+        ctx.fillRect(PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
 
         ctx.fillStyle = 'rgba(255,255,255,0.92)';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.font = '700 175px "Hind Siliguri", "Noto Serif Bengali", sans-serif';
-        ctx.fillText(getInitials(member.name), CIRCLE_CX, CIRCLE_CY + 12);
+        ctx.font = `400 155px ${fontStack}`;
+        ctx.fillText(
+          getInitials(member.name),
+          PHOTO_X + PHOTO_W / 2,
+          PHOTO_Y + PHOTO_H / 2 + 8,
+        );
       }
       ctx.restore();
 
-      // 3. Member Name in bold yellow matching the filled reference card
-      const nameText = member.name.trim() || 'সদস্য';
-      const maxNameWidth = 790;
-      let fontSize = 80;
+      // Re-stroke crisp gold-cream frame border around photo
+      ctx.save();
+      drawRoundedRect(ctx, PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H, PHOTO_R);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#EDE0AE';
+      ctx.stroke();
+      ctx.restore();
+
+      // 4. Dark Navy Name Banner + Member Name
+      const memberName = member.name.trim() || 'সদস্য';
+      let nameFontSize = 48;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      while (fontSize > 36) {
-        ctx.font = `700 ${fontSize}px "Hind Siliguri", "Noto Serif Bengali", sans-serif`;
-        if (ctx.measureText(nameText).width <= maxNameWidth) break;
-        fontSize -= 3;
+      while (nameFontSize > 26) {
+        ctx.font = `400 ${nameFontSize}px ${fontStack}`;
+        if (ctx.measureText(memberName).width <= 680) break;
+        nameFontSize -= 2;
       }
 
+      const nameWidth = ctx.measureText(memberName).width;
+      const pillW = Math.min(780, Math.max(454, nameWidth + 104));
+      const pillX = (CARD_SIZE - pillW) / 2;
+
       ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-      ctx.shadowBlur = 14;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+      ctx.shadowBlur = 12;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 4;
-      ctx.fillStyle = '#FDE047';
-      ctx.fillText(nameText, CARD_W / 2, 872);
+      drawRoundedRect(ctx, pillX, PILL_Y, pillW, PILL_H, PILL_R);
+      ctx.fillStyle = '#0A3054';
+      ctx.fill();
       ctx.restore();
 
-      // 4. Member Number directly underneath the name
-      const noText = `সদস্য নং: ${member.memberNo}`;
-      ctx.font = '600 32px "Hind Siliguri", sans-serif';
-      const noMetrics = ctx.measureText(noText);
-      const pillW = Math.min(560, noMetrics.width + 64);
-      const pillH = 56;
-      const pillX = (CARD_W - pillW) / 2;
-      const pillY = 944;
-
       ctx.save();
-      drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 12);
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
-      ctx.stroke();
-
-      ctx.fillStyle = '#F8FAFC';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `400 ${nameFontSize}px ${fontStack}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(noText, CARD_W / 2, pillY + pillH / 2 + 2);
+      ctx.fillText(memberName, CARD_SIZE / 2, PILL_Y + PILL_H / 2 + 3);
+      ctx.restore();
+
+      // 5. Designation / Role Line under Name Banner
+      let roleLineText = 'সাধারণ সদস্য';
+      if (activeCommittee) {
+        const rawRole = activeCommittee.role.trim() || 'সদস্য';
+        const commName = activeCommittee.committeeName.trim();
+        const combinedRole = rawRole.includes(commName) ? rawRole : `${rawRole}, ${commName}`;
+        ctx.font = `400 28px ${fontStack}`;
+        const isLongDesignation =
+          rawRole.length > 18 ||
+          combinedRole.length > 36 ||
+          ctx.measureText(combinedRole).width > 740;
+        roleLineText = isLongDesignation ? rawRole : combinedRole;
+      }
+
+      let roleFontSize = 28;
+      while (roleFontSize > 18) {
+        ctx.font = `400 ${roleFontSize}px ${fontStack}`;
+        if (ctx.measureText(roleLineText).width <= 840) break;
+        roleFontSize -= 1;
+      }
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(roleLineText, CARD_SIZE / 2, 892);
+      ctx.restore();
+
+      // 6. Bottom Organization Slogan Line
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 1;
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = `400 22px ${fontStack}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 930);
       ctx.restore();
 
       try {
@@ -289,20 +430,27 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
       }
     };
 
-    render();
+    void render();
     return () => {
       cancelled = true;
     };
-  }, [templateImg, photoImg, member.name, member.memberNo, cx, cy, zoom]);
+  }, [templateImg, fontReady, photoImg, member.name, activeCommittee, cx, cy, zoom]);
+
+  const buildDownloadFilename = () => {
+    const safeNo = member.memberNo.replace(/[^a-zA-Z0-9_-]+/g, '_') || member.id;
+    if (activeCommittee) {
+      return `CKS_${activeCommittee.committeeId}_${safeNo}.png`;
+    }
+    return `CKS_ID_${safeNo}.png`;
+  };
 
   const handleDownloadPng = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dataUrl = canvas.toDataURL('image/png');
     const a = document.createElement('a');
-    const safeNo = member.memberNo.replace(/[^a-zA-Z0-9_-]+/g, '_');
     a.href = dataUrl;
-    a.download = `CKS_ID_${safeNo || member.id}.png`;
+    a.download = buildDownloadFilename();
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -315,11 +463,12 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
   const handleShareCard = async () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const safeNo = member.memberNo.replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const filename = `CKS_ID_${safeNo || member.id}.png`;
+    const filename = buildDownloadFilename();
     const profileUrl = `${window.location.origin}/member/${encodeURIComponent(member.id)}`;
-    const shareTitle = `${member.name} — ডিজিটাল আইডি কার্ড`;
-    const shareText = `${member.name} (${member.memberNo}) — চিরকুমার সংঘ বাংলাদেশ`;
+    const shareTitle = `${member.name} — ${activeCommittee ? activeCommittee.committeeName : 'ডিজিটাল ফটোকার্ড'}`;
+    const shareText = activeCommittee
+      ? `${member.name} (${activeCommittee.role}, ${activeCommittee.committeeName}) — চিরকুমার সংঘ, বাংলাদেশ`
+      : `${member.name} (${member.memberNo}) — চিরকুমার সংঘ, বাংলাদেশ`;
 
     try {
       const blob = await new Promise<Blob | null>((resolve) =>
@@ -338,7 +487,7 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
             title: shareTitle,
             text: shareText,
           });
-          setStatusNote('আইডি কার্ড সফলভাবে শেয়ার করা হয়েছে।');
+          setStatusNote('ফটোকার্ড সফলভাবে শেয়ার করা হয়েছে।');
           return;
         }
       }
@@ -358,7 +507,7 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
         setStatusNote('প্রোফাইল লিংক কপি হয়েছে — কার্ডের ছবি শেয়ার করতে ডাউনলোড বাটন ব্যবহার করুন।');
       } else {
         handleDownloadPng();
-        setStatusNote('ব্রাউজারে সরাসরি শেয়ার সমর্থিত নয় — কার্ডের ছবি ডাউনলোড করা হয়েছে।');
+        setStatusNote('ব্রাউজারে সরাসরি শেয়ার সমর্থিত নয় — ফটোকার্ড ডাউনলোড করা হয়েছে।');
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -373,44 +522,58 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
       } catch {
         // fall through
       }
-      setStatusNote('শেয়ার করা যায়নি — ডাউনলোড বাটন দিয়ে কার্ড সংরক্ষণ করে শেয়ার করুন।');
+      setStatusNote('শেয়ার করা যায়নি — ডাউনলোড বাটন দিয়ে ফটোকার্ড সংরক্ষণ করে শেয়ার করুন।');
     }
   };
 
-  const handleLocalUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleChangePicRequest = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    if (uploadRef.current) uploadRef.current.value = '';
     if (!file) return;
+
     const res = await readImageFile(file, {
       maxDim: 720,
-      quality: 0.82,
+      quality: 0.8,
       targetBytes: 75_000,
     });
     if (!res.ok) {
       setStatusNote(res.error);
+      showToast(res.error || 'ছবি পড়া যায়নি', 'error');
       return;
     }
-    if (uploadRef.current) uploadRef.current.value = '';
+
+    setSubmittingPic(true);
     try {
-      const loaded = await loadImage(res.dataUrl);
-      setPhotoImg(loaded);
-      setCx(500);
-      setCy(360);
-      setZoom(1.1);
-      setShowAdjust(true);
-      setStatusNote(null);
-    } catch {
-      setStatusNote('ছবি লোড করতে ত্রুটি হয়েছে');
+      const submitRes = await submitMemberEditRequest({
+        memberId: member.id,
+        photoUrl: res.dataUrl,
+        ...(member.photoVisible ? {} : { photoVisible: true }),
+        reason: 'ডিজিটাল আইডি কার্ড / ফটোকার্ড থেকে চেঞ্জ পিক আবেদন',
+      });
+      if (!submitRes.ok) {
+        const errMsg = submitRes.error || 'ছবি পরিবর্তনের আবেদন পাঠানো যায়নি';
+        setStatusNote(errMsg);
+        showToast(errMsg, 'error');
+        return;
+      }
+      setPicRequestSent(true);
+      setStatusNote(
+        'নতুন ছবির আবেদন এডমিনের ড্যাশবোর্ডে (সংশোধন) পাঠানো হয়েছে — এডমিন এপ্রোভ করলে ছবি পরিবর্তন হবে।',
+      );
+      showToast('নতুন ছবির আবেদন জমা হয়েছে — এডমিন এপ্রোভ দিলে পরিবর্তন হবে');
+    } finally {
+      setSubmittingPic(false);
     }
   };
 
   return (
     <>
-      {/* Dedicated print-only full-size ID card (avoids window.open inside iframe) */}
+      {/* Print-only view */}
       {previewDataUrl ? (
         <div className="hidden print:flex fixed inset-0 z-[9999] bg-white items-center justify-center p-4">
           <img
             src={previewDataUrl}
-            alt={`${member.name} ডিজিটাল আইডি কার্ড`}
+            alt={`${member.name} ফটোকার্ড`}
             className="max-h-[96vh] max-w-full object-contain"
           />
         </div>
@@ -428,11 +591,17 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
           {/* Header */}
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 sticky top-0 bg-white z-10">
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
-                ডিজিটাল আইডি কার্ড
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate flex items-center gap-2">
+                <IdCard className="w-4 h-4 text-blue-700 shrink-0" />
+                <span>
+                  {activeCommittee ? 'সাংগঠনিক ফটোকার্ড' : 'ডিজিটাল ফটোকার্ড'}
+                </span>
               </h2>
               <p className="text-xs text-slate-500 truncate tabular-nums">
-                {member.name} · {member.memberNo}
+                {member.name} ·{' '}
+                {activeCommittee
+                  ? `${activeCommittee.role} (${activeCommittee.committeeName})`
+                  : `${member.memberNo} · সাধারণ সদস্য`}
               </p>
             </div>
             <button
@@ -445,13 +614,52 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
             </button>
           </div>
 
-          {/* Card Preview */}
           <div className="p-4 sm:p-5 space-y-4">
-            <div className="relative mx-auto w-full max-w-[330px] aspect-[904/1280] rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shadow-lg">
+            {/* Switch between multiple committee photocards or general member card */}
+            {memberCommittees.length > 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  কার্ডের ধরন নির্বাচন করুন ({memberCommittees.length}টি কমিটিতে যুক্ত):
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {memberCommittees.map((c) => {
+                    const active = selectedCardId === c.committeeId;
+                    return (
+                      <button
+                        key={c.committeeId}
+                        type="button"
+                        onClick={() => setSelectedCardId(c.committeeId)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {c.committeeName} ({c.role})
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCardId('member')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      selectedCardId === 'member'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    সাধারণ সদস্য কার্ড
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {/* 1:1 Square Photocard Preview */}
+            <div className="relative mx-auto w-full max-w-[380px] aspect-square rounded-xl overflow-hidden border border-slate-200 bg-[#2a4966] shadow-lg">
               <canvas
                 ref={canvasRef}
                 className="w-full h-full block object-contain"
-                aria-label={`${member.name} এর ডিজিটাল আইডি কার্ড প্রিভিউ`}
+                aria-label={`${member.name} এর ডিজিটাল ফটোকার্ড প্রিভিউ`}
               />
               {loadingPhoto ? (
                 <div className="absolute inset-0 bg-slate-950/55 flex flex-col items-center justify-center gap-2.5 text-white px-6 text-center">
@@ -462,28 +670,41 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
             </div>
 
             {statusNote ? (
-              <div className="px-3.5 py-2 rounded-lg text-xs flex items-center gap-2 bg-slate-50 text-slate-600 border border-slate-200">
-                <span>{statusNote}</span>
+              <div
+                className={`px-3.5 py-2.5 rounded-lg text-xs flex items-start gap-2 border ${
+                  picRequestSent
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                    : 'bg-slate-50 text-slate-600 border-slate-200'
+                }`}
+              >
+                {picRequestSent ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : null}
+                <span className="leading-relaxed">{statusNote}</span>
               </div>
             ) : null}
 
-            {/* Photo Upload & Adjust Controls */}
+            {/* Change Pic (requires Admin approval) & Crop Adjust Controls */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <input
                 ref={uploadRef}
                 type="file"
                 accept="image/*"
-                onChange={handleLocalUpload}
+                onChange={handleChangePicRequest}
                 className="hidden"
               />
               <button
                 type="button"
-                disabled={loadingPhoto}
+                disabled={loadingPhoto || submittingPic}
                 onClick={() => uploadRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-50"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{photoImg ? 'অন্য ছবি দিন' : 'ছবি আপলোড করুন'}</span>
+                {submittingPic ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5" />
+                )}
+                <span>{submittingPic ? 'পাঠানো হচ্ছে...' : 'চেঞ্জ পিক'}</span>
               </button>
 
               {photoImg ? (
@@ -506,8 +727,8 @@ export function DigitalIdCardModal({ member, onClose }: DigitalIdCardModalProps)
                     type="button"
                     onClick={() => {
                       setCx(500);
-                      setCy(360);
-                      setZoom(1.1);
+                      setCy(380);
+                      setZoom(1.0);
                     }}
                     className="inline-flex items-center gap-1 text-blue-700 hover:underline cursor-pointer"
                   >

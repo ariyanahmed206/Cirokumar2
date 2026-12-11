@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -17,12 +17,15 @@ import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
 import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
-import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
 import {
   BD_DIVISIONS,
   getDistrictsForDivision,
   parseMemberLocation,
 } from '../data/bdLocations';
+
+const loadDigitalIdCardModal = () =>
+  import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal }));
+const DigitalIdCardModal = lazy(loadDigitalIdCardModal);
 
 interface MembersPageProps {
   navigate: (path: string) => void;
@@ -520,9 +523,11 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
         ) : null}
       </div>
 
-      {/* Gemini Digital ID Card Preview & Download Modal */}
+      {/* Digital ID Card Preview & Download Modal */}
       {idCardMember ? (
-        <DigitalIdCardModal member={idCardMember} onClose={() => setIdCardMember(null)} />
+        <Suspense fallback={null}>
+          <DigitalIdCardModal member={idCardMember} onClose={() => setIdCardMember(null)} />
+        </Suspense>
       ) : null}
     </section>
   );

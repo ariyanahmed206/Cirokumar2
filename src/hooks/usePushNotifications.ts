@@ -82,19 +82,33 @@ export function usePushNotifications() {
         const sub = await reg.pushManager.getSubscription();
         if (!cancelled) {
           setIsSubscribed(Boolean(sub) || window.Notification.permission === 'granted');
-          // Silently re-sync existing subscription to backend if granted
+          // Silently re-sync existing subscription to backend at most once per session
           if (sub && window.Notification.permission === 'granted') {
-            const json = sub.toJSON();
-            if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
-              void fetch('/api/push/subscribe', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  endpoint: json.endpoint,
-                  keys: json.keys,
-                  clientMode: getClientMode(),
-                }),
-              }).catch(() => undefined);
+            const syncKey = 'cksb_push_synced_v1';
+            const alreadySynced = sessionStorage.getItem(syncKey) === sub.endpoint;
+            if (!alreadySynced) {
+              const json = sub.toJSON();
+              if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
+                void fetch('/api/push/subscribe', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    endpoint: json.endpoint,
+                    keys: json.keys,
+                    clientMode: getClientMode(),
+                  }),
+                })
+                  .then((r) => {
+                    if (r.ok) {
+                      try {
+                        sessionStorage.setItem(syncKey, json.endpoint!);
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  })
+                  .catch(() => undefined);
+              }
             }
           }
         }

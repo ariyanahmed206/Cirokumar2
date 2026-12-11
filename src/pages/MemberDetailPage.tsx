@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { lazy, Suspense, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -19,8 +19,11 @@ import { useStore } from '../context/StoreContext';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { ResilientImage } from '../components/ResilientImage';
-import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
+
+const DigitalIdCardModal = lazy(() =>
+  import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
+);
 
 interface MemberDetailPageProps {
   memberId: string;
@@ -637,7 +640,9 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
       ) : null}
 
       {idCardOpen ? (
-        <DigitalIdCardModal member={member} onClose={() => setIdCardOpen(false)} />
+        <Suspense fallback={null}>
+          <DigitalIdCardModal member={member} onClose={() => setIdCardOpen(false)} />
+        </Suspense>
       ) : null}
     </section>
   );

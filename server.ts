@@ -544,7 +544,9 @@ app.use(express.json({ limit: '12mb' }));
 interface BootstrapCacheEntry {
   body: Record<string, any>;
   gzipBuffer: Buffer;
+  brotliBuffer: Buffer;
   jsonString: string;
+  etag: string;
   expiresAt: number;
 }
 
@@ -565,7 +567,9 @@ interface MediaManifestCacheEntry {
   staffMembers: Record<string, string>;
   hiddenMemberIds: Set<string>;
   gzipBuffer: Buffer;
+  brotliBuffer: Buffer;
   jsonString: string;
+  etag: string;
   expiresAt: number;
 }
 
@@ -577,8 +581,8 @@ interface BinaryMediaEntry {
   isHiddenMember?: boolean;
 }
 
-const BOOTSTRAP_CACHE_TTL_MS = 25_000;
-const MEDIA_MANIFEST_TTL_MS = 60_000;
+const BOOTSTRAP_CACHE_TTL_MS = 300_000;
+const MEDIA_MANIFEST_TTL_MS = 600_000;
 const MAX_BINARY_CACHE_BYTES = 40 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 4 * 1024 * 1024;
 
@@ -690,12 +694,33 @@ function invalidateBootstrapCache() {
   binaryCacheBytes = 0;
 }
 
+function buildPrecomputedPayload(payload: unknown): {
+  jsonString: string;
+  gzipBuffer: Buffer;
+  brotliBuffer: Buffer;
+  etag: string;
+} {
+  const jsonString = JSON.stringify(payload);
+  const rawBuf = Buffer.from(jsonString, 'utf8');
+  const gzipBuffer = zlib.gzipSync(rawBuf, { level: 6 });
+  const brotliBuffer = zlib.brotliCompressSync(rawBuf, {
+    params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+  });
+  const etag = `"${crypto.createHash('sha1').update(rawBuf).digest('base64url').slice(0, 16)}"`;
+  return { jsonString, gzipBuffer, brotliBuffer, etag };
+}
+
 function sendCompressedJson(
   req: Request,
   res: Response,
   payload: unknown,
   cacheControl = 'no-store',
-  precomputed?: { gzipBuffer: Buffer; jsonString: string },
+  precomputed?: {
+    gzipBuffer: Buffer;
+    brotliBuffer?: Buffer;
+    jsonString: string;
+    etag?: string;
+  },
 ) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Vary', 'Accept-Encoding');
@@ -703,6 +728,19 @@ function sendCompressedJson(
 
   const acceptEnc = String(req.headers['accept-encoding'] || '').toLowerCase();
   if (precomputed) {
+    if (precomputed.etag) {
+      res.setHeader('ETag', precomputed.etag);
+      const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+      if (ifNoneMatch && ifNoneMatch === precomputed.etag) {
+        res.status(304).end();
+        return;
+      }
+    }
+    if (acceptEnc.includes('br') && precomputed.brotliBuffer) {
+      res.setHeader('Content-Encoding', 'br');
+      res.send(precomputed.brotliBuffer);
+      return;
+    }
     if (acceptEnc.includes('gzip')) {
       res.setHeader('Content-Encoding', 'gzip');
       res.send(precomputed.gzipBuffer);
@@ -713,11 +751,22 @@ function sendCompressedJson(
   }
 
   const jsonString = JSON.stringify(payload);
-  if (acceptEnc.includes('gzip') && jsonString.length >= 1024) {
-    const gzipBuffer = zlib.gzipSync(Buffer.from(jsonString, 'utf8'), { level: 6 });
-    res.setHeader('Content-Encoding', 'gzip');
-    res.send(gzipBuffer);
-    return;
+  if (jsonString.length >= 1024) {
+    const rawBuf = Buffer.from(jsonString, 'utf8');
+    if (acceptEnc.includes('br')) {
+      res.setHeader('Content-Encoding', 'br');
+      res.send(
+        zlib.brotliCompressSync(rawBuf, {
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+        }),
+      );
+      return;
+    }
+    if (acceptEnc.includes('gzip')) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.send(zlib.gzipSync(rawBuf, { level: 6 }));
+      return;
+    }
   }
   res.send(jsonString);
 }
@@ -869,19 +918,52 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
         },
       };
 
-      const jsonString = JSON.stringify(publicManifest);
-      const gzipBuffer = zlib.gzipSync(Buffer.from(jsonString, 'utf8'), { level: 6 });
+      const encodedManifest = buildPrecomputedPayload(publicManifest);
       const entry: MediaManifestCacheEntry = {
         publicManifest,
         staffMembers,
         hiddenMemberIds,
-        jsonString,
-        gzipBuffer,
+        ...encodedManifest,
         expiresAt: Date.now() + MEDIA_MANIFEST_TTL_MS,
       };
       mediaManifestCache = entry;
-      if (publicBootstrapCache?.body?.mediaPending) {
-        publicBootstrapCache = null;
+      if (publicBootstrapCache?.body?.mediaPending && publicBootstrapCache.body.data) {
+        const prevBody = publicBootstrapCache.body;
+        const prevData = prevBody.data;
+        const hydratedBody = {
+          ...prevBody,
+          mediaPending: false,
+          data: {
+            ...prevData,
+            members: (prevData.members || []).map((m: Record<string, any>) => ({
+              ...m,
+              photoUrl: publicMembers[String(m.id)] || m.photoUrl,
+            })),
+            events: (prevData.events || []).map((ev: Record<string, any>) => {
+              const imgs = eventsMap[String(ev.id)];
+              return imgs ? { ...ev, imageUrl: imgs[0], images: imgs } : ev;
+            }),
+            notices: (prevData.notices || []).map((nt: Record<string, any>) => {
+              const imgs = noticesMap[String(nt.id)];
+              return imgs ? { ...nt, imageUrl: imgs[0], images: imgs } : nt;
+            }),
+            news: (prevData.news || []).map((nw: Record<string, any>) => {
+              const imgs = newsMap[String(nw.id)];
+              return imgs ? { ...nw, imageUrl: imgs[0], images: imgs } : nw;
+            }),
+            settings: {
+              ...(prevData.settings || {}),
+              logoUrl: logoUrl || prevData.settings?.logoUrl,
+              heroImages: heroImages.length > 0 ? heroImages : prevData.settings?.heroImages || [],
+            },
+          },
+        };
+        const encodedBoot = buildPrecomputedPayload(hydratedBody);
+        publicBootstrapCache = {
+          body: hydratedBody,
+          ...encodedBoot,
+          expiresAt: Date.now() + BOOTSTRAP_CACHE_TTL_MS,
+        };
       }
       return entry;
     } catch (err) {
@@ -930,7 +1012,7 @@ app.get('/api/bootstrap', async (req, res) => {
   ) {
     const cacheHdr = publicBootstrapCache.body.mediaPending
       ? 'no-store'
-      : 'public, max-age=10, stale-while-revalidate=60';
+      : 'public, max-age=15, s-maxage=60, stale-while-revalidate=300';
     sendCompressedJson(req, res, publicBootstrapCache.body, cacheHdr, publicBootstrapCache);
     return;
   }
@@ -1187,12 +1269,10 @@ app.get('/api/bootstrap', async (req, res) => {
     };
 
     if (!isStaff && cacheEpoch === startEpoch) {
-      const jsonString = JSON.stringify(payload);
-      const gzipBuffer = zlib.gzipSync(Buffer.from(jsonString, 'utf8'), { level: 6 });
+      const encoded = buildPrecomputedPayload(payload);
       const cacheEntry: BootstrapCacheEntry = {
         body: payload,
-        jsonString,
-        gzipBuffer,
+        ...encoded,
         expiresAt: Date.now() + BOOTSTRAP_CACHE_TTL_MS,
       };
       publicBootstrapCache = cacheEntry;
@@ -1200,7 +1280,7 @@ app.get('/api/bootstrap', async (req, res) => {
         req,
         res,
         payload,
-        mediaPending ? 'no-store' : 'public, max-age=10, stale-while-revalidate=60',
+        mediaPending ? 'no-store' : 'public, max-age=15, s-maxage=60, stale-while-revalidate=300',
         cacheEntry,
       );
       return;
@@ -1233,7 +1313,7 @@ app.get('/api/media-manifest', async (req, res) => {
       req,
       res,
       entry.publicManifest,
-      'public, max-age=20, stale-while-revalidate=60',
+      'public, max-age=30, s-maxage=120, stale-while-revalidate=300',
       entry,
     );
     return;
@@ -4848,7 +4928,9 @@ async function startServer() {
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '365d', immutable: true }));
+    app.use('/fonts', express.static(path.join(distDir, 'fonts'), { maxAge: '365d', immutable: true }));
+    app.use(express.static(distDir, { maxAge: '1h' }));
     app.use((req, res, next) => {
       if (req.method !== 'GET' || req.path.startsWith('/api/')) {
         next();
@@ -4856,6 +4938,7 @@ async function startServer() {
       }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Not found');
@@ -4865,6 +4948,11 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
+    if (supabase && !process.env.VERCEL) {
+      void warmMediaManifestCache()
+        .then(() => fetch(`http://127.0.0.1:${PORT}/api/bootstrap`).catch(() => undefined))
+        .catch(() => undefined);
+    }
   });
 }
 

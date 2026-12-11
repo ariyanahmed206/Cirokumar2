@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -31,25 +31,8 @@ import {
 } from '../components/ShareAndPreview';
 import { NoticeItem } from '../types';
 
-interface HomePageProps {
-  navigate: (path: string) => void;
-}
-
-export function HomePage({ navigate }: HomePageProps) {
-  const { state, isBootstrapping } = useStore();
+const SloganRotator = memo(function SloganRotator() {
   const [sloganIndex, setSloganIndex] = useState(0);
-  const [heroSlideIndex, setHeroSlideIndex] = useState(0);
-  const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
-  const [shareNotice, setShareNotice] = useState<NoticeItem | null>(null);
-  const [previewNoticeState, setPreviewNoticeState] = useState<{
-    item: NoticeItem;
-    index: number;
-  } | null>(null);
-
-  const heroSlides =
-    state.settings.heroImages && state.settings.heroImages.length > 0
-      ? state.settings.heroImages
-      : [ASSETS.hero];
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -58,14 +41,126 @@ export function HomePage({ navigate }: HomePageProps) {
     return () => window.clearInterval(timer);
   }, []);
 
+  return (
+    <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-5">
+      <div className="flex items-center justify-between gap-4 mb-2">
+        <span className="text-xs font-medium text-slate-500">
+          মূলমন্ত্র {toBnDigits(sloganIndex + 1)} / {toBnDigits(OFFICIAL_SLOGANS.length)}
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() =>
+              setSloganIndex((prev) => (prev - 1 + OFFICIAL_SLOGANS.length) % OFFICIAL_SLOGANS.length)
+            }
+            aria-label="পূর্ববর্তী স্লোগান"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSloganIndex((prev) => (prev + 1) % OFFICIAL_SLOGANS.length)}
+            aria-label="পরবর্তী স্লোগান"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+      <p className="font-serif text-lg sm:text-xl font-semibold text-slate-900 leading-snug min-h-[3.25rem]">
+        “{OFFICIAL_SLOGANS[sloganIndex]}”
+      </p>
+    </div>
+  );
+});
+
+const HeroSlideshow = memo(function HeroSlideshow({ slides }: { slides: string[] }) {
+  const [heroSlideIndex, setHeroSlideIndex] = useState(0);
+
   useEffect(() => {
     setHeroSlideIndex(0);
-    if (heroSlides.length <= 1) return;
+    if (slides.length <= 1) return;
     const timer = window.setInterval(() => {
-      setHeroSlideIndex((prev) => (prev + 1) % heroSlides.length);
-    }, 1000);
+      setHeroSlideIndex((prev) => (prev + 1) % slides.length);
+    }, 3200);
     return () => window.clearInterval(timer);
-  }, [heroSlides.length]);
+  }, [slides.length]);
+
+  const nextSlideIndex = slides.length > 1 ? (heroSlideIndex + 1) % slides.length : -1;
+
+  return (
+    <div className="relative h-72 sm:h-96 lg:h-full min-h-[340px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+      {slides.map((src, idx) => {
+        const shouldMount = idx === heroSlideIndex || idx === nextSlideIndex || idx === 0;
+        if (!shouldMount) return null;
+        return (
+          <div
+            key={`${idx}-${src.slice(0, 32)}`}
+            aria-hidden={idx !== heroSlideIndex}
+            className={`absolute inset-0 transition-opacity duration-300 ${
+              idx === heroSlideIndex ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
+            }`}
+          >
+            <ResilientImage
+              src={src}
+              alt={`চিরকুমার সংঘ বাংলাদেশ — ছবি ${toBnDigits(idx + 1)}`}
+              fallbackLabel="চিরকুমার সংঘ বাংলাদেশ"
+              priority={idx === 0}
+              className="w-full h-full object-cover"
+            />
+          </div>
+        );
+      })}
+      <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 sm:p-6 flex items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-medium text-white">
+            বন্ধুত্ব, ভ্রাতৃত্ব ও চিন্তার স্বাধীনতা
+          </p>
+          <p className="text-xs text-slate-200 mt-0.5">
+            সাপ্তাহিক আড্ডা · বার্ষিক ভ্রমণ · সারাদেশব্যাপী নেটওয়ার্ক
+          </p>
+        </div>
+        {slides.length > 1 ? (
+          <div className="flex items-center gap-1.5 shrink-0 pb-1">
+            {slides.map((_, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setHeroSlideIndex(idx)}
+                aria-label={`ছবি ${toBnDigits(idx + 1)} দেখুন`}
+                className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  idx === heroSlideIndex ? 'w-5 bg-white' : 'w-1.5 bg-white/50 hover:bg-white/80'
+                }`}
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+});
+
+interface HomePageProps {
+  navigate: (path: string) => void;
+}
+
+export function HomePage({ navigate }: HomePageProps) {
+  const { state, isBootstrapping } = useStore();
+  const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
+  const [shareNotice, setShareNotice] = useState<NoticeItem | null>(null);
+  const [previewNoticeState, setPreviewNoticeState] = useState<{
+    item: NoticeItem;
+    index: number;
+  } | null>(null);
+
+  const heroSlides = useMemo(
+    () =>
+      state.settings.heroImages && state.settings.heroImages.length > 0
+        ? state.settings.heroImages
+        : [ASSETS.hero],
+    [state.settings.heroImages],
+  );
 
   const parsedMemberLocations = useMemo(
     () => state.members.map((m) => parseMemberLocation(m.area)),
@@ -145,36 +240,7 @@ export function HomePage({ navigate }: HomePageProps) {
                 </p>
 
                 {/* Rotating Official Slogan Box */}
-                <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-5">
-                  <div className="flex items-center justify-between gap-4 mb-2">
-                    <span className="text-xs font-medium text-slate-500">
-                      মূলমন্ত্র {toBnDigits(sloganIndex + 1)} / {toBnDigits(OFFICIAL_SLOGANS.length)}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSloganIndex((prev) => (prev - 1 + OFFICIAL_SLOGANS.length) % OFFICIAL_SLOGANS.length)
-                        }
-                        aria-label="পূর্ববর্তী স্লোগান"
-                        className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 transition-colors cursor-pointer"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSloganIndex((prev) => (prev + 1) % OFFICIAL_SLOGANS.length)}
-                        aria-label="পরবর্তী স্লোগান"
-                        className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 transition-colors cursor-pointer"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                  <p className="font-serif text-lg sm:text-xl font-semibold text-slate-900 leading-snug min-h-[3.25rem]">
-                    “{OFFICIAL_SLOGANS[sloganIndex]}”
-                  </p>
-                </div>
+                <SloganRotator />
               </div>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -197,50 +263,7 @@ export function HomePage({ navigate }: HomePageProps) {
             </div>
 
             <div className="lg:col-span-6">
-              <div className="relative h-72 sm:h-96 lg:h-full min-h-[340px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                {heroSlides.map((src, idx) => (
-                  <div
-                    key={`${idx}-${src.slice(0, 32)}`}
-                    aria-hidden={idx !== heroSlideIndex}
-                    className={`absolute inset-0 transition-opacity duration-300 ${
-                      idx === heroSlideIndex ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
-                    }`}
-                  >
-                    <ResilientImage
-                      src={src}
-                      alt={`চিরকুমার সংঘ বাংলাদেশ — ছবি ${toBnDigits(idx + 1)}`}
-                      fallbackLabel="চিরকুমার সংঘ বাংলাদেশ"
-                      priority={idx === 0}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                ))}
-                <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 sm:p-6 flex items-end justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-medium text-white">
-                      বন্ধুত্ব, ভ্রাতৃত্ব ও চিন্তার স্বাধীনতা
-                    </p>
-                    <p className="text-xs text-slate-200 mt-0.5">
-                      সাপ্তাহিক আড্ডা · বার্ষিক ভ্রমণ · সারাদেশব্যাপী নেটওয়ার্ক
-                    </p>
-                  </div>
-                  {heroSlides.length > 1 ? (
-                    <div className="flex items-center gap-1.5 shrink-0 pb-1">
-                      {heroSlides.map((_, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => setHeroSlideIndex(idx)}
-                          aria-label={`ছবি ${toBnDigits(idx + 1)} দেখুন`}
-                          className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                            idx === heroSlideIndex ? 'w-5 bg-white' : 'w-1.5 bg-white/50 hover:bg-white/80'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
+              <HeroSlideshow slides={heroSlides} />
             </div>
           </div>
         </div>
@@ -418,7 +441,7 @@ export function HomePage({ navigate }: HomePageProps) {
       ) : null}
 
       {/* Recent News — Directly above Upcoming Events & Meetings */}
-      <section className="py-16 lg:py-20 bg-white border-b border-slate-200">
+      <section className="defer-section py-16 lg:py-20 bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
             <div>
@@ -510,7 +533,7 @@ export function HomePage({ navigate }: HomePageProps) {
       </section>
 
       {/* Upcoming Events & Meetings */}
-      <section className="py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
+      <section className="defer-section py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
             <div>
@@ -604,7 +627,7 @@ export function HomePage({ navigate }: HomePageProps) {
       </section>
 
       {/* Recent Notices */}
-      <section className="py-16 lg:py-20 bg-white border-b border-slate-200">
+      <section className="defer-section py-16 lg:py-20 bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
             <div>
@@ -691,7 +714,7 @@ export function HomePage({ navigate }: HomePageProps) {
       </section>
 
       {/* Organization Rules — Editorial 2-column layout */}
-      <section className="py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
+      <section className="defer-section py-16 lg:py-20 bg-slate-50 border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
             <div className="lg:col-span-4 space-y-5">
@@ -727,7 +750,7 @@ export function HomePage({ navigate }: HomePageProps) {
       </section>
 
       {/* Join CTA Band */}
-      <section className="py-16 lg:py-20 bg-slate-900 text-white">
+      <section className="defer-section py-16 lg:py-20 bg-slate-900 text-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
           <div className="space-y-3 max-w-2xl">
             <h2 className="text-2xl sm:text-4xl font-bold tracking-tight">

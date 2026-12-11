@@ -97,17 +97,8 @@ export function FittedThumbnail({
 
   return (
     <div
-      className={`relative w-full h-full overflow-hidden bg-slate-100 flex items-center justify-center ${className}`}
+      className={`relative w-full h-full overflow-hidden bg-gradient-to-br from-slate-100 via-slate-50 to-slate-200/80 flex items-center justify-center ${className}`}
     >
-      <img
-        src={src}
-        alt=""
-        aria-hidden="true"
-        loading={priority ? 'eager' : 'lazy'}
-        decoding="async"
-        referrerPolicy="no-referrer"
-        className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-25 pointer-events-none select-none"
-      />
       <img
         src={src}
         alt={alt}
@@ -116,7 +107,7 @@ export function FittedThumbnail({
         fetchPriority={priority ? 'high' : undefined}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className={`relative z-10 w-full h-full object-contain ${imgClassName}`}
+        className={`w-full h-full object-contain ${imgClassName}`}
       />
     </div>
   );

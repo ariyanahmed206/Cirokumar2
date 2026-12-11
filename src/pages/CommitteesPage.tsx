@@ -1,7 +1,13 @@
-import { ArrowLeft, ArrowRight } from 'lucide-react';
+import { lazy, Suspense, useState } from 'react';
+import { ArrowLeft, ArrowRight, Download } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { Member } from '../types';
 import { getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
+
+const DigitalIdCardModal = lazy(() =>
+  import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
+);
 
 interface CommitteesPageProps {
   navigate: (path: string) => void;
@@ -73,6 +79,7 @@ interface CommitteeDetailPageProps {
 
 export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPageProps) {
   const { state } = useStore();
+  const [cardTarget, setCardTarget] = useState<{ member: Member; committeeId: string } | null>(null);
   const committee = state.committees.find((c) => c.id === committeeId);
 
   if (!committee) {
@@ -165,6 +172,19 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                         </p>
                       ) : null}
                     </div>
+                    {member ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCardTarget({ member, committeeId: committee.id });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors shrink-0 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>ফটোকার্ড</span>
+                      </button>
+                    ) : null}
                   </article>
                 );
               })}
@@ -172,6 +192,16 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
           )}
         </div>
       </div>
+
+      {cardTarget ? (
+        <Suspense fallback={null}>
+          <DigitalIdCardModal
+            member={cardTarget.member}
+            initialCommitteeId={cardTarget.committeeId}
+            onClose={() => setCardTarget(null)}
+          />
+        </Suspense>
+      ) : null}
     </section>
   );
 }

@@ -72,8 +72,35 @@ export default defineConfig(() => {
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-media-cache-v1',
-                expiration: {maxEntries: 400, maxAgeSeconds: 60 * 60 * 24 * 30},
-                cacheableResponse: {statuses: [200]},
+                expiration: {maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
+            {
+              urlPattern: /^\/(src\/assets|assets)\/.*\.(png|jpe?g|webp|gif|svg)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cksb-static-media-v1',
+                expiration: {maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
+            {
+              urlPattern: /^\/fonts\/.*\.(ttf|woff2?)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cksb-fonts-v1',
+                expiration: {maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
+            {
+              urlPattern: /^https:\/\/.*\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cksb-ext-images-v1',
+                expiration: {maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 30},
+                cacheableResponse: {statuses: [0, 200]},
               },
             },
             {
@@ -120,6 +147,24 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
+              return 'react-vendor';
+            }
+            if (id.includes('node_modules/lucide-react/')) {
+              return 'icons';
+            }
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUp, Bell, CheckCircle2, Download, Menu, X, AlertCircle, Info } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
+import { preloadRoute } from '../App';
 
 interface LayoutProps {
   currentPath: string;
@@ -42,7 +43,10 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
-  const unreadCount = state.notifications.filter((n) => !n.read).length;
+  const unreadCount = useMemo(
+    () => state.notifications.filter((n) => !n.read).length,
+    [state.notifications],
+  );
 
   useEffect(() => {
     setMobileOpen(false);
@@ -97,6 +101,9 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
                 <a
                   key={item.path}
                   href={item.path}
+                  onMouseEnter={() => preloadRoute(item.path)}
+                  onFocus={() => preloadRoute(item.path)}
+                  onTouchStart={() => preloadRoute(item.path)}
                   onClick={(e) => handleLinkClick(e, item.path)}
                   className={`py-1 transition-colors duration-150 whitespace-nowrap shrink-0 border-b-2 ${
                     active
@@ -115,6 +122,7 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
             <PWAInstallButton variant="header" className="min-h-[36px] sm:min-h-[40px]" />
             <button
               type="button"
+              onMouseEnter={() => preloadRoute('/notifications')}
               onClick={() => navigate('/notifications')}
               aria-label="বিজ্ঞপ্তি"
               title="বিজ্ঞপ্তি"
@@ -129,6 +137,7 @@ export function Layout({ currentPath, navigate, children }: LayoutProps) {
             </button>
             <button
               type="button"
+              onMouseEnter={() => preloadRoute('/biodata')}
               onClick={() => navigate('/biodata')}
               className="hidden sm:inline-flex items-center justify-center px-4 py-2 min-h-[40px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
             >
