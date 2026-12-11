@@ -16,6 +16,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
 import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
+import { preloadPhotocardAssets } from '../utils/photocardCache';
 import { ResilientImage } from '../components/ResilientImage';
 import {
   BD_DIVISIONS,
@@ -135,6 +136,15 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const paginated = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  useEffect(() => {
+    preloadPhotocardAssets();
+    for (const m of paginated.slice(0, 6)) {
+      if (m.photoVisible && m.photoUrl) {
+        preloadPhotocardAssets(m);
+      }
+    }
+  }, [paginated]);
 
   const hasActiveFilter =
     Boolean(query.trim()) ||
@@ -466,6 +476,8 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                     <div className="flex items-center gap-2 ml-auto">
                       <button
                         type="button"
+                        onMouseEnter={() => preloadPhotocardAssets(member)}
+                        onTouchStart={() => preloadPhotocardAssets(member)}
                         onClick={() => setIdCardMember(member)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
                       >

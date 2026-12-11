@@ -14,10 +14,15 @@ import {
 import { Member } from '../types';
 import { useStore } from '../context/StoreContext';
 import { getInitials, readImageFile } from '../utils/bengali';
+import {
+  CARD_FONT_FAMILY,
+  ensureCardFontLoaded,
+  getCachedMemberPhotoImage,
+  getCachedTemplateImage,
+  loadMemberPhotoForCard,
+  loadTemplateImage,
+} from '../utils/photocardCache';
 
-const BLANK_TEMPLATE_URL = '/assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg';
-const CARD_FONT_URL = '/fonts/HindSiliguri-Regular.ttf';
-const CARD_FONT_FAMILY = 'HindSiliguriRegular';
 const CARD_SIZE = 960;
 
 // Exact measured rounded-square photo box on the 960x960 blank photocard template
@@ -43,45 +48,6 @@ interface DigitalIdCardModalProps {
   member: Member;
   initialCommitteeId?: string;
   onClose: () => void;
-}
-
-let cardFontLoadPromise: Promise<void> | null = null;
-
-function ensureCardFontLoaded(): Promise<void> {
-  if (typeof window === 'undefined' || typeof FontFace === 'undefined') {
-    return Promise.resolve();
-  }
-  if (!cardFontLoadPromise) {
-    cardFontLoadPromise = (async () => {
-      try {
-        const alreadyLoaded = Array.from(document.fonts).some(
-          (f) => f.family.replace(/['"]/g, '') === CARD_FONT_FAMILY && f.status === 'loaded',
-        );
-        if (!alreadyLoaded) {
-          const face = new FontFace(CARD_FONT_FAMILY, `url(${CARD_FONT_URL})`, {
-            weight: '400',
-            style: 'normal',
-          });
-          const loadedFace = await face.load();
-          document.fonts.add(loadedFace);
-        }
-        await document.fonts.ready;
-      } catch {
-        // Fallback to stylesheet Hind Siliguri if FontFace fails
-      }
-    })();
-  }
-  return cardFontLoadPromise;
-}
-
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Image load failed'));
-    img.src = src;
-  });
 }
 
 function drawRoundedRect(
@@ -151,10 +117,17 @@ export function DigitalIdCardModal({
     [memberCommittees, selectedCardId],
   );
 
-  const [templateImg, setTemplateImg] = useState<HTMLImageElement | null>(null);
+  // Initialize synchronously from in-memory decoded cache so cached photocards render on Frame 1
+  const [templateImg, setTemplateImg] = useState<HTMLImageElement | null>(() =>
+    getCachedTemplateImage(),
+  );
   const [fontReady, setFontReady] = useState(false);
-  const [photoImg, setPhotoImg] = useState<HTMLImageElement | null>(null);
-  const [loadingPhoto, setLoadingPhoto] = useState(false);
+  const [photoImg, setPhotoImg] = useState<HTMLImageElement | null>(() =>
+    getCachedMemberPhotoImage(member),
+  );
+  const [loadingPhoto, setLoadingPhoto] = useState(() =>
+    Boolean(member.photoVisible && member.photoUrl && !getCachedMemberPhotoImage(member)),
+  );
   const [submittingPic, setSubmittingPic] = useState(false);
   const [picRequestSent, setPicRequestSent] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -166,23 +139,25 @@ export function DigitalIdCardModal({
   const [zoom, setZoom] = useState(1.0);
   const [showAdjust, setShowAdjust] = useState(true);
 
-  // Load blank photocard template & HindSiliguri-Regular.ttf font
+  // Load blank photocard template & HindSiliguri-Regular.ttf font (instant if prewarmed)
   useEffect(() => {
     let active = true;
     void ensureCardFontLoaded().then(() => {
       if (active) setFontReady(true);
     });
-    loadImage(BLANK_TEMPLATE_URL)
-      .then((img) => {
-        if (active) setTemplateImg(img);
-      })
-      .catch(() => {
-        if (active) setStatusNote('ফটোকার্ড টেমপ্লেট লোড করা যায়নি');
-      });
+    if (!templateImg) {
+      loadTemplateImage()
+        .then((img) => {
+          if (active) setTemplateImg(img);
+        })
+        .catch(() => {
+          if (active) setStatusNote('ফটোকার্ড টেমপ্লেট লোড করা যায়নি');
+        });
+    }
     return () => {
       active = false;
     };
-  }, []);
+  }, [templateImg]);
 
   // Close on Escape
   useEffect(() => {
@@ -193,72 +168,106 @@ export function DigitalIdCardModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const loadMemberPhoto = useCallback(async (url: string) => {
+  const loadMemberPhoto = useCallback(async () => {
+    const instant = getCachedMemberPhotoImage(member);
+    if (instant) {
+      setPhotoImg(instant);
+      setLoadingPhoto(false);
+      setStatusNote(null);
+      return;
+    }
+
     setLoadingPhoto(true);
     setStatusNote(null);
-    setCx(500);
-    setCy(380);
-    setZoom(1.0);
 
     try {
-      if (url.startsWith('data:image/') || url.startsWith('/')) {
-        try {
-          const direct = await loadImage(url);
-          setPhotoImg(direct);
-          return;
-        } catch {
-          // Fall back to CORS-safe proxy below if a /api/media redirect points cross-origin
-        }
-      }
-
-      const res = await fetch('/api/id-card/photo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ photoUrl: url }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || !body.imageDataUrl) {
-        setStatusNote(body.error || 'ছবিটি লোড করা যায়নি — চাইলে "চেঞ্জ পিক" থেকে নতুন ছবি আবেদন করুন');
+      const loaded = await loadMemberPhotoForCard(member);
+      if (loaded) {
+        setPhotoImg(loaded);
+      } else {
+        setStatusNote('ছবিটি লোড করা যায়নি — চাইলে "চেঞ্জ পিক" থেকে নতুন ছবি আবেদন করুন');
         setPhotoImg(null);
-        return;
       }
-      const loaded = await loadImage(body.imageDataUrl);
-      setPhotoImg(loaded);
     } catch {
       setStatusNote('ছবি লোড করতে ত্রুটি হয়েছে — চাইলে "চেঞ্জ পিক" থেকে নতুন ছবি আবেদন করুন');
       setPhotoImg(null);
     } finally {
       setLoadingPhoto(false);
     }
-  }, []);
+  }, [member]);
 
   useEffect(() => {
     setPicRequestSent(false);
+    setCx(500);
+    setCy(380);
+    setZoom(1.0);
+
     const url = member.photoVisible && member.photoUrl ? member.photoUrl.trim() : '';
     if (!url) {
       setPhotoImg(null);
+      setLoadingPhoto(false);
       setStatusNote('এই সদস্যের অনুমোদিত ছবি যুক্ত নেই — ছবি যুক্ত করতে "চেঞ্জ পিক" এ ক্লিক করুন');
       return;
     }
-    void loadMemberPhoto(url);
-  }, [member.id, member.photoUrl, member.photoVisible, loadMemberPhoto]);
 
-  // Render crisp 960x960 photocard on canvas
+    const cached = getCachedMemberPhotoImage(member);
+    if (cached) {
+      setPhotoImg(cached);
+      setLoadingPhoto(false);
+      setStatusNote(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPhoto(true);
+    setStatusNote(null);
+    void loadMemberPhotoForCard(member)
+      .then((loaded) => {
+        if (cancelled) return;
+        if (loaded) {
+          setPhotoImg(loaded);
+        } else {
+          setStatusNote('ছবিটি লোড করা যায়নি — চাইলে "চেঞ্জ পিক" থেকে নতুন ছবি আবেদন করুন');
+          setPhotoImg(null);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setStatusNote('ছবি লোড করতে ত্রুটি হয়েছে — চাইলে "চেঞ্জ পিক" থেকে নতুন ছবি আবেদন করুন');
+        setPhotoImg(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPhoto(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [member, loadMemberPhoto]);
+
+  // Clear stale print data URL whenever canvas changes (recomputed lazily on Print click)
+  useEffect(() => {
+    setPreviewDataUrl(null);
+  }, [member.id, activeCommittee, photoImg, cx, cy, zoom]);
+
+  // Render crisp 960x960 photocard on canvas without blocking main thread on PNG encoding
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !templateImg) return;
 
     let cancelled = false;
     const render = async () => {
-      await ensureCardFontLoaded();
+      if (!fontReady) {
+        await ensureCardFontLoaded();
+      }
       if (cancelled) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
       const fontStack = `"${CARD_FONT_FAMILY}", "Hind Siliguri", sans-serif`;
 
-      canvas.width = CARD_SIZE;
-      canvas.height = CARD_SIZE;
+      if (canvas.width !== CARD_SIZE) canvas.width = CARD_SIZE;
+      if (canvas.height !== CARD_SIZE) canvas.height = CARD_SIZE;
 
       // 1. Draw Blank Photocard Template
       ctx.clearRect(0, 0, CARD_SIZE, CARD_SIZE);
@@ -422,12 +431,6 @@ export function DigitalIdCardModal({
       ctx.textBaseline = 'middle';
       ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 930);
       ctx.restore();
-
-      try {
-        setPreviewDataUrl(canvas.toDataURL('image/png'));
-      } catch {
-        setPreviewDataUrl(null);
-      }
     };
 
     void render();
@@ -457,6 +460,16 @@ export function DigitalIdCardModal({
   };
 
   const handlePrintCard = () => {
+    const canvas = canvasRef.current;
+    if (canvas) {
+      try {
+        setPreviewDataUrl(canvas.toDataURL('image/png'));
+      } catch {
+        setPreviewDataUrl(null);
+      }
+      window.setTimeout(() => window.print(), 50);
+      return;
+    }
     window.print();
   };
 
@@ -693,19 +706,32 @@ export function DigitalIdCardModal({
                 onChange={handleChangePicRequest}
                 className="hidden"
               />
-              <button
-                type="button"
-                disabled={loadingPhoto || submittingPic}
-                onClick={() => uploadRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-50"
-              >
-                {submittingPic ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Camera className="w-3.5 h-3.5" />
-                )}
-                <span>{submittingPic ? 'পাঠানো হচ্ছে...' : 'চেঞ্জ পিক'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingPhoto || submittingPic}
+                  onClick={() => uploadRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-50"
+                >
+                  {submittingPic ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5" />
+                  )}
+                  <span>{submittingPic ? 'পাঠানো হচ্ছে...' : 'চেঞ্জ পিক'}</span>
+                </button>
+
+                {!loadingPhoto && !photoImg && member.photoVisible && member.photoUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => void loadMemberPhoto()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>আবার চেষ্টা</span>
+                  </button>
+                ) : null}
+              </div>
 
               {photoImg ? (
                 <button

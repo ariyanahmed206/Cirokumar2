@@ -62,13 +62,17 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: [
+            '**/*.{js,css,html,ico,png,svg,woff,woff2}',
+            'fonts/HindSiliguri-Regular.ttf',
+            'assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg',
+          ],
           globIgnores: ['**/Screenshot*', '**/image_*.png'],
           navigateFallbackDenylist: [/^\/api\//],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/media\/(?!.*priv=1)/i,
+              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-media-cache-v1',

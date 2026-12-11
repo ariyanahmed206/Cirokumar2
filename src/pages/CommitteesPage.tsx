@@ -1,8 +1,9 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Download } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
 import { getInitials, toBnDigits } from '../utils/bengali';
+import { preloadPhotocardAssets } from '../utils/photocardCache';
 import { ResilientImage } from '../components/ResilientImage';
 
 const DigitalIdCardModal = lazy(() =>
@@ -81,6 +82,17 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
   const { state } = useStore();
   const [cardTarget, setCardTarget] = useState<{ member: Member; committeeId: string } | null>(null);
   const committee = state.committees.find((c) => c.id === committeeId);
+
+  useEffect(() => {
+    if (!committee) return;
+    preloadPhotocardAssets();
+    for (const assignment of committee.assignments.slice(0, 8)) {
+      const m = state.members.find((mem) => mem.id === assignment.memberId);
+      if (m && m.photoVisible && m.photoUrl) {
+        preloadPhotocardAssets(m);
+      }
+    }
+  }, [committee, state.members]);
 
   if (!committee) {
     return (
@@ -175,6 +187,8 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                     {member ? (
                       <button
                         type="button"
+                        onMouseEnter={() => preloadPhotocardAssets(member)}
+                        onTouchStart={() => preloadPhotocardAssets(member)}
                         onClick={(e) => {
                           e.stopPropagation();
                           setCardTarget({ member, committeeId: committee.id });

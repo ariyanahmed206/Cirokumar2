@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -18,6 +18,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
+import { preloadPhotocardAssets } from '../utils/photocardCache';
 import { ResilientImage } from '../components/ResilientImage';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 
@@ -54,6 +55,12 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const member = state.members.find((m) => m.id === memberId);
+
+  useEffect(() => {
+    if (member) {
+      preloadPhotocardAssets(member);
+    }
+  }, [member]);
 
   if (!member) {
     return (
@@ -246,6 +253,9 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
             </button>
             <button
               type="button"
+              onMouseEnter={() => preloadPhotocardAssets(member)}
+              onTouchStart={() => preloadPhotocardAssets(member)}
+              onFocus={() => preloadPhotocardAssets(member)}
               onClick={() => setIdCardOpen(true)}
               className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
             >

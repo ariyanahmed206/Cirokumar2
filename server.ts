@@ -583,8 +583,8 @@ interface BinaryMediaEntry {
 
 const BOOTSTRAP_CACHE_TTL_MS = 300_000;
 const MEDIA_MANIFEST_TTL_MS = 600_000;
-const MAX_BINARY_CACHE_BYTES = 40 * 1024 * 1024;
-const MAX_SINGLE_BINARY_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
+const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
 let cacheEpoch = 0;
 let publicBootstrapCache: BootstrapCacheEntry | null = null;
@@ -669,8 +669,12 @@ function serveBinaryEntry(
   const cacheControl = entry.isHiddenMember
     ? 'private, no-store'
     : hasVersionQuery
-      ? 'public, max-age=31536000, immutable'
-      : 'public, max-age=300';
+      ? 'public, max-age=31536000, s-maxage=86400, immutable'
+      : 'public, max-age=300, s-maxage=300';
+  if (!entry.isHiddenMember) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  }
   if (entry.buf && entry.contentType) {
     res.setHeader('Content-Type', entry.contentType);
     res.setHeader('Cache-Control', cacheControl);
@@ -4478,30 +4482,242 @@ function isBlockedHost(hostname: string): boolean {
   return false;
 }
 
+function optimizeGoogleImageFetchUrl(parsedUrl: URL): string | null {
+  const host = parsedUrl.hostname.toLowerCase();
+  const isGoogleCdn =
+    host.endsWith('.googleusercontent.com') ||
+    host.endsWith('.blogspot.com') ||
+    host === 'lh3.google.com';
+  if (!isGoogleCdn) return null;
+
+  const pathname = parsedUrl.pathname;
+  // /img/b/.../s2047/file.jpg or /s0/file.jpg -> /s640-rw/file.jpg
+  const segMatch = pathname.match(/\/(s|w|h)(\d+)([^/]*)\//);
+  if (segMatch) {
+    const dim = Number(segMatch[2]);
+    if (dim === 0 || dim > 700) {
+      const copy = new URL(parsedUrl.toString());
+      copy.pathname = pathname.replace(/\/(s|w|h)(\d+)([^/]*)\//, '/s640-rw/');
+      return copy.toString();
+    }
+    return null;
+  }
+
+  // /img/a/AVvXsE... (without =sNNN suffix) -> append =s640-rw
+  if (pathname.startsWith('/img/a/') && !/=[^/]+$/.test(pathname)) {
+    const copy = new URL(parsedUrl.toString());
+    copy.pathname = `${pathname}=s640-rw`;
+    return copy.toString();
+  }
+  return null;
+}
+
+async function fetchExternalImageEntry(
+  urlStr: string,
+  isHiddenMember = false,
+): Promise<{ entry?: BinaryMediaEntry; status?: number; error?: string }> {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(urlStr);
+  } catch {
+    return { status: 400, error: 'ছবির লিংকটি সঠিক নয়' };
+  }
+  if (
+    (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
+    isBlockedHost(parsedUrl.hostname)
+  ) {
+    return { status: 400, error: 'অননুমোদিত ছবির লিংক' };
+  }
+
+  const optimizedUrl = optimizeGoogleImageFetchUrl(parsedUrl);
+  const candidates = optimizedUrl ? [optimizedUrl, parsedUrl.toString()] : [parsedUrl.toString()];
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      const imgRes = await fetch(candidate, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'image/webp,image/jpeg,image/*,*/*;q=0.8',
+          'User-Agent': 'Mozilla/5.0 (compatible; CKSB-Bot/1.0)',
+        },
+      });
+      clearTimeout(timer);
+      if (!imgRes.ok) {
+        if (i < candidates.length - 1) continue;
+        return { status: 422, error: 'সদস্যের ছবিটি লোড করা যায়নি' };
+      }
+      const ctRaw = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const ct = ctRaw === 'image/jpg' ? 'image/jpeg' : ctRaw;
+      if (!ct.startsWith('image/')) {
+        if (i < candidates.length - 1) continue;
+        return { status: 422, error: 'লিংকটি কোনো বৈধ ছবি নয়' };
+      }
+      const arrayBuf = await imgRes.arrayBuffer();
+      if (arrayBuf.byteLength > 8 * 1024 * 1024) {
+        return { status: 413, error: 'ছবির আকার ৮ এমবি-র বেশি' };
+      }
+      const buf = Buffer.from(arrayBuf);
+      return {
+        entry: {
+          buf,
+          contentType: ct,
+          bytes: buf.length,
+          isHiddenMember,
+        },
+      };
+    } catch {
+      if (i < candidates.length - 1) continue;
+      return { status: 422, error: 'সদস্যের ছবিটি ডাউনলোড করতে সময় শেষ হয়েছে বা ত্রুটি হয়েছে' };
+    }
+  }
+  return { status: 422, error: 'সদস্যের ছবিটি লোড করা যায়নি' };
+}
+
+// Fast, cacheable CORS-safe raw binary endpoint for Digital Photocard rendering
+app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
+  const memberId = cleanText(req.params.memberId, 80);
+  if (!memberId) {
+    res.status(400).end();
+    return;
+  }
+  const hasV = Boolean(req.query.v);
+  const idCardKey = `idcard:member:${memberId}`;
+  const memberKey = `member:${memberId}`;
+
+  const cachedCard = getBinaryCache(idCardKey);
+  if (cachedCard && cachedCard.buf && cachedCard.contentType) {
+    if (cachedCard.isHiddenMember) {
+      const staff = await resolveStaffSession(req);
+      if (!staff) {
+        res.status(403).end();
+        return;
+      }
+    }
+    if (serveBinaryEntry(res, cachedCard, hasV)) return;
+  }
+
+  let entry = getBinaryCache(memberKey);
+  let isHidden = Boolean(entry?.isHiddenMember);
+  let rawPhotoUrl = entry?.externalUrl || '';
+
+  if (entry) {
+    if (isHidden) {
+      const staff = await resolveStaffSession(req);
+      if (!staff) {
+        res.status(403).end();
+        return;
+      }
+    }
+    if (entry.buf && entry.contentType) {
+      if (serveBinaryEntry(res, entry, hasV)) return;
+    }
+  } else {
+    const { data: mem } = await supabase!
+      .from('members')
+      .select('photo_url, photo_visible')
+      .eq('id', memberId)
+      .maybeSingle();
+    if (!mem || !mem.photo_url) {
+      res.status(404).end();
+      return;
+    }
+    isHidden = !Boolean(mem.photo_visible);
+    if (isHidden) {
+      const staff = await resolveStaffSession(req);
+      if (!staff) {
+        res.status(403).end();
+        return;
+      }
+    }
+    rawPhotoUrl = String(mem.photo_url).trim();
+    entry = parseAndCacheRawMedia(memberKey, rawPhotoUrl, { isHiddenMember: isHidden }) || undefined;
+    if (entry && entry.buf && entry.contentType) {
+      if (serveBinaryEntry(res, entry, hasV)) return;
+    }
+  }
+
+  if (!rawPhotoUrl) {
+    res.status(404).end();
+    return;
+  }
+
+  const fetched = await fetchExternalImageEntry(rawPhotoUrl, isHidden);
+  if (!fetched.entry) {
+    res.status(fetched.status || 422).json({ error: fetched.error || 'ছবি লোড করা যায়নি' });
+    return;
+  }
+  putBinaryCache(idCardKey, fetched.entry);
+  serveBinaryEntry(res, fetched.entry, hasV);
+});
+
 app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res) => {
   const rawPhotoUrl = typeof req.body?.photoUrl === 'string' ? req.body.photoUrl.trim() : '';
 
   let effectivePhotoUrl = rawPhotoUrl;
-  const mediaMemberMatch = rawPhotoUrl.match(/(?:^|https?:\/\/[^/]+)\/api\/media\/member\/([^/?#]+)/i);
-  if (mediaMemberMatch && supabase) {
-    const mId = decodeURIComponent(mediaMemberMatch[1]);
-    const { data: mem } = await supabase
-      .from('members')
-      .select('photo_url, photo_visible')
-      .eq('id', mId)
-      .maybeSingle();
-    if (!mem || !mem.photo_url) {
-      res.status(404).json({ error: 'সদস্যের ছবি পাওয়া যায়নি' });
+  let memberIdFromRef: string | null = null;
+  let isHidden = false;
+  const mediaMemberMatch = rawPhotoUrl.match(
+    /(?:^|https?:\/\/[^/]+)\/api\/(?:media\/member|id-card\/photo)\/([^/?#]+)/i,
+  );
+  if (mediaMemberMatch) {
+    memberIdFromRef = decodeURIComponent(mediaMemberMatch[1]);
+    const cachedCard = getBinaryCache(`idcard:member:${memberIdFromRef}`);
+    if (cachedCard?.buf && cachedCard.contentType) {
+      if (cachedCard.isHiddenMember) {
+        const staff = await resolveStaffSession(req);
+        if (!staff) {
+          res.status(403).json({ error: 'এই ছবিটি দেখার অনুমতি নেই' });
+          return;
+        }
+      }
+      res.json({
+        imageDataUrl: `data:${cachedCard.contentType};base64,${cachedCard.buf.toString('base64')}`,
+      });
       return;
     }
-    if (!mem.photo_visible) {
-      const staff = await resolveStaffSession(req);
-      if (!staff) {
-        res.status(403).json({ error: 'এই ছবিটি দেখার অনুমতি নেই' });
+
+    const cachedMember = getBinaryCache(`member:${memberIdFromRef}`);
+    if (cachedMember) {
+      if (cachedMember.isHiddenMember) {
+        const staff = await resolveStaffSession(req);
+        if (!staff) {
+          res.status(403).json({ error: 'এই ছবিটি দেখার অনুমতি নেই' });
+          return;
+        }
+      }
+      isHidden = Boolean(cachedMember.isHiddenMember);
+      if (cachedMember.buf && cachedMember.contentType) {
+        res.json({
+          imageDataUrl: `data:${cachedMember.contentType};base64,${cachedMember.buf.toString('base64')}`,
+        });
         return;
       }
+      if (cachedMember.externalUrl) {
+        effectivePhotoUrl = cachedMember.externalUrl;
+      }
+    } else if (supabase) {
+      const { data: mem } = await supabase
+        .from('members')
+        .select('photo_url, photo_visible')
+        .eq('id', memberIdFromRef)
+        .maybeSingle();
+      if (!mem || !mem.photo_url) {
+        res.status(404).json({ error: 'সদস্যের ছবি পাওয়া যায়নি' });
+        return;
+      }
+      isHidden = !Boolean(mem.photo_visible);
+      if (isHidden) {
+        const staff = await resolveStaffSession(req);
+        if (!staff) {
+          res.status(403).json({ error: 'এই ছবিটি দেখার অনুমতি নেই' });
+          return;
+        }
+      }
+      effectivePhotoUrl = String(mem.photo_url).trim();
     }
-    effectivePhotoUrl = String(mem.photo_url).trim();
   }
 
   if (effectivePhotoUrl.startsWith('data:image/')) {
@@ -4521,49 +4737,19 @@ app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res)
     return;
   }
 
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(effectivePhotoUrl);
-  } catch {
-    res.status(400).json({ error: 'ছবির লিংকটি সঠিক নয়' });
-    return;
-  }
-  if (
-    (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
-    isBlockedHost(parsedUrl.hostname)
-  ) {
-    res.status(400).json({ error: 'অননুমোদিত ছবির লিংক' });
-    return;
-  }
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    const imgRes = await fetch(parsedUrl.toString(), {
-      signal: controller.signal,
-      headers: { Accept: 'image/*' },
+  const fetched = await fetchExternalImageEntry(effectivePhotoUrl, isHidden);
+  if (!fetched.entry?.buf || !fetched.entry.contentType) {
+    res.status(fetched.status || 422).json({
+      error: fetched.error || 'সদস্যের ছবিটি ডাউনলোড করতে সময় শেষ হয়েছে বা ত্রুটি হয়েছে',
     });
-    clearTimeout(timer);
-    if (!imgRes.ok) {
-      res.status(422).json({ error: 'সদস্যের ছবিটি লোড করা যায়নি' });
-      return;
-    }
-    const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (!ct.startsWith('image/')) {
-      res.status(422).json({ error: 'লিংকটি কোনো বৈধ ছবি নয়' });
-      return;
-    }
-    const arrayBuf = await imgRes.arrayBuffer();
-    if (arrayBuf.byteLength > 8 * 1024 * 1024) {
-      res.status(413).json({ error: 'ছবির আকার ৮ এমবি-র বেশি' });
-      return;
-    }
-    const mimeType = ct === 'image/jpg' ? 'image/jpeg' : ct;
-    const base64Data = Buffer.from(arrayBuf).toString('base64');
-    res.json({ imageDataUrl: `data:${mimeType};base64,${base64Data}` });
-  } catch {
-    res.status(422).json({ error: 'সদস্যের ছবিটি ডাউনলোড করতে সময় শেষ হয়েছে বা ত্রুটি হয়েছে' });
+    return;
   }
+  if (memberIdFromRef) {
+    putBinaryCache(`idcard:member:${memberIdFromRef}`, fetched.entry);
+  }
+  res.json({
+    imageDataUrl: `data:${fetched.entry.contentType};base64,${fetched.entry.buf.toString('base64')}`,
+  });
 });
 
 // Public OpenGraph thumbnail endpoints (converts base64 data URIs to HTTP images for Messenger/WhatsApp)

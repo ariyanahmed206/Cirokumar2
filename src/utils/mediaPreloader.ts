@@ -1,7 +1,13 @@
 import { StoreState } from '../types';
+import {
+  BLANK_TEMPLATE_URL,
+  CARD_FONT_URL,
+  MEDIA_CACHE_NAME,
+  getMemberCardPhotoUrl,
+  preloadPhotocardAssets,
+} from './photocardCache';
 
-const MEDIA_CACHE_NAME = 'cksb-media-cache-v1';
-const SESSION_WARMED_KEY = 'cksb_warmed_urls_v1';
+const SESSION_WARMED_KEY = 'cksb_warmed_urls_v2';
 
 const inMemoryWarmed = new Set<string>();
 let activeRunId = 0;
@@ -27,7 +33,7 @@ function loadSessionWarmed(): Set<string> {
 function markWarmed(url: string) {
   inMemoryWarmed.add(url);
   try {
-    sessionStorage.setItem(SESSION_WARMED_KEY, JSON.stringify(Array.from(inMemoryWarmed).slice(-600)));
+    sessionStorage.setItem(SESSION_WARMED_KEY, JSON.stringify(Array.from(inMemoryWarmed).slice(-800)));
   } catch {
     // ignore quota errors
   }
@@ -37,7 +43,7 @@ function collectMediaUrls(state: StoreState): string[] {
   const seen = new Set<string>();
   const ordered: string[] = [];
 
-  const push = (raw?: string) => {
+  const push = (raw?: string | null) => {
     const url = typeof raw === 'string' ? raw.trim() : '';
     if (!url || url.startsWith('data:') || url.includes('priv=1')) return;
     if (!seen.has(url)) {
@@ -46,7 +52,9 @@ function collectMediaUrls(state: StoreState): string[] {
     }
   };
 
-  // Tier 1: Site branding, hero banner & recent editorial media
+  // Tier 1: Photocard template, Bengali TTF font, site branding, hero banner & recent editorial media
+  push(BLANK_TEMPLATE_URL);
+  push(CARD_FONT_URL);
   push(state.settings.logoUrl);
   for (const h of state.settings.heroImages || []) push(h);
   for (const item of (state.news || []).slice(0, 12)) {
@@ -62,18 +70,36 @@ function collectMediaUrls(state: StoreState): string[] {
     for (const img of item.images || []) push(img);
   }
 
-  // Tier 2: Visible member avatars
+  // Tier 2: Visible member avatars + CORS-clean photocard endpoints
   for (const m of state.members || []) {
     if (m.photoVisible && m.photoUrl) {
       push(m.photoUrl);
+      const cardUrl = getMemberCardPhotoUrl(m);
+      if (cardUrl) push(cardUrl);
     }
   }
 
   return ordered;
 }
 
-async function warmSingleUrl(url: string, cache: Cache | null): Promise<void> {
+function cacheBucketForUrl(url: string): string {
+  if (url.startsWith('/fonts/')) return 'cksb-fonts-v1';
+  if (url.startsWith('/assets/') || url.startsWith('/src/assets/')) return 'cksb-static-media-v1';
+  return MEDIA_CACHE_NAME;
+}
+
+async function warmSingleUrl(
+  url: string,
+  cachesByName: Map<string, Cache | null>,
+): Promise<void> {
   try {
+    const bucket = cacheBucketForUrl(url);
+    let cache = cachesByName.get(bucket);
+    if (cache === undefined && typeof caches !== 'undefined') {
+      cache = await caches.open(bucket).catch(() => null);
+      cachesByName.set(bucket, cache);
+    }
+
     if (cache) {
       const existing = await cache.match(url);
       if (existing) {
@@ -94,7 +120,6 @@ async function warmSingleUrl(url: string, cache: Cache | null): Promise<void> {
         }
         markWarmed(url);
       } else if (res.type === 'opaqueredirect' || res.redirected) {
-        // Redirected /api/media/... to external URL — warm via Image element into HTTP disk cache
         await warmExternalViaImage(url);
         markWarmed(url);
       }
@@ -118,29 +143,31 @@ function warmExternalViaImage(url: string): Promise<void> {
     const done = () => resolve();
     img.onload = done;
     img.onerror = done;
-    window.setTimeout(done, 5000);
+    window.setTimeout(done, 4500);
     img.src = url;
   });
 }
 
-function scheduleIdle(cb: () => void, delayMs = 250): number {
+function scheduleIdle(cb: () => void, delayMs = 200): number {
   const w = window as unknown as {
     requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => number;
   };
   if (typeof w.requestIdleCallback === 'function') {
-    return w.requestIdleCallback(cb, { timeout: 2000 });
+    return w.requestIdleCallback(cb, { timeout: 1200 });
   }
   return window.setTimeout(cb, delayMs);
 }
 
 /**
- * Gently pre-warms site images into CacheStorage ('cksb-media-cache-v1') & HTTP disk cache
- * during idle time after first paint so subsequent page views and revisits open in 0ms.
+ * Aggressively pre-warms photocard static assets, site images, and CORS-clean member
+ * photocard images into CacheStorage & HTTP disk cache during background idle time so
+ * every page and photocard opens instantaneously.
  */
 export function prewarmSiteMedia(state: StoreState): void {
   if (typeof window === 'undefined') return;
-  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
-  if (conn?.saveData) return;
+
+  // Immediately warm photocard chunk, blank template & font in RAM + CacheStorage
+  preloadPhotocardAssets();
 
   const warmed = loadSessionWarmed();
   const pending = collectMediaUrls(state).filter((u) => !warmed.has(u));
@@ -149,18 +176,14 @@ export function prewarmSiteMedia(state: StoreState): void {
   const runId = ++activeRunId;
   scheduleIdle(() => {
     void (async () => {
-      const cache =
-        typeof caches !== 'undefined'
-          ? await caches.open(MEDIA_CACHE_NAME).catch(() => null)
-          : null;
-
-      const CONCURRENCY = 3;
+      const cachesByName = new Map<string, Cache | null>();
+      const CONCURRENCY = 5;
       for (let i = 0; i < pending.length; i += CONCURRENCY) {
         if (runId !== activeRunId) return;
         const batch = pending.slice(i, i + CONCURRENCY);
-        await Promise.all(batch.map((url) => warmSingleUrl(url, cache)));
-        await new Promise((r) => window.setTimeout(r, 90));
+        await Promise.all(batch.map((url) => warmSingleUrl(url, cachesByName)));
+        await new Promise((r) => window.setTimeout(r, 25));
       }
     })();
-  }, 600);
+  }, 250);
 }
