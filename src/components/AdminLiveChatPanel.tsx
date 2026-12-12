@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -83,10 +84,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         }
         const totalUnread = list.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0);
         onUnreadChange?.(totalUnread);
-        setSelectedId((prev) => {
-          if (prev && list.some((t) => t.id === prev)) return prev;
-          return list[0]?.id || null;
-        });
+        setSelectedId((prev) => (prev && list.some((t) => t.id === prev) ? prev : null));
       } catch {
         // ignore transient errors
       } finally {
@@ -253,7 +251,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
       setThreads((prev) => {
         const remaining = prev.filter((t) => t.id !== thread.id);
         if (selectedId === thread.id) {
-          setSelectedId(remaining[0]?.id || null);
+          setSelectedId(null);
         }
         return remaining;
       });
@@ -617,27 +615,34 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         ) : null}
       </div>
 
-      {/* Two-Column Inbox */}
+      {/* Sender Names List & On-Click Inbox */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Thread List */}
-        <div className="lg:col-span-4 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col max-h-[580px]">
-          <div className="p-3 border-b border-slate-200">
-            <div className="relative">
+        {/* Senders Name List (hidden on mobile while an inbox is open; always full width when none selected) */}
+        <div
+          className={`${
+            activeThread ? 'hidden lg:flex lg:col-span-4' : 'flex lg:col-span-12'
+          } rounded-xl border border-slate-200 bg-white overflow-hidden flex-col max-h-[580px]`}
+        >
+          <div className="p-3 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="নাম, কোড (#১০১) বা বার্তা খুঁজুন..."
+                placeholder="নাম বা কোড (#১০১) খুঁজুন..."
                 className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
               />
             </div>
+            <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+              মোট {toBnDigits(filteredThreads.length)} জন
+            </span>
           </div>
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
             {loadingThreads && threads.length === 0 ? (
-              <p className="p-5 text-xs text-slate-500 text-center">কথোপকথন লোড হচ্ছে...</p>
+              <p className="p-5 text-xs text-slate-500 text-center">তালিকা লোড হচ্ছে...</p>
             ) : filteredThreads.length === 0 ? (
-              <p className="p-5 text-xs text-slate-500 text-center">কোনো চ্যাট কথোপকথন নেই</p>
+              <p className="p-5 text-xs text-slate-500 text-center">কেউ এখনো মেসেজ পাঠায়নি</p>
             ) : (
               filteredThreads.map((t) => {
                 const isSelected = t.id === selectedId;
@@ -646,31 +651,32 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                     key={t.id}
                     type="button"
                     onClick={() => setSelectedId(t.id)}
-                    className={`w-full text-left px-3.5 py-3 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${
                       isSelected ? 'bg-blue-50 border-l-4 border-l-blue-700' : 'hover:bg-slate-50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-slate-900 truncate">
-                        <span className="text-blue-700 tabular-nums mr-1">
+                      <p className="text-sm font-bold text-slate-900 truncate">
+                        <span className="text-blue-700 tabular-nums mr-1.5">
                           #{toBnDigits(t.shortCode)}
                         </span>
                         {t.visitorName}
                       </p>
-                      {t.unreadByAdmin > 0 ? (
-                        <span className="px-1.5 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums shrink-0">
-                          {toBnDigits(t.unreadByAdmin)}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {t.unreadByAdmin > 0 ? (
+                          <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums">
+                            {toBnDigits(t.unreadByAdmin)} নতুন
+                          </span>
+                        ) : null}
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {formatShortTimeBn(t.updatedAt)}
                         </span>
-                      ) : null}
+                      </div>
                     </div>
-                    <p className="text-xs text-slate-600 truncate mt-1">{t.lastMessage}</p>
-                    <div className="flex items-center justify-between gap-2 mt-1.5 text-[10px] text-slate-400">
-                      <span>
-                        {t.source === 'messenger' ? 'Messenger' : 'ওয়েবসাইট'}
-                        {t.status === 'closed' ? ' · বন্ধ' : ''}
-                      </span>
-                      <span className="tabular-nums">{formatShortTimeBn(t.updatedAt)}</span>
-                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট'}
+                      {t.status === 'closed' ? ' · বন্ধ' : ''}
+                    </p>
                   </button>
                 );
               })
@@ -678,18 +684,20 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
           </div>
         </div>
 
-        {/* Active Conversation */}
-        <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col min-h-[420px] max-h-[580px]">
-          {!activeThread ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 space-y-2">
-              <MessageCircle className="w-8 h-8 text-slate-300" />
-              <p className="text-sm font-medium text-slate-700">কোনো কথোপকথন নির্বাচিত নেই</p>
-              <p className="text-xs">বাম পাশ থেকে একটি চ্যাট নির্বাচন করুন।</p>
-            </div>
-          ) : (
-            <>
-              {/* Header */}
-              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+        {/* Opened Inbox (ONLY rendered when a sender name is clicked) */}
+        {activeThread ? (
+          <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col min-h-[420px] max-h-[580px]">
+            {/* Header */}
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(null)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>ফিরে যান</span>
+                </button>
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-slate-900 truncate">
                     <span className="text-blue-700 tabular-nums mr-1.5">
@@ -707,6 +715,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                     {activeThread.status === 'closed' ? 'বন্ধ' : 'চলমান'}
                   </p>
                 </div>
+              </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   {isSuperAdmin && activeThread.source === 'messenger' ? (
                     <button
@@ -807,9 +816,8 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                   <span>পাঠান</span>
                 </button>
               </form>
-            </>
-          )}
-        </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
