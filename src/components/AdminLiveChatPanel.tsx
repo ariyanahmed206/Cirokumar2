@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -13,6 +12,7 @@ import {
   Send,
   Settings,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { FbBridgeStatus, LiveChatMessage, LiveChatThread } from '../types';
@@ -46,7 +46,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
   const [setupOpen, setSetupOpen] = useState(false);
   const [fbBusy, setFbBusy] = useState(false);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const autoCheckedSetupRef = useRef(false);
 
   const fetchThreads = useCallback(
@@ -150,7 +150,10 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
   }, [isCloudSynced, selectedId, fetchThreads, fetchThreadMessages]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [messages.length, selectedId]);
 
   const filteredThreads = useMemo(() => {
@@ -615,209 +618,214 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         ) : null}
       </div>
 
-      {/* Sender Names List & On-Click Inbox */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Senders Name List (hidden on mobile while an inbox is open; always full width when none selected) */}
-        <div
-          className={`${
-            activeThread ? 'hidden lg:flex lg:col-span-4' : 'flex lg:col-span-12'
-          } rounded-xl border border-slate-200 bg-white overflow-hidden flex-col max-h-[580px]`}
-        >
-          <div className="p-3 border-b border-slate-200 flex items-center justify-between gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="নাম বা কোড (#১০১) খুঁজুন..."
-                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
-              মোট {toBnDigits(filteredThreads.length)} জন
-            </span>
+      {/* Sender Names List with In-Place Expandable Inbox */}
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="p-3 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="নাম বা কোড (#১০১) খুঁজুন..."
+              className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+            />
           </div>
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {loadingThreads && threads.length === 0 ? (
-              <p className="p-5 text-xs text-slate-500 text-center">তালিকা লোড হচ্ছে...</p>
-            ) : filteredThreads.length === 0 ? (
-              <p className="p-5 text-xs text-slate-500 text-center">কেউ এখনো মেসেজ পাঠায়নি</p>
-            ) : (
-              filteredThreads.map((t) => {
-                const isSelected = t.id === selectedId;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setSelectedId(t.id)}
-                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${
-                      isSelected ? 'bg-blue-50 border-l-4 border-l-blue-700' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-bold text-slate-900 truncate">
-                        <span className="text-blue-700 tabular-nums mr-1.5">
-                          #{toBnDigits(t.shortCode)}
-                        </span>
-                        {t.visitorName}
-                      </p>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {t.unreadByAdmin > 0 ? (
-                          <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums">
-                            {toBnDigits(t.unreadByAdmin)} নতুন
-                          </span>
-                        ) : null}
-                        <span className="text-[11px] text-slate-400 tabular-nums">
-                          {formatShortTimeBn(t.updatedAt)}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট'}
-                      {t.status === 'closed' ? ' · বন্ধ' : ''}
-                    </p>
-                  </button>
-                );
-              })
-            )}
-          </div>
+          <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+            মোট {toBnDigits(filteredThreads.length)} জন
+          </span>
         </div>
 
-        {/* Opened Inbox (ONLY rendered when a sender name is clicked) */}
-        {activeThread ? (
-          <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col min-h-[420px] max-h-[580px]">
-            {/* Header */}
-            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(null)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>ফিরে যান</span>
-                </button>
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-900 truncate">
-                    <span className="text-blue-700 tabular-nums mr-1.5">
-                      #{toBnDigits(activeThread.shortCode)}
-                    </span>
-                    {activeThread.visitorName}
-                    {activeThread.visitorPhone ? (
-                      <span className="text-xs font-normal text-slate-600 ml-2 tabular-nums">
-                        ({activeThread.visitorPhone})
-                      </span>
-                    ) : null}
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    মাধ্যম: {activeThread.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
-                    {activeThread.status === 'closed' ? 'বন্ধ' : 'চলমান'}
-                  </p>
-                </div>
-              </div>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {isSuperAdmin && activeThread.source === 'messenger' ? (
+        <div className="divide-y divide-slate-200">
+          {loadingThreads && threads.length === 0 ? (
+            <p className="p-6 text-xs text-slate-500 text-center">তালিকা লোড হচ্ছে...</p>
+          ) : filteredThreads.length === 0 ? (
+            <p className="p-6 text-xs text-slate-500 text-center">কেউ এখনো মেসেজ পাঠায়নি</p>
+          ) : (
+            filteredThreads.map((t) => {
+              const isOpen = t.id === selectedId;
+              return (
+                <div key={t.id} className={isOpen ? 'bg-blue-50/25' : ''}>
+                  {/* Sender Name Row */}
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors">
                     <button
                       type="button"
-                      disabled={fbBusy}
-                      onClick={() => handleLinkMessengerThreadAsAdmin(activeThread)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+                      onClick={() => {
+                        if (isOpen) {
+                          setSelectedId(null);
+                        } else {
+                          setMessages([]);
+                          setSelectedId(t.id);
+                        }
+                      }}
+                      className="flex-1 min-w-0 text-left cursor-pointer"
                     >
-                      <Link2 className="w-3.5 h-3.5" />
-                      <span>এডমিন ইনবক্স লিংক</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStatus(activeThread)}
-                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
-                  >
-                    {activeThread.status === 'closed' ? 'পুনরায় খুলুন' : 'বন্ধ করুন'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteThread(activeThread)}
-                    aria-label="কথোপকথন মুছুন"
-                    className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Message Feed */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50/70">
-                {loadingMessages && messages.length === 0 ? (
-                  <p className="text-xs text-slate-500 text-center py-8">বার্তা লোড হচ্ছে...</p>
-                ) : messages.length === 0 ? (
-                  <p className="text-xs text-slate-500 text-center py-8">কোনো বার্তা নেই</p>
-                ) : (
-                  messages.map((msg) => {
-                    const isStaffSide = msg.sender === 'admin' || msg.sender === 'facebook';
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex flex-col ${isStaffSide ? 'items-end' : 'items-start'}`}
-                      >
-                        <div
-                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
-                            msg.sender === 'admin'
-                              ? 'bg-blue-700 text-white rounded-br-sm'
-                              : msg.sender === 'facebook'
-                                ? 'bg-indigo-700 text-white rounded-br-sm'
-                                : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
-                          }`}
-                        >
-                          <p
-                            className={`text-[10px] font-bold mb-0.5 ${
-                              isStaffSide ? 'text-blue-100' : 'text-blue-700'
-                            }`}
-                          >
-                            {msg.senderName ||
-                              (msg.sender === 'facebook'
-                                ? 'ফেসবুক পেজ'
-                                : msg.sender === 'admin'
-                                  ? 'এডমিন'
-                                  : activeThread.visitorName)}
-                            {msg.sender === 'facebook' ? ' (ফেসবুক থেকে উত্তর)' : ''}
-                          </p>
-                          <p>{msg.text}</p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-bold text-slate-900 truncate">
+                          <span className="text-blue-700 tabular-nums mr-1.5">
+                            #{toBnDigits(t.shortCode)}
+                          </span>
+                          {t.visitorName}
+                        </p>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {t.unreadByAdmin > 0 ? (
+                            <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums">
+                              {toBnDigits(t.unreadByAdmin)} নতুন
+                            </span>
+                          ) : null}
+                          <span className="text-[11px] text-slate-400 tabular-nums">
+                            {formatShortTimeBn(t.updatedAt)}
+                          </span>
                         </div>
-                        <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
-                          {formatShortTimeBn(msg.createdAt)}
-                        </span>
                       </div>
-                    );
-                  })
-                )}
-                <div ref={messagesEndRef} />
-              </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট'}
+                        {t.status === 'closed' ? ' · সমাপ্ত' : ''}
+                      </p>
+                    </button>
 
-              {/* Reply Form */}
-              <form
-                onSubmit={handleSendReply}
-                className="p-3 border-t border-slate-200 bg-white flex items-center gap-2"
-              >
-                <input
-                  type="text"
-                  value={replyDraft}
-                  onChange={(e) => setReplyDraft(e.target.value)}
-                  placeholder="এখানে উত্তর লিখুন (ভিজিটর সাথে সাথেই পাবেন)..."
-                  maxLength={1500}
-                  className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
-                />
-                <button
-                  type="submit"
-                  disabled={!replyDraft.trim() || sendingReply}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>পাঠান</span>
-                </button>
-              </form>
-          </div>
-        ) : null}
+                    {isOpen ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(null)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 rounded-lg hover:bg-slate-900 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>বন্ধ করুন</span>
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {/* In-Place Opened Inbox (only opens right here when clicked) */}
+                  {isOpen ? (
+                    <div className="mx-3 mb-3 rounded-xl border border-blue-200 bg-white overflow-hidden shadow-xs">
+                      {/* Inbox Controls Bar */}
+                      <div className="px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-700 truncate">
+                            মাধ্যম:{' '}
+                            {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
+                            {t.status === 'closed' ? 'সমাপ্ত' : 'চলমান'}
+                            {t.visitorPhone ? ` · ${t.visitorPhone}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {isSuperAdmin && t.source === 'messenger' ? (
+                            <button
+                              type="button"
+                              disabled={fbBusy}
+                              onClick={() => handleLinkMessengerThreadAsAdmin(t)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Link2 className="w-3 h-3" />
+                              <span>এডমিন ইনবক্স লিংক</span>
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStatus(t)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                          >
+                            {t.status === 'closed' ? 'পুনরায় খুলুন' : 'চ্যাট সমাপ্ত'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteThread(t)}
+                            aria-label="কথোপকথন মুছুন"
+                            className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedId(null)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-200/80 rounded-lg hover:bg-slate-300 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                            <span>বন্ধ করুন</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Message Feed (scrolls strictly inside this box, never moves page) */}
+                      <div
+                        ref={messagesContainerRef}
+                        className="max-h-[340px] min-h-[200px] overflow-y-auto p-3.5 space-y-2.5 bg-slate-50/70"
+                      >
+                        {loadingMessages && messages.length === 0 ? (
+                          <p className="text-xs text-slate-500 text-center py-6">বার্তা লোড হচ্ছে...</p>
+                        ) : messages.length === 0 ? (
+                          <p className="text-xs text-slate-500 text-center py-6">কোনো বার্তা নেই</p>
+                        ) : (
+                          messages.map((msg) => {
+                            const isStaffSide = msg.sender === 'admin' || msg.sender === 'facebook';
+                            return (
+                              <div
+                                key={msg.id}
+                                className={`flex flex-col ${isStaffSide ? 'items-end' : 'items-start'}`}
+                              >
+                                <div
+                                  className={`max-w-[84%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                                    msg.sender === 'admin'
+                                      ? 'bg-blue-700 text-white rounded-br-sm'
+                                      : msg.sender === 'facebook'
+                                        ? 'bg-indigo-700 text-white rounded-br-sm'
+                                        : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
+                                  }`}
+                                >
+                                  <p
+                                    className={`text-[10px] font-bold mb-0.5 ${
+                                      isStaffSide ? 'text-blue-100' : 'text-blue-700'
+                                    }`}
+                                  >
+                                    {msg.senderName ||
+                                      (msg.sender === 'facebook'
+                                        ? 'ফেসবুক পেজ'
+                                        : msg.sender === 'admin'
+                                          ? 'এডমিন'
+                                          : t.visitorName)}
+                                    {msg.sender === 'facebook' ? ' (ফেসবুক থেকে উত্তর)' : ''}
+                                  </p>
+                                  <p>{msg.text}</p>
+                                </div>
+                                <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
+                                  {formatShortTimeBn(msg.createdAt)}
+                                </span>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Reply Form */}
+                      <form
+                        onSubmit={handleSendReply}
+                        className="p-2.5 border-t border-slate-200 bg-white flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={replyDraft}
+                          onChange={(e) => setReplyDraft(e.target.value)}
+                          placeholder="এখানে উত্তর লিখুন (ভিজিটর সাথে সাথেই পাবেন)..."
+                          maxLength={1500}
+                          className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!replyDraft.trim() || sendingReply}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>পাঠান</span>
+                        </button>
+                      </form>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
     </div>
   );
