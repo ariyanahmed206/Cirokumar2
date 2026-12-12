@@ -17,6 +17,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Send,
   ShieldCheck,
   Trash2,
   Unlock,
@@ -48,6 +49,7 @@ import { AdminSlogansAndTickerManager } from '../components/AdminSlogansAndTicke
 import { MultiImagePicker } from '../components/MultiImagePicker';
 import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
 import { AdminLiveChatPanel } from '../components/AdminLiveChatPanel';
+import { AdminBulkNoticePanel } from '../components/AdminBulkNoticePanel';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ASSETS } from '../data/seed';
 
@@ -66,6 +68,7 @@ type AdminTab =
   | 'committees'
   | 'donations'
   | 'notifications'
+  | 'bulk_notice'
   | 'activities'
   | 'admins'
   | 'settings';
@@ -79,6 +82,7 @@ const TABS: {
   { id: 'members', label: 'সদস্য ব্যবস্থাপনা', icon: Users },
   { id: 'edits', label: 'সংশোধন', icon: UserCheck, adminOnly: true },
   { id: 'live_chat', label: 'লাইভ চ্যাট', icon: MessageCircle },
+  { id: 'bulk_notice', label: 'বাল্ক নোটিশ', icon: Send, adminOnly: true },
   { id: 'notices', label: 'নোটিশ ব্যবস্থাপনা', icon: FileText },
   { id: 'events', label: 'ইভেন্ট ব্যবস্থাপনা', icon: Calendar },
   { id: 'news', label: 'নিউজ ব্যবস্থাপনা', icon: Newspaper },
@@ -2475,6 +2479,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             {tab === 'live_chat' ? (
               <AdminLiveChatPanel onUnreadChange={setChatUnreadCount} />
             ) : null}
+
+            {/* 6.45. Bulk Notice (Email & WhatsApp) */}
+            {tab === 'bulk_notice' && isSuperAdmin ? <AdminBulkNoticePanel /> : null}
 
             {/* 6.5. Moderator Activity Log (Admin only) */}
             {tab === 'activities' && isSuperAdmin ? <AdminActivityLog /> : null}

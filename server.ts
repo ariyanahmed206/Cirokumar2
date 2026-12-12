@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as webPush from 'web-push';
+import nodemailer from 'nodemailer';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -6073,6 +6074,381 @@ app.post('/api/admin/chat/threads/:id/link-as-admin', requireSupabase, requireSu
   }
 
   res.json({ ok: !sendError, fbStatus: buildPublicFbStatus(req, cfg), sendError });
+});
+
+// --- Bulk Notice (Email & WhatsApp) ---
+
+function getBulkChannelEnv() {
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const smtpPort = Number(process.env.SMTP_PORT || 465) || 465;
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').trim();
+  const emailFrom = (process.env.EMAIL_FROM || smtpUser || '').trim();
+  const waToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+  const waPhoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  const waTemplateName = (process.env.WHATSAPP_TEMPLATE_NAME || '').trim();
+
+  const emailProvider: 'resend' | 'smtp' | 'none' =
+    resendKey && emailFrom
+      ? 'resend'
+      : smtpHost && smtpUser && smtpPass
+        ? 'smtp'
+        : 'none';
+
+  return {
+    resendKey,
+    smtpHost,
+    smtpPort,
+    smtpUser,
+    smtpPass,
+    emailFrom,
+    emailProvider,
+    emailConfigured: emailProvider !== 'none',
+    waToken,
+    waPhoneNumberId,
+    waTemplateName,
+    whatsappConfigured: Boolean(waToken && waPhoneNumberId),
+  };
+}
+
+function normalizeServerBdPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const bnMap: Record<string, string> = {
+    '০': '0',
+    '১': '1',
+    '২': '2',
+    '৩': '3',
+    '৪': '4',
+    '৫': '5',
+    '৬': '6',
+    '৭': '7',
+    '৮': '8',
+    '৯': '9',
+  };
+  const ascii = String(raw).replace(/[০-৯]/g, (d) => bnMap[d] || d);
+  const digits = ascii.replace(/\D/g, '');
+  if (!digits) return null;
+  if (/^01\d{9}$/.test(digits)) return `88${digits}`;
+  if (/^1\d{9}$/.test(digits)) return `880${digits}`;
+  if (/^8801\d{9}$/.test(digits)) return digits;
+  if (/^[1-9]\d{9,14}$/.test(digits)) return digits;
+  return null;
+}
+
+function formatBulkEmailHtml(subject: string, message: string): string {
+  const safeSubject = escapeHtmlAttr(subject);
+  const safeParagraphs = message
+    .split(/\r?\n/)
+    .map((line) => (line.trim() ? `<p style="margin:0 0 10px 0;">${escapeHtmlAttr(line)}</p>` : '<br/>'))
+    .join('');
+  return `<!doctype html>
+<html lang="bn">
+  <body style="font-family:sans-serif;background:#f8fafc;color:#0f172a;padding:20px;margin:0;">
+    <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
+      <p style="font-size:12px;font-weight:700;color:#1d4ed8;margin:0 0 8px 0;">চিরকুমার সংঘ বাংলাদেশ · অফিশিয়াল নোটিশ</p>
+      <h2 style="font-size:18px;margin:0 0 16px 0;color:#0f172a;">${safeSubject}</h2>
+      <div style="font-size:15px;line-height:1.65;color:#1e293b;">${safeParagraphs}</div>
+      <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0 12px 0;" />
+      <p style="font-size:12px;color:#64748b;margin:0;">চিরকুমার সংঘ বাংলাদেশ</p>
+    </div>
+  </body>
+</html>`;
+}
+
+app.get('/api/admin/bulk-channels', requireSupabase, requireSuperAdmin, (_req, res) => {
+  const env = getBulkChannelEnv();
+  res.json({
+    emailConfigured: env.emailConfigured,
+    emailProvider: env.emailProvider,
+    whatsappConfigured: env.whatsappConfigured,
+    defaultTemplateName: env.waTemplateName || 'hello_world',
+  });
+});
+
+app.post('/api/admin/bulk-email', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const env = getBulkChannelEnv();
+  if (!env.emailConfigured) {
+    res.status(400).json({
+      configured: false,
+      error:
+        'সার্ভারে SMTP বা Resend ইমেইল সেটআপ করা নেই। পরিবেশ ভ্যারিয়েবল সেট করুন অথবা নিচের Gmail/BCC বাটন ব্যবহার করুন।',
+    });
+    return;
+  }
+
+  const subject = cleanText(req.body?.subject, 200);
+  const message = cleanText(req.body?.message, 10000);
+  const sendToAll = Boolean(req.body?.sendToAll);
+  const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+  const memberIds: string[] = Array.from(
+    new Set<string>(
+      rawMemberIds
+        .filter((v: unknown): v is string => typeof v === 'string')
+        .map((s: string) => cleanText(s, 80))
+        .filter(Boolean),
+    ),
+  ).slice(0, 2500);
+
+  if (!subject || !message) {
+    res.status(400).json({ error: 'ইমেইলের বিষয় ও বার্তা উভয়ই প্রয়োজন' });
+    return;
+  }
+  if (!sendToAll && memberIds.length === 0) {
+    res.status(400).json({ error: 'অন্তত একজন সদস্য নির্বাচন করুন' });
+    return;
+  }
+
+  let query = supabase!.from('members').select('id, email').not('email', 'is', null);
+  if (!sendToAll && memberIds.length <= 500) {
+    query = query.in('id', memberIds);
+  }
+  const { data: rows, error: dbErr } = await query.limit(2500);
+  if (dbErr) {
+    res.status(500).json({ error: 'সদস্যদের ইমেইল তালিকা আনা যায়নি' });
+    return;
+  }
+
+  const allowedSet = sendToAll ? null : new Set(memberIds);
+  const emailSet = new Set<string>();
+  for (const row of rows || []) {
+    if (allowedSet && !allowedSet.has(String(row.id))) continue;
+    const em = cleanText(row.email, 160).toLowerCase();
+    if (em && isValidEmail(em)) {
+      emailSet.add(em);
+    }
+  }
+
+  const recipients = Array.from(emailSet);
+  if (recipients.length === 0) {
+    res.status(400).json({ error: 'নির্বাচিত সদস্যদের মধ্যে কোনো বৈধ ইমেইল পাওয়া যায়নি' });
+    return;
+  }
+
+  const html = formatBulkEmailHtml(subject, message);
+  const batchSize = 40;
+  let sentCount = 0;
+  let failedCount = 0;
+  let lastError = '';
+
+  if (env.emailProvider === 'resend') {
+    for (let i = 0; i < recipients.length; i += batchSize) {
+      const batch = recipients.slice(i, i + batchSize);
+      try {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: env.emailFrom,
+            to: [env.emailFrom],
+            bcc: batch,
+            subject,
+            text: message,
+            html,
+          }),
+        });
+        if (resp.ok) {
+          sentCount += batch.length;
+        } else {
+          failedCount += batch.length;
+          const errJson = (await resp.json().catch(() => ({}))) as { message?: string };
+          lastError = errJson?.message || `HTTP ${resp.status}`;
+        }
+      } catch (e: any) {
+        failedCount += batch.length;
+        lastError = String(e?.message || 'নেটওয়ার্ক ত্রুটি');
+      }
+    }
+  } else {
+    const transporter = nodemailer.createTransport({
+      host: env.smtpHost,
+      port: env.smtpPort,
+      secure: env.smtpPort === 465,
+      auth: {
+        user: env.smtpUser,
+        pass: env.smtpPass,
+      },
+    });
+    for (let i = 0; i < recipients.length; i += batchSize) {
+      const batch = recipients.slice(i, i + batchSize);
+      try {
+        await transporter.sendMail({
+          from: env.emailFrom || env.smtpUser,
+          to: env.emailFrom || env.smtpUser,
+          bcc: batch,
+          subject,
+          text: message,
+          html,
+        });
+        sentCount += batch.length;
+      } catch (e: any) {
+        failedCount += batch.length;
+        lastError = String(e?.message || 'SMTP ত্রুটি');
+      }
+    }
+  }
+
+  if (sentCount === 0 && failedCount > 0) {
+    res.status(502).json({
+      error: `ইমেইল পাঠানো যায়নি: ${lastError || 'SMTP/API কনফিগারেশন যাচাই করুন'}`,
+      sentCount,
+      failedCount,
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    totalRecipients: recipients.length,
+    sentCount,
+    failedCount,
+    lastError: lastError || undefined,
+  });
+});
+
+app.post('/api/admin/bulk-whatsapp', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const env = getBulkChannelEnv();
+  if (!env.whatsappConfigured) {
+    res.status(400).json({
+      configured: false,
+      error:
+        'সার্ভারে WhatsApp Cloud API সেটআপ করা নেই। নিচের ব্রাউজার হোয়াটসঅ্যাপ কিউ ব্যবহার করুন।',
+    });
+    return;
+  }
+
+  const mode = req.body?.mode === 'template' ? 'template' : 'text';
+  const message = cleanText(req.body?.message, 4096);
+  const templateName = cleanText(req.body?.templateName, 120) || env.waTemplateName || 'hello_world';
+  const templateLang = cleanText(req.body?.templateLang, 20) || 'en_US';
+  const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+  const memberIds: string[] = Array.from(
+    new Set<string>(
+      rawMemberIds
+        .filter((v: unknown): v is string => typeof v === 'string')
+        .map((s: string) => cleanText(s, 80))
+        .filter(Boolean),
+    ),
+  ).slice(0, 50);
+
+  if (mode === 'text' && !message) {
+    res.status(400).json({ error: 'হোয়াটসঅ্যাপ বার্তা লিখুন' });
+    return;
+  }
+  if (memberIds.length === 0) {
+    res.status(400).json({ error: 'অন্তত একজন সদস্য নির্বাচন করুন' });
+    return;
+  }
+
+  const { data: rows, error: dbErr } = await supabase!
+    .from('members')
+    .select('id, name, phone')
+    .in('id', memberIds);
+
+  if (dbErr) {
+    res.status(500).json({ error: 'সদস্যদের ফোন নম্বর আনা যায়নি' });
+    return;
+  }
+
+  const rowMap = new Map((rows || []).map((r: Record<string, any>) => [String(r.id), r]));
+  const endpoint = `https://graph.facebook.com/v22.0/${encodeURIComponent(env.waPhoneNumberId)}/messages`;
+
+  type WaStatus = 'sent' | 'no_whatsapp' | 'template_required' | 'invalid_number' | 'failed';
+  const results: { memberId: string; phone: string; status: WaStatus; detail?: string }[] = [];
+
+  const processOne = async (memberId: string) => {
+    const row = rowMap.get(memberId);
+    const rawPhone = String(row?.phone || '');
+    const waDigits = normalizeServerBdPhone(rawPhone);
+    if (!waDigits) {
+      return { memberId, phone: rawPhone, status: 'invalid_number' as WaStatus, detail: 'অবৈধ নম্বর' };
+    }
+
+    const personalizedText = message
+      .replace(/\{name\}/gi, String(row?.name || 'ভাই'))
+      .replace(/\{সদস্য\}/g, String(row?.name || 'ভাই'));
+
+    const payload =
+      mode === 'template'
+        ? {
+            messaging_product: 'whatsapp',
+            to: waDigits,
+            type: 'template',
+            template: {
+              name: templateName,
+              language: { code: templateLang },
+            },
+          }
+        : {
+            messaging_product: 'whatsapp',
+            recipient_type: 'individual',
+            to: waDigits,
+            type: 'text',
+            text: {
+              preview_url: false,
+              body: personalizedText,
+            },
+          };
+
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.waToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        messages?: { id?: string }[];
+        error?: { code?: number; message?: string };
+      };
+      if (resp.ok && data?.messages?.[0]?.id) {
+        return { memberId, phone: waDigits, status: 'sent' as WaStatus };
+      }
+      const code = Number(data?.error?.code || 0);
+      const errMsg = String(data?.error?.message || `HTTP ${resp.status}`).slice(0, 140);
+      if (code === 131026 || /not.*whatsapp|incapable/i.test(errMsg)) {
+        return { memberId, phone: waDigits, status: 'no_whatsapp' as WaStatus, detail: 'হোয়াটসঅ্যাপ নেই' };
+      }
+      if (code === 131047) {
+        return {
+          memberId,
+          phone: waDigits,
+          status: 'template_required' as WaStatus,
+          detail: 'টেমপ্লেট মোড প্রয়োজন (২৪ ঘণ্টা মেয়াদ শেষ)',
+        };
+      }
+      return { memberId, phone: waDigits, status: 'failed' as WaStatus, detail: errMsg };
+    } catch (e: any) {
+      return {
+        memberId,
+        phone: waDigits,
+        status: 'failed' as WaStatus,
+        detail: String(e?.message || 'নেটওয়ার্ক ত্রুটি').slice(0, 120),
+      };
+    }
+  };
+
+  // Process in small batches of 5 to respect rate limits and Vercel timeouts
+  for (let i = 0; i < memberIds.length; i += 5) {
+    const chunk = memberIds.slice(i, i + 5);
+    const chunkRes = await Promise.all(chunk.map(processOne));
+    results.push(...chunkRes);
+  }
+
+  const summary = {
+    sent: results.filter((r) => r.status === 'sent').length,
+    noWhatsapp: results.filter((r) => r.status === 'no_whatsapp').length,
+    templateRequired: results.filter((r) => r.status === 'template_required').length,
+    invalid: results.filter((r) => r.status === 'invalid_number').length,
+    failed: results.filter((r) => r.status === 'failed').length,
+  };
+
+  res.json({ ok: true, results, summary });
 });
 
 // Public OpenGraph thumbnail endpoints (converts base64 data URIs to HTTP images for Messenger/WhatsApp)

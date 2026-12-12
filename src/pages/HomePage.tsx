@@ -49,27 +49,6 @@ function resolveFacebookPageUrl(configuredUrl: string | undefined): string {
   return OFFICIAL_FACEBOOK_PAGE_URL;
 }
 
-function getFacebookAppAwareLink(safeHttpUrl: string): { href: string; openInNewTab: boolean } {
-  try {
-    const u = new URL(safeHttpUrl);
-    if (
-      typeof window !== 'undefined' &&
-      typeof navigator !== 'undefined' &&
-      /Android/i.test(navigator.userAgent) &&
-      window.self === window.top
-    ) {
-      const intentTarget = `${u.host}${u.pathname}${u.search}`;
-      return {
-        href: `intent://${intentTarget}#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=${encodeURIComponent(safeHttpUrl)};end`,
-        openInNewTab: false,
-      };
-    }
-  } catch {
-    // ignore URL parse error
-  }
-  return { href: safeHttpUrl, openInNewTab: true };
-}
-
 interface TickerItem {
   id: string;
   label?: string;
@@ -448,7 +427,6 @@ export function HomePage({ navigate }: HomePageProps) {
 
               {(() => {
                 const pageUrl = resolveFacebookPageUrl(state.settings.facebookUrl);
-                const fbTarget = getFacebookAppAwareLink(pageUrl);
                 return (
                   <div className="space-y-3 pt-1">
                     <div className="flex flex-wrap items-center gap-3">
@@ -470,9 +448,9 @@ export function HomePage({ navigate }: HomePageProps) {
                     </div>
                     <div>
                       <a
-                        href={fbTarget.href}
-                        target={fbTarget.openInNewTab ? '_blank' : undefined}
-                        rel={fbTarget.openInNewTab ? 'noopener noreferrer' : undefined}
+                        href={pageUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center justify-center gap-2.5 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-[#1877F2] rounded-lg hover:bg-[#166FE5] active:scale-[0.99] transition-all duration-150 whitespace-nowrap"
                       >
                         <svg

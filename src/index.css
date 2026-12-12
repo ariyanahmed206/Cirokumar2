@@ -1,24 +1,37 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "LiShadhinata2Site";
+  src: url("/fonts/Li-Shadhinata2-2.0.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 @theme {
-  --font-sans: "Hind Siliguri", system-ui, -apple-system, sans-serif;
-  --font-serif: "Noto Serif Bengali", Georgia, serif;
+  --font-sans: "LiShadhinata2Site", system-ui, -apple-system, sans-serif;
+  --font-serif: "LiShadhinata2Site", system-ui, -apple-system, sans-serif;
 }
 
 @layer base {
-  html {
-    font-family: var(--font-sans);
+  html,
+  body {
+    font-family: "LiShadhinata2Site", system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
     color: #0f172a;
     background-color: #ffffff;
   }
 
-  h1, h2, h3, .font-editorial {
-    text-wrap: balance;
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+    outline-color: #1d4ed8;
   }
 
-  button, a, input, select, textarea {
-    outline-color: #1d4ed8;
+  h1, h2, h3, .font-editorial {
+    text-wrap: balance;
   }
 
   @media (prefers-reduced-motion: reduce) {

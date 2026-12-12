@@ -264,7 +264,7 @@ export function DigitalIdCardModal({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const fontStack = `"${CARD_FONT_FAMILY}", "Hind Siliguri", sans-serif`;
+      const fontStack = `"${CARD_FONT_FAMILY}", "LiShadhinata2Site", sans-serif`;
 
       if (canvas.width !== CARD_SIZE) canvas.width = CARD_SIZE;
       if (canvas.height !== CARD_SIZE) canvas.height = CARD_SIZE;

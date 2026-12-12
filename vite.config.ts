@@ -64,7 +64,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           globPatterns: [
             '**/*.{js,css,html,ico,png,svg,woff,woff2}',
-            'fonts/HindSiliguri-Regular.ttf',
+            'fonts/Li-Shadhinata2-2.0.ttf',
             'assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg',
           ],
           globIgnores: ['**/Screenshot*', '**/image_*.png'],

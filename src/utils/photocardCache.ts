@@ -2,8 +2,8 @@ import { Member } from '../types';
 
 export const BLANK_TEMPLATE_URL =
   '/assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg';
-export const CARD_FONT_URL = '/fonts/HindSiliguri-Regular.ttf';
-export const CARD_FONT_FAMILY = 'HindSiliguriRegular';
+export const CARD_FONT_URL = '/fonts/Li-Shadhinata2-2.0.ttf';
+export const CARD_FONT_FAMILY = 'LiShadhinata2';
 export const MEDIA_CACHE_NAME = 'cksb-media-cache-v1';
 
 interface CachedDecodedImage {
