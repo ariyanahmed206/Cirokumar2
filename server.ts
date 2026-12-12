@@ -74,7 +74,9 @@ function signSessionToken(username: string, role: StaffRole = 'admin'): string {
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token: string): StaffSession | null {
+function verifySessionTokenWithExp(
+  token: string,
+): { session: StaffSession; exp: number } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -91,10 +93,14 @@ function verifySessionToken(token: string): StaffSession | null {
     };
     if (!parsed.sub || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
     const role: StaffRole = parsed.role === 'moderator' ? 'moderator' : 'admin';
-    return { username: parsed.sub, role };
+    return { session: { username: parsed.sub, role }, exp: parsed.exp };
   } catch {
     return null;
   }
+}
+
+function verifySessionToken(token: string): StaffSession | null {
+  return verifySessionTokenWithExp(token)?.session || null;
 }
 
 function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
@@ -118,31 +124,45 @@ function isSecureRequest(req: Request): boolean {
 
 function setSessionCookie(req: Request, res: Response, token: string) {
   const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
-  const securePart = isSecureRequest(req) ? '; Secure' : '';
+  if (isSecureRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=${maxAgeSec}`,
+    );
+    return;
+  }
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${securePart}`,
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`,
   );
 }
 
 function clearSessionCookie(req: Request, res: Response) {
-  const securePart = isSecureRequest(req) ? '; Secure' : '';
+  if (isSecureRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=0`,
+    );
+    return;
+  }
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${securePart}`,
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
   );
 }
 
-function extractTokenSession(req: Request): { session: StaffSession; viaCookie: boolean } | null {
+function extractTokenSession(
+  req: Request,
+): { session: StaffSession; viaCookie: boolean; exp: number } | null {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
-    const session = verifySessionToken(auth.slice(7).trim());
-    if (session) return { session, viaCookie: false };
+    const verified = verifySessionTokenWithExp(auth.slice(7).trim());
+    if (verified) return { session: verified.session, viaCookie: false, exp: verified.exp };
   }
   const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
   if (cookieToken) {
-    const session = verifySessionToken(cookieToken);
-    if (session) return { session, viaCookie: true };
+    const verified = verifySessionTokenWithExp(cookieToken);
+    if (verified) return { session: verified.session, viaCookie: true, exp: verified.exp };
   }
   return null;
 }
@@ -162,7 +182,9 @@ function isSameOriginAllowed(req: Request): boolean {
   }
 }
 
-async function resolveStaffSession(req: Request): Promise<StaffSession | null> {
+async function resolveStaffSessionWithMeta(
+  req: Request,
+): Promise<{ session: StaffSession; viaCookie: boolean; exp: number } | null> {
   const extracted = extractTokenSession(req);
   if (!extracted) return null;
   if (
@@ -173,22 +195,36 @@ async function resolveStaffSession(req: Request): Promise<StaffSession | null> {
   ) {
     return null;
   }
-  if (!supabase) return extracted.session;
-  const { data: row, error } = await supabase
+  if (!supabase) return extracted;
+  const { data: rows, error } = await supabase
     .from('admins')
-    .select('*')
-    .eq('username', extracted.session.username)
-    .maybeSingle();
-  if (error) return extracted.session;
-  if (row) {
-    const role: StaffRole = row.role === 'moderator' ? 'moderator' : 'admin';
-    return { username: String(row.username), role };
+    .select('username, role')
+    .ilike('username', extracted.session.username)
+    .limit(5);
+  if (error) return extracted;
+  const matched =
+    (rows || []).find((r) => String(r.username) === extracted.session.username) ||
+    (rows || []).find(
+      (r) => String(r.username).toLowerCase() === extracted.session.username.toLowerCase(),
+    );
+  if (matched) {
+    const role: StaffRole = matched.role === 'moderator' ? 'moderator' : 'admin';
+    return {
+      session: { username: String(matched.username), role },
+      viaCookie: extracted.viaCookie,
+      exp: extracted.exp,
+    };
   }
   // Account not in DB — only valid when logged in via server ENV_ADMIN_PASSWORD
   if (ENV_ADMIN_PASSWORD && extracted.session.role === 'admin') {
-    return extracted.session;
+    return extracted;
   }
   return null;
+}
+
+async function resolveStaffSession(req: Request): Promise<StaffSession | null> {
+  const resolved = await resolveStaffSessionWithMeta(req);
+  return resolved?.session || null;
 }
 
 async function requireStaff(req: Request, res: Response, next: NextFunction) {
@@ -738,9 +774,10 @@ function sendCompressedJson(
     jsonString: string;
     etag?: string;
   },
+  varyHeader = 'Accept-Encoding',
 ) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Vary', 'Accept-Encoding');
+  res.setHeader('Vary', varyHeader);
   res.setHeader('Cache-Control', cacheControl);
 
   const acceptEnc = String(req.headers['accept-encoding'] || '').toLowerCase();
@@ -1067,19 +1104,40 @@ app.get('/api/bootstrap', async (req, res) => {
     res.json({ configured: false });
     return;
   }
-  const staffSession = await resolveStaffSession(req);
+  const resolvedAuth = await resolveStaffSessionWithMeta(req);
+  const staffSession = resolvedAuth?.session || null;
   const isStaff = Boolean(staffSession);
+  if (
+    resolvedAuth &&
+    resolvedAuth.viaCookie &&
+    resolvedAuth.exp - Date.now() < SESSION_TTL_MS * 0.75
+  ) {
+    setSessionCookie(
+      req,
+      res,
+      signSessionToken(resolvedAuth.session.username, resolvedAuth.session.role),
+    );
+  }
+
+  const hasAuthAttempt =
+    Boolean(req.headers.authorization) ||
+    Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
 
   if (
     !isStaff &&
+    !hasAuthAttempt &&
     BOOTSTRAP_CACHE_TTL_MS > 0 &&
     publicBootstrapCache &&
     publicBootstrapCache.expiresAt > Date.now()
   ) {
-    const cacheHdr = publicBootstrapCache.body.mediaPending
-      ? 'no-store'
-      : 'public, max-age=0, must-revalidate';
-    sendCompressedJson(req, res, publicBootstrapCache.body, cacheHdr, publicBootstrapCache);
+    sendCompressedJson(
+      req,
+      res,
+      publicBootstrapCache.body,
+      'private, no-store',
+      publicBootstrapCache,
+      'Cookie, Authorization, Accept-Encoding',
+    );
     return;
   }
 
@@ -1374,13 +1432,21 @@ app.get('/api/bootstrap', async (req, res) => {
         req,
         res,
         payload,
-        mediaPending ? 'no-store' : 'public, max-age=0, must-revalidate',
-        cacheEntry,
+        'private, no-store',
+        hasAuthAttempt ? undefined : cacheEntry,
+        'Cookie, Authorization, Accept-Encoding',
       );
       return;
     }
 
-    sendCompressedJson(req, res, payload, 'private, no-store');
+    sendCompressedJson(
+      req,
+      res,
+      payload,
+      'private, no-store',
+      undefined,
+      'Cookie, Authorization, Accept-Encoding',
+    );
   } catch (err) {
     console.error('Bootstrap unexpected error:', err);
     res.status(500).json({ error: 'ডেটা লোড করতে সমস্যা হয়েছে' });
@@ -1407,8 +1473,9 @@ app.get('/api/media-manifest', async (req, res) => {
       req,
       res,
       entry.publicManifest,
-      'public, max-age=0, must-revalidate',
+      'private, max-age=60',
       entry,
+      'Cookie, Authorization, Accept-Encoding',
     );
     return;
   }
@@ -1420,7 +1487,14 @@ app.get('/api/media-manifest', async (req, res) => {
       ...entry.staffMembers,
     },
   };
-  sendCompressedJson(req, res, staffManifest, 'private, no-store');
+  sendCompressedJson(
+    req,
+    res,
+    staffManifest,
+    'private, no-store',
+    undefined,
+    'Cookie, Authorization, Accept-Encoding',
+  );
 });
 
 // Binary Cacheable Media Endpoints (served from Node RAM first, DB on miss)

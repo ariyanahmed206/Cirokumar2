@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   BellRing,
   Calendar,
@@ -99,6 +100,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const {
     state,
     isBootstrapping,
+    isCheckingAuth,
     isCloudSynced,
     currentAdmin,
     currentRole,
@@ -148,7 +150,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   ).length;
   const pendingEditsCount = memberEditRequests.filter((r) => r.status === 'pending').length;
 
-  const [tab, setTab] = useState<AdminTab>('members');
+  const [tab, setTab] = useState<AdminTab | null>(null);
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
 
   // Member modal/form state
@@ -278,10 +280,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const csvRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!isBootstrapping && !currentAdmin) {
+    if (!isBootstrapping && !isCheckingAuth && !currentAdmin) {
       navigate('/admin/login');
     }
-  }, [isBootstrapping, currentAdmin, navigate]);
+  }, [isBootstrapping, isCheckingAuth, currentAdmin, navigate]);
 
   useEffect(() => {
     const map: Record<string, PaymentMethod> = {};
@@ -298,8 +300,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   }, [state.settings]);
 
   useEffect(() => {
-    if (!isSuperAdmin && TABS.some((t) => t.id === tab && t.adminOnly)) {
-      setTab('members');
+    if (!isSuperAdmin && tab && TABS.some((t) => t.id === tab && t.adminOnly)) {
+      setTab(null);
     }
   }, [isSuperAdmin, tab]);
 
@@ -314,7 +316,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   useEffect(() => {
     if (!currentAdmin || !isCloudSynced) return;
     let active = true;
-    fetch('/api/admin/chat/threads', { headers: getAuthHeaders(), credentials: 'include' })
+    fetch('/api/admin/chat/threads', {
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      cache: 'no-store',
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((body: { threads?: { unreadByAdmin?: number }[] } | null) => {
         if (!active || !body?.threads) return;
@@ -328,7 +334,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     };
   }, [currentAdmin, isCloudSynced, getAuthHeaders]);
 
-  if (isBootstrapping) {
+  if (isBootstrapping || isCheckingAuth) {
     return (
       <section className="py-20 bg-slate-50 min-h-[75vh] flex items-center justify-center">
         <div className="text-center space-y-3">
@@ -773,12 +779,76 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Sidebar Navigation */}
-          <aside className="lg:col-span-3 rounded-xl border border-slate-200 bg-white p-2 space-y-1">
+        {isSuperAdmin && schemaPending && tab !== 'activities' ? (
+          <SchemaMigrationNotice />
+        ) : null}
+
+        {tab === null ? (
+          /* Card-Style Option Grid (Home of Admin Dashboard) */
+          <nav
+            aria-label="ড্যাশবোর্ড অপশনসমূহ"
+            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3"
+          >
             {visibleTabs.map((item) => {
               const Icon = item.icon;
-              const active = tab === item.id;
+              let metaText = '';
+              let highlightMeta = false;
+              switch (item.id) {
+                case 'members':
+                  metaText = `${toBnDigits(state.members.length)} জন সদস্য`;
+                  break;
+                case 'edits':
+                  metaText =
+                    pendingEditsCount > 0
+                      ? `${toBnDigits(pendingEditsCount)} টি অপেক্ষমাণ`
+                      : 'কোনো আবেদন নেই';
+                  highlightMeta = pendingEditsCount > 0;
+                  break;
+                case 'live_chat':
+                  metaText =
+                    chatUnreadCount > 0
+                      ? `${toBnDigits(chatUnreadCount)} টি নতুন মেসেজ`
+                      : 'সাইট ও ফেসবুক ইনবক্স';
+                  highlightMeta = chatUnreadCount > 0;
+                  break;
+                case 'bulk_notice':
+                  metaText = 'ইমেল ও হোয়াটসঅ্যাপ';
+                  break;
+                case 'notices':
+                  metaText = `${toBnDigits(state.notices.length)} টি নোটিশ`;
+                  break;
+                case 'events':
+                  metaText = `${toBnDigits(state.events.length)} টি ইভেন্ট`;
+                  break;
+                case 'news':
+                  metaText = `${toBnDigits(state.news.length)} টি সংবাদ`;
+                  break;
+                case 'polls':
+                  metaText = `${toBnDigits((state.polls || []).length)} টি জরিপ`;
+                  break;
+                case 'committees':
+                  metaText = `${toBnDigits(state.committees.length)} টি কমিটি`;
+                  break;
+                case 'notifications':
+                  metaText = `${toBnDigits(state.notifications.length + state.contactMessages.length)} টি বার্তা ও বিজ্ঞপ্তি`;
+                  break;
+                case 'donations':
+                  metaText = `${toBnDigits(state.payments.length)} টি পেমেন্ট মাধ্যম`;
+                  break;
+                case 'activities':
+                  metaText =
+                    activeUndoCount > 0
+                      ? `${toBnDigits(activeUndoCount)} টি রিস্টোরযোগ্য`
+                      : 'কার্যক্রম ইতিহাস';
+                  highlightMeta = activeUndoCount > 0;
+                  break;
+                case 'admins':
+                  metaText = `${toBnDigits(staffAccounts.length)} টি স্টাফ অ্যাকাউন্ট`;
+                  break;
+                case 'settings':
+                  metaText = 'স্লাইডার, লোগো ও ব্যাকআপ';
+                  break;
+              }
               return (
                 <button
                   key={item.id}
@@ -791,51 +861,67 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       refreshMemberEditRequests();
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[42px] rounded-lg text-sm font-medium text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-blue-700 text-white font-semibold'
-                      : 'text-slate-700 hover:bg-slate-100'
-                  }`}
+                  className="group flex flex-col justify-between gap-2.5 p-4 min-h-[100px] rounded-xl border border-slate-200 bg-white text-slate-900 text-left hover:border-blue-400 hover:bg-slate-50/70 transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 cursor-pointer"
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.id === 'edits' && pendingEditsCount > 0 ? (
-                    <span
-                      className={`text-[11px] font-bold tabular-nums shrink-0 px-1.5 py-0.5 rounded-full ${
-                        active ? 'bg-blue-600 text-white' : 'bg-amber-100 text-amber-800'
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-lg bg-blue-50 text-blue-700 group-hover:bg-blue-100 flex items-center justify-center shrink-0 transition-colors">
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    {highlightMeta ? (
+                      <span className="text-xs font-bold tabular-nums whitespace-nowrap text-amber-700">
+                        {item.id === 'edits'
+                          ? toBnDigits(pendingEditsCount)
+                          : item.id === 'live_chat'
+                            ? toBnDigits(chatUnreadCount)
+                            : toBnDigits(activeUndoCount)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs sm:text-sm font-bold leading-snug text-slate-900">
+                      {item.label}
+                    </p>
+                    <p
+                      className={`text-[11px] leading-tight truncate tabular-nums ${
+                        highlightMeta ? 'text-amber-700 font-semibold' : 'text-slate-500'
                       }`}
                     >
-                      {toBnDigits(pendingEditsCount)}
-                    </span>
-                  ) : item.id === 'live_chat' && chatUnreadCount > 0 ? (
-                    <span
-                      className={`text-[11px] font-bold tabular-nums shrink-0 px-1.5 py-0.5 rounded-full ${
-                        active ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-800'
-                      }`}
-                    >
-                      {toBnDigits(chatUnreadCount)}
-                    </span>
-                  ) : item.id === 'activities' && activeUndoCount > 0 ? (
-                    <span
-                      className={`text-[11px] font-bold tabular-nums shrink-0 ${
-                        active ? 'text-blue-100' : 'text-blue-700'
-                      }`}
-                    >
-                      {toBnDigits(activeUndoCount)}
-                    </span>
-                  ) : null}
+                      {metaText}
+                    </p>
+                  </div>
                 </button>
               );
             })}
-          </aside>
-
-          {/* Content Panel */}
-          <div className="lg:col-span-9 space-y-6">
-            {isSuperAdmin && schemaPending && tab !== 'activities' ? (
-              <SchemaMigrationNotice />
-            ) : null}
+          </nav>
+        ) : (
+          /* Inside Selected Option View */
+          <div className="space-y-6">
+            {(() => {
+              const currentTabMeta = visibleTabs.find((t) => t.id === tab);
+              const ActiveIcon = currentTabMeta?.icon;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setTab(null)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>ফিরে আসুন</span>
+                    </button>
+                    {currentTabMeta ? (
+                      <div className="flex items-center gap-2 min-w-0">
+                        {ActiveIcon ? <ActiveIcon className="w-4 h-4 text-blue-700 shrink-0" /> : null}
+                        <span className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                          {currentTabMeta.label}
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })()}
             {/* 1. Members */}
             {tab === 'members' ? (
               <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-6">
@@ -927,11 +1013,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   <table className="w-full text-sm text-left border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 text-xs text-slate-500">
-                        <th className="py-2.5 pr-4 font-medium">সদস্য নং</th>
-                        <th className="py-2.5 pr-4 font-medium">নাম</th>
-                        <th className="py-2.5 pr-4 font-medium">পেশা</th>
-                        <th className="py-2.5 pr-4 font-medium">এলাকা</th>
-                        <th className="py-2.5 text-right font-medium">অ্যাকশন</th>
+                        <th className="py-2.5 pr-3 font-medium whitespace-nowrap">সদস্য নং</th>
+                        <th className="py-2.5 pr-3 font-medium">নাম ও ছবি</th>
+                        <th className="py-2.5 text-right font-medium whitespace-nowrap">অ্যাকশন</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -951,11 +1035,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                           return (
                             <React.Fragment key={m.id}>
                               <tr className={isEditingThis ? 'bg-blue-50/40' : undefined}>
-                                <td className="py-3 pr-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                                <td className="py-3 pr-3 text-xs text-slate-500 tabular-nums whitespace-nowrap">
                                   {m.memberNo}
                                 </td>
-                                <td className="py-3 pr-4 font-medium text-slate-900 whitespace-nowrap">
-                                  <div className="flex items-center gap-2.5">
+                                <td className="py-3 pr-3 font-medium text-slate-900">
+                                  <div className="flex items-center gap-2.5 min-w-0">
                                     {m.photoUrl ? (
                                       <ResilientImage
                                         src={m.photoUrl}
@@ -967,12 +1051,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                         {getInitials(m.name)}
                                       </span>
                                     )}
-                                    <span>{m.name}</span>
+                                    <span className="truncate">{m.name}</span>
                                   </div>
-                                </td>
-                                <td className="py-3 pr-4 text-slate-600">{m.profession}</td>
-                                <td className="py-3 pr-4 text-slate-600 whitespace-nowrap">
-                                  {m.area}
                                 </td>
                                 <td className="py-3 text-right whitespace-nowrap">
                                   <button
@@ -1014,7 +1094,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                               </tr>
                               {isEditingThis ? (
                                 <tr>
-                                  <td colSpan={5} className="py-2">
+                                  <td colSpan={3} className="py-2">
                                     {renderMemberForm(true)}
                                   </td>
                                 </tr>
@@ -2865,7 +2945,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
               </div>
             ) : null}
           </div>
-        </div>
+        )}
       </div>
     </section>
   );

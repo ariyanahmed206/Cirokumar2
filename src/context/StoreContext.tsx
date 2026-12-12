@@ -32,6 +32,7 @@ const RSVP_EVENTS_KEY = 'cksb_rsvp_events_v1';
 interface StoreContextValue {
   state: StoreState;
   isBootstrapping: boolean;
+  isCheckingAuth: boolean;
   isCloudSynced: boolean;
   hasAdmins: boolean;
   currentAdmin: string | null;
@@ -277,6 +278,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [isBootstrapping, setIsBootstrapping] = useState(
     () => !initialCloudCacheRef.current,
   );
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [isCloudSynced, setIsCloudSynced] = useState(
     () => Boolean(initialCloudCacheRef.current),
   );
@@ -291,6 +293,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [memberEditRequests, setMemberEditRequests] = useState<MemberEditRequest[]>([]);
   // Keep admin session token strictly in memory (never in localStorage/sessionStorage)
   const adminTokenRef = useRef<string | null>(null);
+  const currentAdminRef = useRef<string | null>(null);
+  currentAdminRef.current = currentAdmin;
+  const authSyncSeqRef = useRef(0);
   const stateRef = useRef<StoreState>(state);
   stateRef.current = state;
   const mediaSyncEpochRef = useRef(0);
@@ -379,13 +384,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const refreshFromServer = useCallback(async (opts?: { background?: boolean }) => {
     const syncEpoch = ++mediaSyncEpochRef.current;
+    const authSeq = authSyncSeqRef.current;
     lastBgCheckAtRef.current = Date.now();
     try {
       const headers: Record<string, string> = {};
-      if (adminTokenRef.current) {
-        headers.Authorization = `Bearer ${adminTokenRef.current}`;
+      const sentToken = adminTokenRef.current;
+      if (sentToken) {
+        headers.Authorization = `Bearer ${sentToken}`;
       } else if (
         opts?.background &&
+        !currentAdminRef.current &&
         bootstrapEtagRef.current &&
         stateRef.current !== EMPTY_BOOT_STATE
       ) {
@@ -394,6 +402,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const res = await fetch('/api/bootstrap', {
         headers: Object.keys(headers).length > 0 ? headers : undefined,
+        credentials: 'include',
+        cache: 'no-store',
       });
       if (res.status === 304) {
         return;
@@ -418,14 +428,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setIsCloudSynced(true);
       setCloudHasAdmins(Boolean(body.hasAdmins));
       setSchemaPending(Boolean(body.schemaPending));
-      setCurrentAdmin(body.currentAdmin || null);
-      setCurrentRole(
-        body.currentAdmin
-          ? body.currentRole === 'moderator'
-            ? 'moderator'
-            : 'admin'
-          : null,
-      );
+      if (authSeq === authSyncSeqRef.current) {
+        const nextAdmin = body.currentAdmin || null;
+        if (!nextAdmin && sentToken && adminTokenRef.current === sentToken) {
+          // Server explicitly rejected the Bearer token we sent (expired/revoked)
+          adminTokenRef.current = null;
+        }
+        currentAdminRef.current = nextAdmin;
+        setCurrentAdmin(nextAdmin);
+        setCurrentRole(
+          nextAdmin
+            ? body.currentRole === 'moderator'
+              ? 'moderator'
+              : 'admin'
+            : null,
+        );
+      }
+      if (isStaffUser) {
+        bootstrapEtagRef.current = null;
+        try {
+          localStorage.removeItem(CLOUD_ETAG_KEY);
+        } catch {
+          // ignore
+        }
+      }
 
       const prevSnap = stateRef.current;
       const prevMemberPhotos = new Map(
@@ -515,6 +541,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             headers: adminTokenRef.current
               ? { Authorization: `Bearer ${adminTokenRef.current}` }
               : undefined,
+            credentials: 'include',
+            cache: 'no-store',
           });
           if (!mRes.ok) return;
           const manifest = await mRes.json();
@@ -577,6 +605,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
     } finally {
       setIsBootstrapping(false);
+      setIsCheckingAuth(false);
     }
   }, [persistPublicCloudCache]);
 
@@ -1737,16 +1766,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch('/api/admin/bootstrap', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          cache: 'no-store',
           body: JSON.stringify({ username: cleanUser, password }),
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok || !body.token) {
           return { ok: false, error: body.error || 'এডমিন তৈরি করা যায়নি' };
         }
+        authSyncSeqRef.current += 1;
+        bootstrapEtagRef.current = null;
+        try {
+          localStorage.removeItem(CLOUD_ETAG_KEY);
+        } catch {
+          // ignore
+        }
         adminTokenRef.current = body.token;
-        setCurrentAdmin(body.username || cleanUser);
+        const resolvedName = body.username || cleanUser;
+        currentAdminRef.current = resolvedName;
+        setCurrentAdmin(resolvedName);
         setCurrentRole('admin');
         setCloudHasAdmins(true);
+        setIsCheckingAuth(false);
         await refreshFromServer();
         return { ok: true };
       }
@@ -1765,8 +1806,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ],
       }));
+      authSyncSeqRef.current += 1;
+      currentAdminRef.current = cleanUser;
       setCurrentAdmin(cleanUser);
       setCurrentRole('admin');
+      setIsCheckingAuth(false);
       return { ok: true };
     },
     [isCloudSynced, refreshFromServer],
@@ -1783,15 +1827,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch('/api/admin/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          cache: 'no-store',
           body: JSON.stringify({ username: cleanUser, password }),
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok || !body.token) {
           return { ok: false, error: body.error || 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' };
         }
+        authSyncSeqRef.current += 1;
+        bootstrapEtagRef.current = null;
+        try {
+          localStorage.removeItem(CLOUD_ETAG_KEY);
+        } catch {
+          // ignore
+        }
         adminTokenRef.current = body.token;
-        setCurrentAdmin(body.username || cleanUser);
+        const resolvedName = body.username || cleanUser;
+        currentAdminRef.current = resolvedName;
+        setCurrentAdmin(resolvedName);
         setCurrentRole(body.role === 'moderator' ? 'moderator' : 'admin');
+        setIsCheckingAuth(false);
         await refreshFromServer();
         return { ok: true };
       }
@@ -1803,22 +1859,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!found) {
         return { ok: false, error: 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' };
       }
+      authSyncSeqRef.current += 1;
+      currentAdminRef.current = found.username;
       setCurrentAdmin(found.username);
       setCurrentRole(found.role === 'moderator' ? 'moderator' : 'admin');
+      setIsCheckingAuth(false);
       return { ok: true };
     },
     [isCloudSynced, state.admins, refreshFromServer],
   );
 
   const logoutAdmin = useCallback(() => {
+    authSyncSeqRef.current += 1;
+    bootstrapEtagRef.current = null;
+    try {
+      localStorage.removeItem(CLOUD_ETAG_KEY);
+    } catch {
+      // ignore
+    }
     adminTokenRef.current = null;
+    currentAdminRef.current = null;
     setCurrentAdmin(null);
     setCurrentRole(null);
+    setIsCheckingAuth(false);
     setStaffAccounts([]);
     setModeratorActivities([]);
     setMemberEditRequests([]);
     if (isCloudSynced) {
-      fetch('/api/admin/logout', { method: 'POST' })
+      fetch('/api/admin/logout', { method: 'POST', credentials: 'include', cache: 'no-store' })
         .catch(() => undefined)
         .finally(() => {
           refreshFromServer();
@@ -1868,6 +1936,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           headers: adminTokenRef.current
             ? { Authorization: `Bearer ${adminTokenRef.current}` }
             : undefined,
+          credentials: 'include',
+          cache: 'no-store',
         });
         if (!res.ok) return;
         const body = await res.json();
@@ -1968,6 +2038,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           headers: adminTokenRef.current
             ? { Authorization: `Bearer ${adminTokenRef.current}` }
             : undefined,
+          credentials: 'include',
+          cache: 'no-store',
         });
         if (!res.ok) return;
         const body = await res.json();
@@ -2034,6 +2106,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           headers: adminTokenRef.current
             ? { Authorization: `Bearer ${adminTokenRef.current}` }
             : undefined,
+          credentials: 'include',
+          cache: 'no-store',
         });
         if (!res.ok) return;
         const body = await res.json();
@@ -2288,6 +2362,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     () => ({
       state,
       isBootstrapping,
+      isCheckingAuth,
       isCloudSynced,
       hasAdmins,
       currentAdmin,
@@ -2353,6 +2428,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [
       state,
       isBootstrapping,
+      isCheckingAuth,
       isCloudSynced,
       hasAdmins,
       currentAdmin,

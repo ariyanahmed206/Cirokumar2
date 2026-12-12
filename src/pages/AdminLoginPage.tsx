@@ -9,6 +9,7 @@ interface AdminLoginPageProps {
 export function AdminLoginPage({ navigate }: AdminLoginPageProps) {
   const {
     isBootstrapping,
+    isCheckingAuth,
     isCloudSynced,
     hasAdmins,
     currentAdmin,
@@ -59,7 +60,7 @@ export function AdminLoginPage({ navigate }: AdminLoginPageProps) {
     navigate('/admin');
   };
 
-  if (isBootstrapping) {
+  if (isBootstrapping || isCheckingAuth) {
     return (
       <section className="py-16 lg:py-24 bg-slate-50">
         <div className="max-w-md mx-auto px-4">
