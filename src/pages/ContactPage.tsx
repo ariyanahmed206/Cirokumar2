@@ -364,11 +364,11 @@ export function ContactPage() {
             <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 text-sm text-slate-600">
               <div className="space-y-1.5">
                 <h2 className="text-base font-bold text-slate-900">কেন্দ্রীয় ঠিকানা</h2>
-                <p>ঢাকা, বাংলাদেশ</p>
+                <p>অনলাইন</p>
                 <p className="text-xs text-slate-500">প্রতিষ্ঠিত: ২০২৫ · অনলাইন ও বিভাগীয় কার্যক্রম</p>
               </div>
               <div className="pt-3 border-t border-slate-100 space-y-1">
-                <h3 className="text-sm font-bold text-slate-900">অস্থায়ী ঠিকানা:</h3>
+                <h3 className="text-sm font-bold text-slate-900">চিঠি পাঠানোর অস্থায়ী ঠিকানা:</h3>
                 <p className="font-semibold text-slate-800">চিরকুমার সংঘ বাংলাদেশ</p>
                 <p>সাবানা রোড, বনবাড়িয়া - ৬৭০১</p>
                 <p>সিরাজগঞ্জ সদর, সিরাজগঞ্জ</p>
