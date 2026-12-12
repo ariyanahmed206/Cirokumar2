@@ -13,9 +13,9 @@ import {
   Search,
   Send,
   SkipForward,
-  Sparkles,
   Square,
   Users,
+  X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
@@ -61,6 +61,29 @@ function isValidEmail(raw: string | undefined | null): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw.trim());
 }
 
+const OFFICIAL_WEBSITE_URL = 'https://cirokumar.vercel.app';
+const OFFICIAL_FACEBOOK_URL = 'https://www.facebook.com/cirokumarsanghabd';
+const OFFICIAL_MESSAGE_FOOTER = `চিরকুমার সংঘ বাংলাদেশ\nওয়েবসাইট: ${OFFICIAL_WEBSITE_URL}\nফেসবুক পেজ: ${OFFICIAL_FACEBOOK_URL}`;
+
+type ContentSourceType = 'notice' | 'event' | 'news';
+
+function buildContentViewUrl(type: ContentSourceType, id: string): string {
+  const segment = type === 'notice' ? 'notices' : type === 'event' ? 'events' : 'news';
+  return `${OFFICIAL_WEBSITE_URL}/${segment}/${encodeURIComponent(id)}`;
+}
+
+function appendOfficialFooter(raw: string, viewUrl?: string): string {
+  const cleanView = viewUrl && !raw.includes(viewUrl) ? viewUrl.trim() : '';
+  let body = raw.trim();
+  if (cleanView) {
+    body = body ? `${body}\n\nView: ${cleanView}` : `View: ${cleanView}`;
+  }
+  if (body.includes(OFFICIAL_WEBSITE_URL) && body.includes(OFFICIAL_FACEBOOK_URL)) {
+    return body;
+  }
+  return body ? `${body}\n\n${OFFICIAL_MESSAGE_FOOTER}` : OFFICIAL_MESSAGE_FOOTER;
+}
+
 function personalizeText(template: string, member: Member): string {
   return template
     .replace(/\{name\}/gi, member.name || 'ভাই')
@@ -97,6 +120,10 @@ export function AdminBulkNoticePanel() {
   // Email Composer State
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
+  const [emailSourceType, setEmailSourceType] = useState<ContentSourceType>('notice');
+  const [emailSelectedItemId, setEmailSelectedItemId] = useState('');
+  const [emailViewUrl, setEmailViewUrl] = useState('');
+  const [emailViewLabel, setEmailViewLabel] = useState('');
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailBatchIdx, setEmailBatchIdx] = useState(0);
 
@@ -104,6 +131,10 @@ export function AdminBulkNoticePanel() {
   const [waMessage, setWaMessage] = useState(
     'আসসালামু আলাইকুম {name} ভাই,\nচিরকুমার সংঘ বাংলাদেশ-এর পক্ষ থেকে শুভেচ্ছা। ',
   );
+  const [waSourceType, setWaSourceType] = useState<ContentSourceType>('notice');
+  const [waSelectedItemId, setWaSelectedItemId] = useState('');
+  const [waViewUrl, setWaViewUrl] = useState('');
+  const [waViewLabel, setWaViewLabel] = useState('');
   const [waMode, setWaMode] = useState<'text' | 'template'>('text');
   const [waTemplateName, setWaTemplateName] = useState('hello_world');
   const [waTemplateLang, setWaTemplateLang] = useState('en_US');
@@ -253,9 +284,9 @@ export function AdminBulkNoticePanel() {
     const params = new URLSearchParams();
     params.set('bcc', currentBatchEmails.join(','));
     if (emailSubject.trim()) params.set('subject', emailSubject.trim());
-    if (emailBody.trim()) params.set('body', emailBody.trim());
+    params.set('body', appendOfficialFooter(emailBody, emailViewUrl || undefined));
     return `mailto:?${params.toString().replace(/\+/g, '%20')}`;
-  }, [currentBatchEmails, emailSubject, emailBody]);
+  }, [currentBatchEmails, emailSubject, emailBody, emailViewUrl]);
 
   const toggleMemberSelected = (id: string) => {
     setSelectedIds((prev) => {
@@ -291,23 +322,74 @@ export function AdminBulkNoticePanel() {
     }
   };
 
-  const fillFromLatestNotice = (target: 'email' | 'wa') => {
-    const latest = state.notices[0];
-    if (!latest) {
-      showToast('কোনো নোটিশ পাওয়া যায়নি', 'error');
+  const getSelectableContentItems = (type: ContentSourceType) => {
+    if (type === 'notice') {
+      return state.notices.map((n) => ({
+        id: n.id,
+        title: n.title,
+        dateLabel: n.date,
+        body: n.description,
+      }));
+    }
+    if (type === 'event') {
+      return state.events.map((ev) => ({
+        id: ev.id,
+        title: ev.title,
+        dateLabel: ev.date,
+        body: [
+          ev.date ? `তারিখ: ${ev.date}` : '',
+          ev.time ? `সময়: ${ev.time}` : '',
+          ev.location ? `স্থান: ${ev.location}` : '',
+          ev.description,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      }));
+    }
+    return state.news.map((nw) => ({
+      id: nw.id,
+      title: nw.title,
+      dateLabel: nw.publishedAt,
+      body: nw.summary || nw.content,
+    }));
+  };
+
+  const applySelectedContent = (
+    target: 'email' | 'wa',
+    type: ContentSourceType,
+    itemId: string,
+  ) => {
+    const items = getSelectableContentItems(type);
+    const chosen = items.find((item) => item.id === itemId);
+    const typeName = type === 'notice' ? 'নোটিশ' : type === 'event' ? 'ইভেন্ট' : 'নিউজ';
+
+    if (!chosen) {
+      if (target === 'email') {
+        setEmailSelectedItemId('');
+        setEmailViewUrl('');
+        setEmailViewLabel('');
+      } else {
+        setWaSelectedItemId('');
+        setWaViewUrl('');
+        setWaViewLabel('');
+      }
       return;
     }
+
+    const url = buildContentViewUrl(type, chosen.id);
     if (target === 'email') {
-      setEmailSubject(latest.title);
-      setEmailBody(
-        `${latest.description}\n\n— চিরকুমার সংঘ বাংলাদেশ`,
-      );
-      showToast('সর্বশেষ নোটিশ থেকে ইমেইল পূরণ হয়েছে', 'info');
+      setEmailSelectedItemId(chosen.id);
+      setEmailSubject(chosen.title);
+      setEmailBody(chosen.body);
+      setEmailViewUrl(url);
+      setEmailViewLabel(`${typeName}: ${chosen.title}`);
+      showToast(`${typeName} এবং View লিংক ইমেইলে যুক্ত হয়েছে`, 'info');
     } else {
-      setWaMessage(
-        `আসসালামু আলাইকুম {name} ভাই,\n*${latest.title}*\n\n${latest.description}\n\n— চিরকুমার সংঘ বাংলাদেশ`,
-      );
-      showToast('সর্বশেষ নোটিশ থেকে হোয়াটসঅ্যাপ বার্তা পূরণ হয়েছে', 'info');
+      setWaSelectedItemId(chosen.id);
+      setWaMessage(`আসসালামু আলাইকুম {name} ভাই,\n*${chosen.title}*\n\n${chosen.body}`);
+      setWaViewUrl(url);
+      setWaViewLabel(`${typeName}: ${chosen.title}`);
+      showToast(`${typeName} এবং View লিংক হোয়াটসঅ্যাপে যুক্ত হয়েছে`, 'info');
     }
   };
 
@@ -331,6 +413,7 @@ export function AdminBulkNoticePanel() {
         body: JSON.stringify({
           subject: emailSubject.trim(),
           message: emailBody.trim(),
+          viewUrl: emailViewUrl || undefined,
           memberIds: selectedEmailRecipients.map((r) => r.member.id),
         }),
       });
@@ -380,6 +463,7 @@ export function AdminBulkNoticePanel() {
           body: JSON.stringify({
             mode: waMode,
             message: waMessage.trim(),
+            viewUrl: waViewUrl || undefined,
             templateName: waTemplateName.trim(),
             templateLang: waTemplateLang.trim(),
             memberIds: batch.map((b) => b.member.id),
@@ -464,9 +548,15 @@ export function AdminBulkNoticePanel() {
       : null;
 
   const buildWaUrl = (waDigits: string, member: Member) => {
-    const text = personalizeText(waMessage.trim() || 'আসসালামু আলাইকুম {name} ভাই', member);
+    const text = appendOfficialFooter(
+      personalizeText(waMessage.trim() || 'আসসালামু আলাইকুম {name} ভাই', member),
+      waViewUrl || undefined,
+    );
     return `https://wa.me/${waDigits}?text=${encodeURIComponent(text)}`;
   };
+
+  const emailPickerItems = getSelectableContentItems(emailSourceType);
+  const waPickerItems = getSelectableContentItems(waSourceType);
 
   return (
     <div className="space-y-6">
@@ -544,24 +634,102 @@ export function AdminBulkNoticePanel() {
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         {/* 1. Bulk Email Composer */}
         <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Mail className="w-4 h-4 text-blue-700" />
-                <span>একসাথে সবার ইমেইলে মেইল</span>
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                নির্বাচিত প্রাপক: <strong className="text-slate-900">{toBnDigits(selectedEmailRecipients.length)} জন</strong>
-              </p>
+          <div>
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Mail className="w-4 h-4 text-blue-700" />
+              <span>একসাথে সবার ইমেইলে মেইল</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              নির্বাচিত প্রাপক: <strong className="text-slate-900">{toBnDigits(selectedEmailRecipients.length)} জন</strong>
+            </p>
+          </div>
+
+          {/* Content Picker: Notice / Event / News */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                নোটিশ / ইভেন্ট / নিউজ থেকে নির্বাচন করুন
+              </span>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                {(
+                  [
+                    ['notice', 'নোটিশ'],
+                    ['event', 'ইভেন্ট'],
+                    ['news', 'নিউজ'],
+                  ] as const
+                ).map(([type, label]) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => {
+                      setEmailSourceType(type);
+                      setEmailSelectedItemId('');
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                      emailSourceType === type
+                        ? 'bg-blue-700 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => fillFromLatestNotice('email')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer"
+
+            <select
+              value={emailSelectedItemId}
+              onChange={(e) => applySelectedContent('email', emailSourceType, e.target.value)}
+              className="w-full px-3 py-2 min-h-[40px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>সর্বশেষ নোটিশ আনুন</span>
-            </button>
+              <option value="">
+                -- পছন্দমতো{' '}
+                {emailSourceType === 'notice'
+                  ? 'নোটিশ'
+                  : emailSourceType === 'event'
+                    ? 'ইভেন্ট'
+                    : 'নিউজ'}{' '}
+                সিলেক্ট করুন ({toBnDigits(emailPickerItems.length)}টি) --
+              </option>
+              {emailPickerItems.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title} {item.dateLabel ? `(${item.dateLabel})` : ''}
+                </option>
+              ))}
+            </select>
+
+            {emailViewUrl ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-white border border-blue-200 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-medium text-slate-700 truncate">
+                    যুক্ত লিংক: {emailViewLabel}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={emailViewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center px-3 py-1 text-xs font-bold bg-blue-700 text-white rounded-md hover:bg-blue-800"
+                  >
+                    View
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailSelectedItemId('');
+                      setEmailViewUrl('');
+                      setEmailViewLabel('');
+                    }}
+                    title="লিংক বাদ দিন"
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-red-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>বাদ দিন</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-3">
@@ -591,6 +759,15 @@ export function AdminBulkNoticePanel() {
                 placeholder="সদস্যদের উদ্দেশ্যে আপনার নোটিশ বা বার্তা লিখুন..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                প্রতিটি ইমেইলের নিচে স্বয়ংক্রিয়ভাবে{' '}
+                {emailViewUrl ? (
+                  <>
+                    রঙিন <strong className="text-blue-700">View</strong> বাটন,{' '}
+                  </>
+                ) : null}
+                সাইট ও ফেসবুক পেজের লিংক যুক্ত থাকবে।
+              </p>
             </div>
           </div>
 
@@ -678,25 +855,103 @@ export function AdminBulkNoticePanel() {
 
         {/* 2. Bulk WhatsApp Composer */}
         <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-emerald-600" />
-                <span>একসাথে হোয়াটসঅ্যাপ মেসেজ</span>
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                হোয়াটসঅ্যাপ উপযোগী নির্বাচিত নম্বর:{' '}
-                <strong className="text-slate-900">{toBnDigits(selectedWaRecipients.length)} জন</strong>
-              </p>
+          <div>
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-emerald-600" />
+              <span>একসাথে হোয়াটসঅ্যাপ মেসেজ</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              হোয়াটসঅ্যাপ উপযোগী নির্বাচিত নম্বর:{' '}
+              <strong className="text-slate-900">{toBnDigits(selectedWaRecipients.length)} জন</strong>
+            </p>
+          </div>
+
+          {/* Content Picker: Notice / Event / News */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                নোটিশ / ইভেন্ট / নিউজ থেকে নির্বাচন করুন
+              </span>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                {(
+                  [
+                    ['notice', 'নোটিশ'],
+                    ['event', 'ইভেন্ট'],
+                    ['news', 'নিউজ'],
+                  ] as const
+                ).map(([type, label]) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => {
+                      setWaSourceType(type);
+                      setWaSelectedItemId('');
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                      waSourceType === type
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => fillFromLatestNotice('wa')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+
+            <select
+              value={waSelectedItemId}
+              onChange={(e) => applySelectedContent('wa', waSourceType, e.target.value)}
+              className="w-full px-3 py-2 min-h-[40px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>সর্বশেষ নোটিশ আনুন</span>
-            </button>
+              <option value="">
+                -- পছন্দমতো{' '}
+                {waSourceType === 'notice'
+                  ? 'নোটিশ'
+                  : waSourceType === 'event'
+                    ? 'ইভেন্ট'
+                    : 'নিউজ'}{' '}
+                সিলেক্ট করুন ({toBnDigits(waPickerItems.length)}টি) --
+              </option>
+              {waPickerItems.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title} {item.dateLabel ? `(${item.dateLabel})` : ''}
+                </option>
+              ))}
+            </select>
+
+            {waViewUrl ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-white border border-emerald-200 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-medium text-slate-700 truncate">
+                    যুক্ত লিংক: {waViewLabel}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={waViewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center px-3 py-1 text-xs font-bold bg-emerald-600 text-white rounded-md hover:bg-emerald-700"
+                  >
+                    View
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWaSelectedItemId('');
+                      setWaViewUrl('');
+                      setWaViewLabel('');
+                    }}
+                    title="লিংক বাদ দিন"
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-red-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>বাদ দিন</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-3">
@@ -714,6 +969,15 @@ export function AdminBulkNoticePanel() {
                 placeholder="আসসালামু আলাইকুম {name} ভাই..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
               />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                প্রতিটি হোয়াটসঅ্যাপ মেসেজের নিচে স্বয়ংক্রিয়ভাবে{' '}
+                {waViewUrl ? (
+                  <>
+                    <strong className="text-emerald-700">View</strong> লিংক,{' '}
+                  </>
+                ) : null}
+                সাইট ও ফেসবুক পেজের লিংক যুক্ত থাকবে।
+              </p>
             </div>
 
             {channelStatus?.whatsappConfigured ? (
@@ -842,8 +1106,11 @@ export function AdminBulkNoticePanel() {
                   </button>
                 </div>
 
-                <p className="text-xs text-slate-700 bg-white border border-emerald-200 rounded p-2.5 whitespace-pre-line max-h-28 overflow-y-auto">
-                  {personalizeText(waMessage, currentQueueTarget.member)}
+                <p className="text-xs text-slate-700 bg-white border border-emerald-200 rounded p-2.5 whitespace-pre-line max-h-36 overflow-y-auto">
+                  {appendOfficialFooter(
+                    personalizeText(waMessage, currentQueueTarget.member),
+                    waViewUrl || undefined,
+                  )}
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1118,7 +1385,7 @@ export function AdminBulkNoticePanel() {
                           ) : null}
                           {email ? (
                             <a
-                              href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(emailSubject.trim() || 'চিরকুমার সংঘ বাংলাদেশ')}`}
+                              href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(emailSubject.trim() || 'চিরকুমার সংঘ বাংলাদেশ')}&body=${encodeURIComponent(appendOfficialFooter(emailBody, emailViewUrl || undefined))}`}
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
                             >
                               <Mail className="w-3 h-3" />

@@ -2976,6 +2976,8 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
   res.json({ ok: true, heroImages: savedHeroRefs, logoUrl: savedLogoRef });
 });
 
+const CONTACT_FORWARD_EMAIL = 'cirokumarsanghabangladesh@gmail.com';
+
 // Public Contact Messages
 app.post('/api/contact', requireSupabase, rateLimit('contact', 10, 60_000), async (req, res) => {
   const name = cleanText(req.body?.name, 120);
@@ -2996,7 +2998,84 @@ app.post('/api/contact', requireSupabase, rateLimit('contact', 10, 60_000), asyn
     res.status(500).json({ error: 'বার্তা পাঠানো যায়নি' });
     return;
   }
-  res.status(201).json({ ok: true });
+
+  let emailForwarded = false;
+  const env = getBulkChannelEnv();
+  if (env.emailConfigured) {
+    const mailSubject = `ওয়েবসাইট যোগাযোগ বার্তা: ${name}`;
+    const safeName = escapeHtmlAttr(name);
+    const safeEmail = escapeHtmlAttr(email);
+    const safeMsgHtml = message
+      .split(/\r?\n/)
+      .map((line) =>
+        line.trim() ? `<p style="margin:0 0 8px 0;">${escapeHtmlAttr(line)}</p>` : '<br/>',
+      )
+      .join('');
+    const plainText = [
+      'চিরকুমার সংঘ বাংলাদেশ · যোগাযোগ ফর্ম থেকে নতুন বার্তা',
+      `নাম: ${name}`,
+      `ইমেইল: ${email}`,
+      '',
+      'বার্তা:',
+      message,
+    ].join('\n');
+    const htmlBody = `<!doctype html>
+<html lang="bn">
+  <body style="font-family:sans-serif;background:#f8fafc;color:#0f172a;padding:20px;margin:0;">
+    <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
+      <p style="font-size:12px;font-weight:700;color:#1d4ed8;margin:0 0 8px 0;">চিরকুমার সংঘ বাংলাদেশ · যোগাযোগ ফর্ম</p>
+      <h2 style="font-size:18px;margin:0 0 14px 0;color:#0f172a;">নতুন বার্তা এসেছে</h2>
+      <p style="font-size:14px;margin:0 0 6px 0;"><strong>নাম:</strong> ${safeName}</p>
+      <p style="font-size:14px;margin:0 0 16px 0;"><strong>ইমেইল:</strong> <a href="mailto:${safeEmail}" style="color:#1d4ed8;">${safeEmail}</a></p>
+      <div style="font-size:15px;line-height:1.65;color:#1e293b;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;">${safeMsgHtml}</div>
+    </div>
+  </body>
+</html>`;
+
+    try {
+      if (env.emailProvider === 'resend') {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: env.emailFrom,
+            to: [CONTACT_FORWARD_EMAIL],
+            reply_to: email,
+            subject: mailSubject,
+            text: plainText,
+            html: htmlBody,
+          }),
+        });
+        emailForwarded = resp.ok;
+      } else {
+        const transporter = nodemailer.createTransport({
+          host: env.smtpHost,
+          port: env.smtpPort,
+          secure: env.smtpPort === 465,
+          auth: {
+            user: env.smtpUser,
+            pass: env.smtpPass,
+          },
+        });
+        await transporter.sendMail({
+          from: env.emailFrom || env.smtpUser,
+          to: CONTACT_FORWARD_EMAIL,
+          replyTo: email,
+          subject: mailSubject,
+          text: plainText,
+          html: htmlBody,
+        });
+        emailForwarded = true;
+      }
+    } catch (mailErr) {
+      console.error('Contact email forward error:', mailErr);
+    }
+  }
+
+  res.status(201).json({ ok: true, emailForwarded });
 });
 
 app.delete('/api/contact/:id', requireSupabase, requireStaff, async (req, res) => {
@@ -5554,14 +5633,24 @@ app.get('/api/chat/session', requireSupabase, async (req, res) => {
 
 // Visitor Sends Message (creates persistent thread on first message + forwards to Facebook Page)
 app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 60_000), async (req, res) => {
-  const text = cleanText(req.body?.text, 1500);
-  if (!text) {
+  const rawMessageText = cleanText(req.body?.text, 1500);
+  if (!rawMessageText) {
     res.status(400).json({ error: 'অনুগ্রহ করে আপনার বার্তা লিখুন' });
     return;
   }
   const rawToken = cleanText(req.body?.token, 80);
   const incomingName = cleanText(req.body?.name, 80);
   const incomingPhone = cleanText(req.body?.phone, 30);
+  const incomingMemberNo = cleanText(req.body?.memberNo, 40);
+
+  const formattedVisitorName = incomingMemberNo
+    ? incomingName
+      ? `${incomingName} (${incomingMemberNo})`
+      : `সদস্য ${incomingMemberNo}`
+    : incomingName;
+  const text = incomingMemberNo
+    ? `[সদস্য নং: ${incomingMemberNo}]\n${rawMessageText}`.slice(0, 1500)
+    : rawMessageText;
 
   let visitorToken = isValidVisitorToken(rawToken) ? rawToken : '';
   let thread = visitorToken ? await chatFindThreadByTokenHash(hashVisitorToken(visitorToken)) : null;
@@ -5574,7 +5663,7 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
       id: makeId('chat'),
       shortCode,
       visitorTokenHash: hashVisitorToken(visitorToken),
-      visitorName: incomingName || 'অতিথি',
+      visitorName: formattedVisitorName || 'অতিথি',
       visitorPhone: incomingPhone || undefined,
       source: 'website',
       status: 'open',
@@ -5587,8 +5676,8 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
       storage: 'primary',
     };
   } else {
-    if (incomingName && (thread.visitorName === 'অতিথি' || !thread.visitorName)) {
-      thread.visitorName = incomingName;
+    if (formattedVisitorName && (thread.visitorName === 'অতিথি' || !thread.visitorName || incomingMemberNo)) {
+      thread.visitorName = formattedVisitorName;
     }
     if (incomingPhone && !thread.visitorPhone) {
       thread.visitorPhone = incomingPhone;
@@ -6126,11 +6215,21 @@ app.post('/api/admin/chat/threads/:id/link-as-admin', requireSupabase, requireSu
 
 function getBulkChannelEnv() {
   const resendKey = (process.env.RESEND_API_KEY || '').trim();
-  const smtpHost = (process.env.SMTP_HOST || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 465) || 465;
   const smtpUser = (process.env.SMTP_USER || '').trim();
-  const smtpPass = (process.env.SMTP_PASS || '').trim();
-  const emailFrom = (process.env.EMAIL_FROM || smtpUser || '').trim();
+  const explicitSmtpHost = (process.env.SMTP_HOST || '').trim();
+  const smtpHost =
+    explicitSmtpHost ||
+    (/@(?:gmail|googlemail)\.com$/i.test(smtpUser) ? 'smtp.gmail.com' : '');
+  const smtpPort = Number(process.env.SMTP_PORT || 465) || 465;
+  const rawSmtpPass = (process.env.SMTP_PASS || '').trim();
+  const smtpPass = /gmail|googlemail/i.test(smtpHost)
+    ? rawSmtpPass.replace(/\s+/g, '')
+    : rawSmtpPass;
+  const emailFrom = (
+    process.env.EMAIL_FROM ||
+    (smtpUser ? `চিরকুমার সংঘ বাংলাদেশ <${smtpUser}>` : '') ||
+    (resendKey ? 'চিরকুমার সংঘ বাংলাদেশ <onboarding@resend.dev>' : '')
+  ).trim();
   const waToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
   const waPhoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
   const waTemplateName = (process.env.WHATSAPP_TEMPLATE_NAME || '').trim();
@@ -6182,21 +6281,52 @@ function normalizeServerBdPhone(raw: unknown): string | null {
   return null;
 }
 
-function formatBulkEmailHtml(subject: string, message: string): string {
+const OFFICIAL_WEBSITE_URL = 'https://cirokumar.vercel.app';
+const OFFICIAL_FACEBOOK_URL = 'https://www.facebook.com/cirokumarsanghabd';
+const OFFICIAL_MESSAGE_FOOTER = `চিরকুমার সংঘ বাংলাদেশ\nওয়েবসাইট: ${OFFICIAL_WEBSITE_URL}\nফেসবুক পেজ: ${OFFICIAL_FACEBOOK_URL}`;
+
+function hasOfficialFooterUrls(text: string): boolean {
+  return text.includes(OFFICIAL_WEBSITE_URL) && text.includes(OFFICIAL_FACEBOOK_URL);
+}
+
+function appendOfficialFooter(raw: string, viewUrl?: string): string {
+  const safeView =
+    viewUrl && isSafeHttpUrl(viewUrl) && !raw.includes(viewUrl) ? viewUrl.trim() : '';
+  let body = raw.trim();
+  if (safeView) {
+    body = body ? `${body}\n\nView: ${safeView}` : `View: ${safeView}`;
+  }
+  if (hasOfficialFooterUrls(body)) return body;
+  return body ? `${body}\n\n${OFFICIAL_MESSAGE_FOOTER}` : OFFICIAL_MESSAGE_FOOTER;
+}
+
+function formatBulkEmailHtml(subject: string, message: string, viewUrl?: string): string {
   const safeSubject = escapeHtmlAttr(subject);
+  const safeView = viewUrl && isSafeHttpUrl(viewUrl) ? viewUrl.trim() : '';
   const safeParagraphs = message
     .split(/\r?\n/)
     .map((line) => (line.trim() ? `<p style="margin:0 0 10px 0;">${escapeHtmlAttr(line)}</p>` : '<br/>'))
     .join('');
+  const viewButtonHtml = safeView
+    ? `
+      <div style="margin:18px 0 6px 0;">
+        <a href="${escapeHtmlAttr(safeView)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#1d4ed8;color:#ffffff;font-size:14px;font-weight:700;padding:10px 24px;border-radius:8px;text-decoration:none;">View</a>
+      </div>`
+    : '';
+  const footerHtml = hasOfficialFooterUrls(message)
+    ? ''
+    : `
+      <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0 12px 0;" />
+      <p style="font-size:13px;font-weight:700;color:#0f172a;margin:0 0 6px 0;">চিরকুমার সংঘ বাংলাদেশ</p>
+      <p style="font-size:13px;color:#334155;margin:0 0 4px 0;">ওয়েবসাইট: <a href="${OFFICIAL_WEBSITE_URL}" style="color:#1d4ed8;text-decoration:none;">${OFFICIAL_WEBSITE_URL}</a></p>
+      <p style="font-size:13px;color:#334155;margin:0;">ফেসবুক পেজ: <a href="${OFFICIAL_FACEBOOK_URL}" style="color:#1d4ed8;text-decoration:none;">${OFFICIAL_FACEBOOK_URL}</a></p>`;
   return `<!doctype html>
 <html lang="bn">
   <body style="font-family:sans-serif;background:#f8fafc;color:#0f172a;padding:20px;margin:0;">
     <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
       <p style="font-size:12px;font-weight:700;color:#1d4ed8;margin:0 0 8px 0;">চিরকুমার সংঘ বাংলাদেশ · অফিশিয়াল নোটিশ</p>
       <h2 style="font-size:18px;margin:0 0 16px 0;color:#0f172a;">${safeSubject}</h2>
-      <div style="font-size:15px;line-height:1.65;color:#1e293b;">${safeParagraphs}</div>
-      <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0 12px 0;" />
-      <p style="font-size:12px;color:#64748b;margin:0;">চিরকুমার সংঘ বাংলাদেশ</p>
+      <div style="font-size:15px;line-height:1.65;color:#1e293b;">${safeParagraphs}</div>${viewButtonHtml}${footerHtml}
     </div>
   </body>
 </html>`;
@@ -6225,6 +6355,8 @@ app.post('/api/admin/bulk-email', requireSupabase, requireSuperAdmin, async (req
 
   const subject = cleanText(req.body?.subject, 200);
   const message = cleanText(req.body?.message, 10000);
+  const rawViewUrl = cleanText(req.body?.viewUrl, 500);
+  const safeViewUrl = rawViewUrl && isSafeHttpUrl(rawViewUrl) ? rawViewUrl : undefined;
   const sendToAll = Boolean(req.body?.sendToAll);
   const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
   const memberIds: string[] = Array.from(
@@ -6271,7 +6403,8 @@ app.post('/api/admin/bulk-email', requireSupabase, requireSuperAdmin, async (req
     return;
   }
 
-  const html = formatBulkEmailHtml(subject, message);
+  const textWithFooter = appendOfficialFooter(message, safeViewUrl);
+  const html = formatBulkEmailHtml(subject, message, safeViewUrl);
   const batchSize = 40;
   let sentCount = 0;
   let failedCount = 0;
@@ -6292,7 +6425,7 @@ app.post('/api/admin/bulk-email', requireSupabase, requireSuperAdmin, async (req
             to: [env.emailFrom],
             bcc: batch,
             subject,
-            text: message,
+            text: textWithFooter,
             html,
           }),
         });
@@ -6326,7 +6459,7 @@ app.post('/api/admin/bulk-email', requireSupabase, requireSuperAdmin, async (req
           to: env.emailFrom || env.smtpUser,
           bcc: batch,
           subject,
-          text: message,
+          text: textWithFooter,
           html,
         });
         sentCount += batch.length;
@@ -6368,6 +6501,8 @@ app.post('/api/admin/bulk-whatsapp', requireSupabase, requireSuperAdmin, async (
 
   const mode = req.body?.mode === 'template' ? 'template' : 'text';
   const message = cleanText(req.body?.message, 4096);
+  const rawViewUrl = cleanText(req.body?.viewUrl, 500);
+  const safeViewUrl = rawViewUrl && isSafeHttpUrl(rawViewUrl) ? rawViewUrl : undefined;
   const templateName = cleanText(req.body?.templateName, 120) || env.waTemplateName || 'hello_world';
   const templateLang = cleanText(req.body?.templateLang, 20) || 'en_US';
   const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
@@ -6413,9 +6548,12 @@ app.post('/api/admin/bulk-whatsapp', requireSupabase, requireSuperAdmin, async (
       return { memberId, phone: rawPhone, status: 'invalid_number' as WaStatus, detail: 'অবৈধ নম্বর' };
     }
 
-    const personalizedText = message
-      .replace(/\{name\}/gi, String(row?.name || 'ভাই'))
-      .replace(/\{সদস্য\}/g, String(row?.name || 'ভাই'));
+    const personalizedText = appendOfficialFooter(
+      message
+        .replace(/\{name\}/gi, String(row?.name || 'ভাই'))
+        .replace(/\{সদস্য\}/g, String(row?.name || 'ভাই')),
+      safeViewUrl,
+    ).slice(0, 4096);
 
     const payload =
       mode === 'template'
@@ -6434,7 +6572,7 @@ app.post('/api/admin/bulk-whatsapp', requireSupabase, requireSuperAdmin, async (
             to: waDigits,
             type: 'text',
             text: {
-              preview_url: false,
+              preview_url: Boolean(safeViewUrl),
               body: personalizedText,
             },
           };

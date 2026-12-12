@@ -186,11 +186,23 @@ export function LiveChatWidget() {
         void syncSession();
       }
     };
+    const onExternalChatUpdate = () => {
+      const latestToken = loadToken();
+      if (latestToken && latestToken !== token) {
+        setToken(latestToken);
+      }
+      const cached = loadCachedChat();
+      if (cached.thread) setThread(cached.thread);
+      if (cached.messages.length > 0) setMessages(cached.messages);
+      if (latestToken) void syncSession(latestToken);
+    };
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('cksb-chat-updated', onExternalChatUpdate);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('cksb-chat-updated', onExternalChatUpdate);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, [isCloudSynced, open, token, syncSession]);
