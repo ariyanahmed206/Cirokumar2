@@ -15,12 +15,17 @@ export function HeroSlideshowManager() {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    setSlides(state.settings.heroImages || []);
-  }, [state.settings.heroImages]);
+  const serverHeroKey = JSON.stringify(state.settings.heroImages || []);
+  const prevServerHeroKeyRef = useRef(serverHeroKey);
 
-  const isDirty =
-    JSON.stringify(slides) !== JSON.stringify(state.settings.heroImages || []);
+  useEffect(() => {
+    if (prevServerHeroKeyRef.current !== serverHeroKey) {
+      prevServerHeroKeyRef.current = serverHeroKey;
+      setSlides(state.settings.heroImages || []);
+    }
+  }, [serverHeroKey, state.settings.heroImages]);
+
+  const isDirty = JSON.stringify(slides) !== serverHeroKey;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);

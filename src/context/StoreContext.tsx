@@ -1635,6 +1635,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'সেটিংস সংরক্ষণ ব্যর্থ');
           return false;
         }
+        const body = await res.json().catch(() => ({}));
+        const nextSettings: SiteSettings = {
+          ...stateRef.current.settings,
+          ...partial,
+          ...(Array.isArray(body?.heroImages) ? { heroImages: body.heroImages } : {}),
+          ...(typeof body?.logoUrl === 'string' && body.logoUrl ? { logoUrl: body.logoUrl } : {}),
+        };
+        const updatedState: StoreState = {
+          ...stateRef.current,
+          settings: nextSettings,
+        };
+        stateRef.current = updatedState;
+        setState(updatedState);
+        persistPublicCloudCache(updatedState, cloudHasAdmins, null);
         await refreshFromServer();
         return true;
       }
@@ -1644,7 +1658,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [
+      isCloudSynced,
+      authHeaders,
+      refreshFromServer,
+      reportAdminError,
+      persistPublicCloudCache,
+      cloudHasAdmins,
+    ],
   );
 
   const submitContactMessage = useCallback(

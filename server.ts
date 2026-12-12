@@ -588,11 +588,13 @@ interface BinaryMediaEntry {
   contentType?: string;
   externalUrl?: string;
   bytes: number;
+  hash?: string;
   isHiddenMember?: boolean;
 }
 
-const BOOTSTRAP_CACHE_TTL_MS = 300_000;
-const MEDIA_MANIFEST_TTL_MS = 600_000;
+const IS_SERVERLESS = Boolean(process.env.VERCEL);
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 0 : 300_000;
+const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 0 : 600_000;
 const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
@@ -654,6 +656,7 @@ function parseAndCacheRawMedia(
       buf,
       contentType: dataMatch[1],
       bytes: buf.length,
+      hash: shortMediaHash(val),
       isHiddenMember: options?.isHiddenMember,
     };
     putBinaryCache(cacheKey, entry);
@@ -787,7 +790,7 @@ function sendCompressedJson(
 
 async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null> {
   if (!supabase) return null;
-  if (mediaManifestCache && mediaManifestCache.expiresAt > Date.now()) {
+  if (MEDIA_MANIFEST_TTL_MS > 0 && mediaManifestCache && mediaManifestCache.expiresAt > Date.now()) {
     return mediaManifestCache;
   }
   if (mediaWarmupPromise) {
@@ -940,8 +943,10 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
         ...encodedManifest,
         expiresAt: Date.now() + MEDIA_MANIFEST_TTL_MS,
       };
-      mediaManifestCache = entry;
-      if (publicBootstrapCache?.body?.mediaPending && publicBootstrapCache.body.data) {
+      if (MEDIA_MANIFEST_TTL_MS > 0) {
+        mediaManifestCache = entry;
+      }
+      if (BOOTSTRAP_CACHE_TTL_MS > 0 && publicBootstrapCache?.body?.mediaPending && publicBootstrapCache.body.data) {
         const prevBody = publicBootstrapCache.body;
         const prevData = prevBody.data;
         const hydratedBody = {
@@ -1067,12 +1072,13 @@ app.get('/api/bootstrap', async (req, res) => {
 
   if (
     !isStaff &&
+    BOOTSTRAP_CACHE_TTL_MS > 0 &&
     publicBootstrapCache &&
     publicBootstrapCache.expiresAt > Date.now()
   ) {
     const cacheHdr = publicBootstrapCache.body.mediaPending
       ? 'no-store'
-      : 'public, max-age=15, s-maxage=60, stale-while-revalidate=300';
+      : 'public, max-age=0, must-revalidate';
     sendCompressedJson(req, res, publicBootstrapCache.body, cacheHdr, publicBootstrapCache);
     return;
   }
@@ -1140,7 +1146,7 @@ app.get('/api/bootstrap', async (req, res) => {
       supabase.from('payments').select('id, label, number, type, accent_hex'),
       supabase
         .from('site_settings')
-        .select('id, app_download_url, facebook_url, designer_credit')
+        .select('id, app_download_url, facebook_url, designer_credit, logo_url, hero_images')
         .eq('id', 1)
         .maybeSingle(),
       loadSiteExtras(),
@@ -1204,11 +1210,11 @@ app.get('/api/bootstrap', async (req, res) => {
     }
 
     const warmManifest =
-      mediaManifestCache && mediaManifestCache.expiresAt > Date.now()
+      MEDIA_MANIFEST_TTL_MS > 0 && mediaManifestCache && mediaManifestCache.expiresAt > Date.now()
         ? mediaManifestCache
         : null;
     const mediaPending = !warmManifest;
-    if (mediaPending) {
+    if (mediaPending && !IS_SERVERLESS) {
       void warmMediaManifestCache().catch(() => undefined);
     }
 
@@ -1220,8 +1226,26 @@ app.get('/api/bootstrap', async (req, res) => {
     const eventImgMap = warmManifest ? warmManifest.publicManifest.events : {};
     const noticeImgMap = warmManifest ? warmManifest.publicManifest.notices : {};
     const newsImgMap = warmManifest ? warmManifest.publicManifest.news : {};
-    const heroImages = warmManifest?.publicManifest.settings.heroImages || [];
-    const logoUrl = warmManifest?.publicManifest.settings.logoUrl;
+
+    const rawBootHeroList = Array.isArray((settingsRes.data as Record<string, any> | null)?.hero_images)
+      ? ((settingsRes.data as Record<string, any>).hero_images as unknown[]).filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        )
+      : [];
+    const directHeroImages = rawBootHeroList
+      .map((img, idx) => {
+        parseAndCacheRawMedia(`hero:${idx}`, img);
+        return toMediaRef(img, `/api/media/hero/${idx}`);
+      })
+      .filter((img): img is string => Boolean(img));
+    const rawBootLogo = (settingsRes.data as Record<string, any> | null)?.logo_url;
+    if (typeof rawBootLogo === 'string' && rawBootLogo.trim()) {
+      parseAndCacheRawMedia('logo', rawBootLogo);
+    }
+    const directLogoUrl = toMediaRef(rawBootLogo, '/api/media/logo');
+
+    const heroImages = warmManifest?.publicManifest.settings.heroImages || directHeroImages;
+    const logoUrl = warmManifest?.publicManifest.settings.logoUrl || directLogoUrl;
 
     const hasAdmins = Boolean(ENV_ADMIN_PASSWORD) || (adminsCountRes.count ?? 0) > 0;
 
@@ -1343,12 +1367,14 @@ app.get('/api/bootstrap', async (req, res) => {
         ...encoded,
         expiresAt: Date.now() + BOOTSTRAP_CACHE_TTL_MS,
       };
-      publicBootstrapCache = cacheEntry;
+      if (BOOTSTRAP_CACHE_TTL_MS > 0) {
+        publicBootstrapCache = cacheEntry;
+      }
       sendCompressedJson(
         req,
         res,
         payload,
-        mediaPending ? 'no-store' : 'public, max-age=15, s-maxage=60, stale-while-revalidate=300',
+        mediaPending ? 'no-store' : 'public, max-age=0, must-revalidate',
         cacheEntry,
       );
       return;
@@ -1381,7 +1407,7 @@ app.get('/api/media-manifest', async (req, res) => {
       req,
       res,
       entry.publicManifest,
-      'public, max-age=30, s-maxage=120, stale-while-revalidate=300',
+      'public, max-age=0, must-revalidate',
       entry,
     );
     return;
@@ -1435,9 +1461,10 @@ function sendBinaryMedia(
 app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
   const id = cleanText(req.params.id, 80);
   const cacheKey = `member:${id}`;
-  const hasV = Boolean(req.query.v);
+  const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const hasV = Boolean(vParam);
   const cached = getBinaryCache(cacheKey);
-  if (cached) {
+  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
     if (cached.isHiddenMember) {
       const staff = await resolveStaffSession(req);
       if (!staff) {
@@ -1475,9 +1502,12 @@ app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
     return;
   }
   const cacheKey = `hero:${idx}`;
-  const hasV = Boolean(req.query.v);
+  const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const hasV = Boolean(vParam);
   const cached = getBinaryCache(cacheKey);
-  if (cached && serveBinaryEntry(res, cached, hasV)) return;
+  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
+    if (serveBinaryEntry(res, cached, hasV)) return;
+  }
 
   const { data } = await supabase!
     .from('site_settings')
@@ -1490,9 +1520,12 @@ app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
 
 app.get('/api/media/logo', requireSupabase, async (req, res) => {
   const cacheKey = 'logo';
-  const hasV = Boolean(req.query.v);
+  const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const hasV = Boolean(vParam);
   const cached = getBinaryCache(cacheKey);
-  if (cached && serveBinaryEntry(res, cached, hasV)) return;
+  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
+    if (serveBinaryEntry(res, cached, hasV)) return;
+  }
 
   const { data } = await supabase!
     .from('site_settings')
@@ -1513,9 +1546,12 @@ app.get('/api/media/:type/:id/:idx', requireSupabase, async (req, res) => {
     return;
   }
   const cacheKey = `${type}:${id}:${idx}`;
-  const hasV = Boolean(req.query.v);
+  const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const hasV = Boolean(vParam);
   const cached = getBinaryCache(cacheKey);
-  if (cached && serveBinaryEntry(res, cached, hasV)) return;
+  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
+    if (serveBinaryEntry(res, cached, hasV)) return;
+  }
 
   let { data, error } = await supabase!
     .from(table)
@@ -2927,7 +2963,17 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
   }
 
   invalidateBootstrapCache();
-  res.json({ ok: true });
+  const finalHeroes = Array.isArray(updates.hero_images)
+    ? updates.hero_images
+    : existingHeroes;
+  const savedHeroRefs = finalHeroes
+    .filter((img: unknown): img is string => typeof img === 'string' && img.trim().length > 0)
+    .map((img: string, idx: number) => toMediaRef(img, `/api/media/hero/${idx}`))
+    .filter((img: string | undefined): img is string => Boolean(img));
+  const finalLogo =
+    updates.logo_url !== undefined ? updates.logo_url : existingSettings?.logo_url;
+  const savedLogoRef = toMediaRef(finalLogo, '/api/media/logo');
+  res.json({ ok: true, heroImages: savedHeroRefs, logoUrl: savedLogoRef });
 });
 
 // Public Contact Messages
