@@ -29,14 +29,16 @@ if (typeof window !== 'undefined') {
     } catch {
       // ignore storage errors
     }
+    window.dispatchEvent(new Event('cksb:pwa-prompt-ready'));
   });
   window.addEventListener('appinstalled', () => {
     window.__pwaInstallPrompt = null;
     try {
-      localStorage.setItem('ckb_pwa_installed', '1');
+      localStorage.removeItem('ckb_pwa_installed');
     } catch {
       // ignore storage errors
     }
+    window.dispatchEvent(new Event('cksb:pwa-installed'));
   });
 }
 

@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   PlusSquare,
   Share,
   Smartphone,
@@ -20,7 +21,15 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'header',
   className = '',
 }) => {
-  const { isInstallable, isInstalled, isIOS, iosBrowser, install } = usePWAInstall();
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    isAndroid,
+    isInAppBrowser,
+    iosBrowser,
+    install,
+  } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
@@ -29,20 +38,25 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const handleClick = async () => {
     if (isInstallable) {
       await install();
-    } else {
-      setShowGuide(true);
+      return;
     }
+    setShowGuide(true);
   };
 
   const handleCopySiteUrl = async () => {
     try {
-      await navigator.clipboard?.writeText(window.location.origin);
+      await navigator.clipboard?.writeText(window.location.href);
       setCopiedUrl(true);
       window.setTimeout(() => setCopiedUrl(false), 2500);
     } catch {
       // ignore clipboard errors
     }
   };
+
+  const androidChromeIntentUrl =
+    typeof window !== 'undefined'
+      ? `intent://${window.location.host}${window.location.pathname}${window.location.search}#Intent;scheme=https;package=com.android.chrome;end`
+      : '#';
 
   const buttonClasses =
     variant === 'header'
@@ -100,13 +114,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             {isIOS ? (
               <div className="mt-4 space-y-4">
                 <p className="text-xs leading-relaxed text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
-                  আইফোনে অ্যাপল সরাসরি অটো ডাউনলোড পপআপ দেয় না — নিচের সহজ ধাপে অ্যাপটি ফোনের হোম স্ক্রিনে সেভ করুন।
+                  অ্যাপল (iOS) নিরাপত্তার কারণে আইফোনের কোনো ব্রাউজার থেকেই ওয়েবসাইটের বাটনে এক ক্লিকে অটো ইনস্টল অনুমোদন দেয় না — নিচের ৩ সেকেন্ডের ধাপে হোম স্ক্রিনে অ্যাপ সেভ করুন।
                 </p>
 
-                {iosBrowser === 'inapp' || iosBrowser === 'other' ? (
+                {iosBrowser === 'inapp' ? (
                   <div className="space-y-3">
                     <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 leading-relaxed">
-                      আপনি এখন ফেসবুক, মেসেঞ্জার বা ইন-অ্যাপ ব্রাউজারে আছেন। এখান থেকে আইফোনে হোম স্ক্রিনে যোগ করা যায় না — প্রথমে <strong>Safari</strong>-তে খুলুন।
+                      আপনি এখন ফেসবুক, মেসেঞ্জার বা ইন-অ্যাপ ব্রাউজারে আছেন। এখান থেকে আইফোনে হোম স্ক্রিনে যোগ করা যায় না — প্রথমে <strong>Safari</strong> বা <strong>Chrome</strong>-এ খুলুন।
                     </div>
                     <ol className="space-y-2.5 text-sm text-slate-700">
                       <li className="flex items-start gap-2.5">
@@ -115,7 +129,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                         </span>
                         <span>
                           নিচের বা উপরের <strong>•••</strong> / Safari আইকনে ট্যাপ করে{' '}
-                          <strong>Open in Safari</strong> নির্বাচন করুন (অথবা নিচের লিংক কপি করে Safari-তে খুলুন)।
+                          <strong>Open in Safari</strong> দিন (অথবা নিচের লিংক কপি করুন)।
                         </span>
                       </li>
                       <li className="flex items-start gap-2.5">
@@ -123,7 +137,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                           ২
                         </span>
                         <span>
-                          Safari-তে নিচের{' '}
+                          ব্রাউজারের{' '}
                           <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
                             <Share className="h-3.5 w-3.5 text-blue-700" /> Share
                           </span>{' '}
@@ -175,7 +189,34 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                         ৩
                       </span>
                       <span>
-                        উপরের ডানদিকে <strong className="text-slate-900">Add</strong> বাটনে চাপ দিন (অপশন না দেখা গেলে Safari ব্রাউজারে খুলুন)।
+                        উপরের ডানদিকে <strong className="text-slate-900">Add</strong> বাটনে চাপ দিন — অ্যাপটি হোম স্ক্রিনে চলে আসবে।
+                      </span>
+                    </li>
+                  </ol>
+                ) : iosBrowser === 'firefox' ? (
+                  <ol className="space-y-3 text-sm text-slate-700">
+                    <li className="flex items-start gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold text-white">
+                        ১
+                      </span>
+                      <span>
+                        নিচের ডানদিকে মেনু (<strong>☰</strong>) বা অ্যাড্রেস বারের{' '}
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
+                          <Share className="h-3.5 w-3.5 text-blue-700" /> Share
+                        </span>{' '}
+                        আইকনে ট্যাপ করুন।
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold text-white">
+                        ২
+                      </span>
+                      <span>
+                        নিচে{' '}
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
+                          <PlusSquare className="h-3.5 w-3.5 text-blue-700" /> Add to Home Screen
+                        </span>{' '}
+                        → <strong>Add</strong> চাপুন (অপশন না দেখালে Safari-তে খুলুন)।
                       </span>
                     </li>
                   </ol>
@@ -186,11 +227,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                         ১
                       </span>
                       <span>
-                        Safari ব্রাউজারের নিচে মাঝখানে{' '}
+                        ব্রাউজারের{' '}
                         <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
                           <Share className="h-3.5 w-3.5 text-blue-700" /> Share
                         </span>{' '}
-                        বাটনে ট্যাপ করুন।
+                        বাটনে ট্যাপ করুন (Safari-তে নিচে মাঝখানে থাকে)।
                       </span>
                     </li>
                     <li className="flex items-start gap-3">
@@ -216,32 +257,58 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </ol>
                 )}
               </div>
+            ) : isAndroid && isInAppBrowser ? (
+              <div className="mt-4 space-y-3">
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 leading-relaxed">
+                  আপনি এখন ফেসবুক, মেসেঞ্জার বা ইন-অ্যাপ ব্রাউজারে আছেন। সরাসরি Chrome-এ খুললে কোনো আলাদা পার্মিশন ছাড়াই এক ক্লিকে অ্যাপ ইনস্টল হবে।
+                </div>
+                <a
+                  href={androidChromeIntentUrl}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 transition"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span>Chrome ব্রাউজারে খুলুন</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleCopySiteUrl}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                >
+                  {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedUrl ? 'লিংক কপি হয়েছে' : 'ওয়েবসাইট লিংক কপি করুন'}</span>
+                </button>
+              </div>
             ) : (
-              <ol className="mt-5 space-y-3 text-sm text-slate-700">
-                <li className="flex items-start gap-3">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold text-white">
-                    ১
-                  </span>
-                  <span>
-                    Chrome বা Edge ব্রাউজারের উপরের মেনু (<strong>⋮</strong>) বা অ্যাড্রেস বারের ইনস্টল আইকনে ক্লিক করুন।
-                  </span>
-                </li>
-                <li className="flex items-start gap-3">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold text-white">
-                    ২
-                  </span>
-                  <span>
-                    <strong className="text-slate-900">Install app</strong> বা{' '}
-                    <strong className="text-slate-900">Add to Home screen</strong> চাপুন।
-                  </span>
-                </li>
-              </ol>
+              <div className="mt-4 space-y-3">
+                <p className="text-xs leading-relaxed text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  এটি কোনো APK ফাইল নয় — তাই ফোনের স্টোরেজ বা Unknown Apps পার্মিশন ছাড়াই ব্রাউজার থেকে সরাসরি ইনস্টল হয়।
+                </p>
+                <ol className="space-y-3 text-sm text-slate-700">
+                  <li className="flex items-start gap-3">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold text-white">
+                      ১
+                    </span>
+                    <span>
+                      Chrome বা Edge ব্রাউজারের উপরের মেনু (<strong>⋮</strong>) বা অ্যাড্রেস বারের ইনস্টল আইকনে ক্লিক করুন।
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-3">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold text-white">
+                      ২
+                    </span>
+                    <span>
+                      <strong className="text-slate-900">Install app</strong> বা{' '}
+                      <strong className="text-slate-900">Add to Home screen</strong> চাপুন।
+                    </span>
+                  </li>
+                </ol>
+              </div>
             )}
 
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="mt-6 w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 cursor-pointer"
+              className="mt-6 w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 cursor-pointer"
             >
               বুঝেছি
             </button>

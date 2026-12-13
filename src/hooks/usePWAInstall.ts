@@ -11,7 +11,7 @@ declare global {
   }
 }
 
-const INSTALLED_FLAG_KEY = 'ckb_pwa_installed';
+export type IOSBrowserKind = 'safari' | 'chrome' | 'edge' | 'firefox' | 'inapp' | 'other';
 
 function detectIsIOS(): boolean {
   if (typeof window === 'undefined') return false;
@@ -22,15 +22,27 @@ function detectIsIOS(): boolean {
   );
 }
 
-function detectIOSBrowser(): 'safari' | 'chrome' | 'edge' | 'inapp' | 'other' {
+function detectIsAndroid(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /Android/i.test(window.navigator.userAgent || '');
+}
+
+function detectIsInAppBrowser(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent || '';
+  return /FBAN|FBAV|FB_IAB|FBIOS|Messenger|Instagram|WhatsApp|Line\/|MicroMessenger|BytedanceWebview|musical_ly|TikTok|Snapchat|wv\)/i.test(
+    ua,
+  );
+}
+
+function detectIOSBrowser(): IOSBrowserKind {
   if (typeof window === 'undefined') return 'safari';
   const ua = window.navigator.userAgent || '';
-  if (/FBAN|FBAV|Messenger|Instagram|WhatsApp|Line\/|MicroMessenger/i.test(ua)) {
-    return 'inapp';
-  }
+  if (detectIsInAppBrowser()) return 'inapp';
   if (/CriOS/i.test(ua)) return 'chrome';
   if (/EdgiOS/i.test(ua)) return 'edge';
-  if (/FxiOS/i.test(ua)) return 'other';
+  if (/FxiOS/i.test(ua)) return 'firefox';
+  if (/OPiOS|DuckDuckGo|Brave/i.test(ua)) return 'other';
   if (/Safari/i.test(ua)) return 'safari';
   return 'inapp';
 }
@@ -46,59 +58,38 @@ function isRunningStandalone(): boolean {
   );
 }
 
-function readPersistedInstalled(): boolean {
-  try {
-    return localStorage.getItem(INSTALLED_FLAG_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writePersistedInstalled(installed: boolean) {
-  try {
-    if (installed) {
-      localStorage.setItem(INSTALLED_FLAG_KEY, '1');
-    } else {
-      localStorage.removeItem(INSTALLED_FLAG_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
-
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
     typeof window !== 'undefined' ? window.__pwaInstallPrompt ?? null : null,
   );
   const [isIOS, setIsIOS] = useState<boolean>(() => detectIsIOS());
-  const [iosBrowser, setIosBrowser] = useState<'safari' | 'chrome' | 'edge' | 'inapp' | 'other'>(
-    () => detectIOSBrowser(),
-  );
+  const [isAndroid, setIsAndroid] = useState<boolean>(() => detectIsAndroid());
+  const [isInAppBrowser, setIsInAppBrowser] = useState<boolean>(() => detectIsInAppBrowser());
+  const [iosBrowser, setIosBrowser] = useState<IOSBrowserKind>(() => detectIOSBrowser());
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    // On iOS, never suppress the install prompt using cached localStorage state —
-    // only hide when actually running inside the installed Home Screen app (standalone).
-    if (detectIsIOS()) return isRunningStandalone();
-    if (window.__pwaInstallPrompt) return false;
-    return isRunningStandalone() || readPersistedInstalled();
+    return isRunningStandalone();
   });
 
   useEffect(() => {
     const iosDevice = detectIsIOS();
     setIsIOS(iosDevice);
+    setIsAndroid(detectIsAndroid());
+    setIsInAppBrowser(detectIsInAppBrowser());
     setIosBrowser(detectIOSBrowser());
+
+    try {
+      localStorage.removeItem('ckb_pwa_installed');
+    } catch {
+      // ignore storage errors
+    }
 
     if (isRunningStandalone()) {
       setIsInstalled(true);
       return;
     }
 
-    if (iosDevice) {
-      // Clear stale persisted installed flag when opened in mobile iOS browser
-      writePersistedInstalled(false);
-      setIsInstalled(false);
-    } else {
-      // Check installed related apps on supporting browsers (e.g. Android Chrome)
+    if (!iosDevice) {
       const navWithApps = navigator as Navigator & {
         getInstalledRelatedApps?: () => Promise<Array<{ platform?: string; url?: string; id?: string }>>;
       };
@@ -106,8 +97,7 @@ export function usePWAInstall() {
         navWithApps
           .getInstalledRelatedApps()
           .then((apps) => {
-            if (Array.isArray(apps) && apps.length > 0) {
-              writePersistedInstalled(true);
+            if (Array.isArray(apps) && apps.length > 0 && !window.__pwaInstallPrompt) {
               setIsInstalled(true);
             }
           })
@@ -117,18 +107,23 @@ export function usePWAInstall() {
       }
     }
 
+    const syncFromGlobalPrompt = () => {
+      if (window.__pwaInstallPrompt) {
+        setIsInstalled(false);
+        setDeferredPrompt(window.__pwaInstallPrompt);
+      }
+    };
+
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
       const promptEvent = e as BeforeInstallPromptEvent;
       window.__pwaInstallPrompt = promptEvent;
-      writePersistedInstalled(false);
       setIsInstalled(false);
       setDeferredPrompt(promptEvent);
     };
 
     const handleAppInstalled = () => {
       window.__pwaInstallPrompt = null;
-      writePersistedInstalled(true);
       setDeferredPrompt(null);
       setIsInstalled(true);
     };
@@ -140,13 +135,18 @@ export function usePWAInstall() {
       }
     };
 
+    syncFromGlobalPrompt();
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('cksb:pwa-prompt-ready', syncFromGlobalPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
+    window.addEventListener('cksb:pwa-installed', handleAppInstalled);
     mediaQuery.addEventListener?.('change', handleDisplayModeChange);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('cksb:pwa-prompt-ready', syncFromGlobalPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('cksb:pwa-installed', handleAppInstalled);
       mediaQuery.removeEventListener?.('change', handleDisplayModeChange);
     };
   }, []);
@@ -158,9 +158,9 @@ export function usePWAInstall() {
     const { outcome } = await promptEvent.userChoice;
     if (outcome === 'accepted') {
       window.__pwaInstallPrompt = null;
-      writePersistedInstalled(true);
       setDeferredPrompt(null);
       setIsInstalled(true);
+      window.dispatchEvent(new Event('cksb:pwa-installed'));
       return true;
     }
     return false;
@@ -170,6 +170,8 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isAndroid,
+    isInAppBrowser,
     iosBrowser,
     install,
   };
