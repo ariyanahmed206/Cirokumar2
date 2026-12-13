@@ -81,9 +81,9 @@ const TABS: {
   adminOnly?: boolean;
 }[] = [
   { id: 'members', label: 'সদস্য ব্যবস্থাপনা', icon: Users },
-  { id: 'edits', label: 'সংশোধন', icon: UserCheck, adminOnly: true },
+  { id: 'edits', label: 'সংশোধন', icon: UserCheck },
   { id: 'live_chat', label: 'লাইভ চ্যাট', icon: MessageCircle },
-  { id: 'bulk_notice', label: 'বাল্ক নোটিশ', icon: Send, adminOnly: true },
+  { id: 'bulk_notice', label: 'বাল্ক নোটিশ', icon: Send },
   { id: 'notices', label: 'নোটিশ ব্যবস্থাপনা', icon: FileText },
   { id: 'events', label: 'ইভেন্ট ব্যবস্থাপনা', icon: Calendar },
   { id: 'news', label: 'নিউজ ব্যবস্থাপনা', icon: Newspaper },
@@ -758,12 +758,20 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
         {/* Top bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
           <div>
-            <p className="text-xs font-medium text-blue-700">
-              লগইনকৃত: {currentAdmin} · {isSuperAdmin ? 'এডমিন' : 'মডারেটর'}
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-              {isSuperAdmin ? 'এডমিন ড্যাশবোর্ড' : 'মডারেটর ড্যাশবোর্ড'}
-            </h1>
+            {isSuperAdmin ? (
+              <>
+                <p className="text-xs font-medium text-blue-700">
+                  লগইনকৃত: {currentAdmin} · এডমিন
+                </p>
+                <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  এডমিন ড্যাশবোর্ড
+                </h1>
+              </>
+            ) : (
+              <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                {currentAdmin}
+              </h1>
+            )}
           </div>
           <button
             type="button"
@@ -1108,8 +1116,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
               </div>
             ) : null}
 
-            {/* 1.5. Member Self-Edit Approval Requests ("সংশোধন" — Admin only) */}
-            {tab === 'edits' && isSuperAdmin ? <AdminMemberEditsPanel /> : null}
+            {/* 1.5. Member Self-Edit Approval Requests ("সংশোধন" — Admin & Moderator) */}
+            {tab === 'edits' ? <AdminMemberEditsPanel /> : null}
 
             {/* 2. Notices */}
             {tab === 'notices' ? (
@@ -2560,8 +2568,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
               <AdminLiveChatPanel onUnreadChange={setChatUnreadCount} />
             ) : null}
 
-            {/* 6.45. Bulk Notice (Email & WhatsApp) */}
-            {tab === 'bulk_notice' && isSuperAdmin ? <AdminBulkNoticePanel /> : null}
+            {/* 6.45. Bulk Notice (Email & WhatsApp — Admin & Moderator) */}
+            {tab === 'bulk_notice' ? <AdminBulkNoticePanel /> : null}
 
             {/* 6.5. Moderator Activity Log (Admin only) */}
             {tab === 'activities' && isSuperAdmin ? <AdminActivityLog /> : null}

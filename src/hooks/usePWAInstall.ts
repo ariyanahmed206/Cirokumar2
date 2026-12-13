@@ -13,6 +13,28 @@ declare global {
 
 const INSTALLED_FLAG_KEY = 'ckb_pwa_installed';
 
+function detectIsIOS(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function detectIOSBrowser(): 'safari' | 'chrome' | 'edge' | 'inapp' | 'other' {
+  if (typeof window === 'undefined') return 'safari';
+  const ua = window.navigator.userAgent || '';
+  if (/FBAN|FBAV|Messenger|Instagram|WhatsApp|Line\/|MicroMessenger/i.test(ua)) {
+    return 'inapp';
+  }
+  if (/CriOS/i.test(ua)) return 'chrome';
+  if (/EdgiOS/i.test(ua)) return 'edge';
+  if (/FxiOS/i.test(ua)) return 'other';
+  if (/Safari/i.test(ua)) return 'safari';
+  return 'inapp';
+}
+
 function isRunningStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -46,45 +68,54 @@ function writePersistedInstalled(installed: boolean) {
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
-    typeof window !== 'undefined' ? window.__pwaInstallPrompt ?? null : null
+    typeof window !== 'undefined' ? window.__pwaInstallPrompt ?? null : null,
+  );
+  const [isIOS, setIsIOS] = useState<boolean>(() => detectIsIOS());
+  const [iosBrowser, setIosBrowser] = useState<'safari' | 'chrome' | 'edge' | 'inapp' | 'other'>(
+    () => detectIOSBrowser(),
   );
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    // If browser already fired beforeinstallprompt, the app is definitely NOT installed
+    // On iOS, never suppress the install prompt using cached localStorage state —
+    // only hide when actually running inside the installed Home Screen app (standalone).
+    if (detectIsIOS()) return isRunningStandalone();
     if (window.__pwaInstallPrompt) return false;
     return isRunningStandalone() || readPersistedInstalled();
   });
-  const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
+    const iosDevice = detectIsIOS();
+    setIsIOS(iosDevice);
+    setIosBrowser(detectIOSBrowser());
+
     if (isRunningStandalone()) {
       setIsInstalled(true);
       return;
     }
 
-    // Check installed related apps on supporting browsers (e.g. Android Chrome)
-    const navWithApps = navigator as Navigator & {
-      getInstalledRelatedApps?: () => Promise<Array<{ platform?: string; url?: string; id?: string }>>;
-    };
-    if (typeof navWithApps.getInstalledRelatedApps === 'function') {
-      navWithApps
-        .getInstalledRelatedApps()
-        .then((apps) => {
-          if (Array.isArray(apps) && apps.length > 0) {
-            writePersistedInstalled(true);
-            setIsInstalled(true);
-          }
-        })
-        .catch(() => {
-          // ignore unsupported errors
-        });
+    if (iosDevice) {
+      // Clear stale persisted installed flag when opened in mobile iOS browser
+      writePersistedInstalled(false);
+      setIsInstalled(false);
+    } else {
+      // Check installed related apps on supporting browsers (e.g. Android Chrome)
+      const navWithApps = navigator as Navigator & {
+        getInstalledRelatedApps?: () => Promise<Array<{ platform?: string; url?: string; id?: string }>>;
+      };
+      if (typeof navWithApps.getInstalledRelatedApps === 'function') {
+        navWithApps
+          .getInstalledRelatedApps()
+          .then((apps) => {
+            if (Array.isArray(apps) && apps.length > 0) {
+              writePersistedInstalled(true);
+              setIsInstalled(true);
+            }
+          })
+          .catch(() => {
+            // ignore unsupported errors
+          });
+      }
     }
-
-    const ua = window.navigator.userAgent;
-    const isIOSDevice =
-      /iPad|iPhone|iPod/.test(ua) ||
-      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    setIsIOS(isIOSDevice);
 
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -139,13 +170,14 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    iosBrowser,
     install,
   };
 }
 
 export function useOnlineStatus() {
   const [isOnline, setIsOnline] = useState(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
 
   useEffect(() => {

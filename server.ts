@@ -3721,7 +3721,7 @@ app.post(
   },
 );
 
-app.get('/api/admin/member-edit-requests', requireSupabase, requireSuperAdmin, async (_req, res) => {
+app.get('/api/admin/member-edit-requests', requireSupabase, requireStaff, async (_req, res) => {
   const [primaryRes, fallbackRes] = await Promise.all([
     supabase!
       .from('member_edit_requests')
@@ -3753,7 +3753,7 @@ app.get('/api/admin/member-edit-requests', requireSupabase, requireSuperAdmin, a
 app.post(
   '/api/admin/member-edit-requests/:id/approve',
   requireSupabase,
-  requireSuperAdmin,
+  requireStaff,
   async (req, res) => {
     const id = cleanText(req.params.id, 80);
     const adminUsername = res.locals.adminUser as string;
@@ -3817,13 +3817,30 @@ app.post(
     if (proposedData.photoUrl !== undefined) memberUpdates.photo_url = proposedData.photoUrl || null;
 
     if (Object.keys(memberUpdates).length > 0) {
-      const { error: updMemErr } = await supabase!
+      const { data: beforeMember } = await supabase!
+        .from('members')
+        .select('*')
+        .eq('id', memberId)
+        .maybeSingle();
+      const { data: afterMember, error: updMemErr } = await supabase!
         .from('members')
         .update(memberUpdates)
-        .eq('id', memberId);
+        .eq('id', memberId)
+        .select('*')
+        .maybeSingle();
       if (updMemErr) {
         res.status(500).json({ error: 'সদস্যের তথ্য আপডেট করা যায়নি' });
         return;
+      }
+      if (beforeMember && afterMember) {
+        await recordModeratorActivity(res, {
+          action: 'update',
+          entityType: 'member',
+          entityId: memberId,
+          summary: `সদস্য '${beforeMember.name}'-এর সংশোধন আবেদন অনুমোদন করেছেন`,
+          beforeData: beforeMember,
+          afterData: afterMember,
+        });
       }
     }
 
@@ -3860,7 +3877,7 @@ app.post(
 app.post(
   '/api/admin/member-edit-requests/:id/reject',
   requireSupabase,
-  requireSuperAdmin,
+  requireStaff,
   async (req, res) => {
     const id = cleanText(req.params.id, 80);
     const adminUsername = res.locals.adminUser as string;
@@ -6406,7 +6423,7 @@ function formatBulkEmailHtml(subject: string, message: string, viewUrl?: string)
 </html>`;
 }
 
-app.get('/api/admin/bulk-channels', requireSupabase, requireSuperAdmin, (_req, res) => {
+app.get('/api/admin/bulk-channels', requireSupabase, requireStaff, (_req, res) => {
   const env = getBulkChannelEnv();
   res.json({
     emailConfigured: env.emailConfigured,
@@ -6416,7 +6433,7 @@ app.get('/api/admin/bulk-channels', requireSupabase, requireSuperAdmin, (_req, r
   });
 });
 
-app.post('/api/admin/bulk-email', requireSupabase, requireSuperAdmin, async (req, res) => {
+app.post('/api/admin/bulk-email', requireSupabase, requireStaff, async (req, res) => {
   const env = getBulkChannelEnv();
   if (!env.emailConfigured) {
     res.status(400).json({
@@ -6562,7 +6579,7 @@ app.post('/api/admin/bulk-email', requireSupabase, requireSuperAdmin, async (req
   });
 });
 
-app.post('/api/admin/bulk-whatsapp', requireSupabase, requireSuperAdmin, async (req, res) => {
+app.post('/api/admin/bulk-whatsapp', requireSupabase, requireStaff, async (req, res) => {
   const env = getBulkChannelEnv();
   if (!env.whatsappConfigured) {
     res.status(400).json({
@@ -7012,6 +7029,65 @@ app.get('/polls', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+app.get(['/manifest.webmanifest', '/manifest.json'], (_req, res) => {
+  const distManifest = path.resolve(process.cwd(), 'dist', 'manifest.webmanifest');
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  if (fs.existsSync(distManifest)) {
+    res.sendFile(distManifest);
+    return;
+  }
+  res.json({
+    id: '/',
+    name: 'চিরকুমার সংঘ বাংলাদেশ',
+    short_name: 'চিরকুমার',
+    description:
+      'চিরকুমার সংঘ বাংলাদেশ এর অফিসিয়াল ওয়েবসাইট — সদস্য তালিকা, কমিটি, ইভেন্ট ও নোটিশ বোর্ড।',
+    theme_color: '#1d4ed8',
+    background_color: '#ffffff',
+    display: 'standalone',
+    orientation: 'portrait',
+    start_url: '/',
+    scope: '/',
+    lang: 'bn',
+    icons: [
+      {
+        src: '/pwa-192x192.png',
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/pwa-512x512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/pwa-maskable-512x512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+    ],
+  });
+});
+
+app.get(['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'], (_req, res, next) => {
+  const candidates = [
+    path.resolve(process.cwd(), 'dist', 'apple-touch-icon.png'),
+    path.resolve(process.cwd(), 'public', 'apple-touch-icon.png'),
+  ];
+  const found = candidates.find((p) => fs.existsSync(p));
+  if (!found) {
+    next();
+    return;
+  }
+  res.setHeader('Content-Type', 'image/png');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(found);
 });
 
 // Start Vite dev middleware or serve static production build

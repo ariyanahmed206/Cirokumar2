@@ -6,6 +6,7 @@ import { toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 import { LiveChatWidget } from './LiveChatWidget';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { preloadRoute } from '../App';
 
 interface LayoutProps {
@@ -42,8 +43,13 @@ const ALL_NAV_MOBILE = [
 
 export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProps) {
   const { state, currentAdmin, toasts, dismissToast } = useStore();
+  const { isIOS } = usePWAInstall();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
+
+  const showDirectAppDownload =
+    Boolean(state.settings.appDownloadUrl) &&
+    (!isIOS || !/\.apk(\?|$)/i.test(state.settings.appDownloadUrl));
 
   const unreadCount = useMemo(
     () => state.notifications.filter((n) => !n.read).length,
@@ -188,7 +194,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
             <div className="pt-2 border-t border-slate-100">
               <PWAInstallButton variant="mobile" />
             </div>
-            {state.settings.appDownloadUrl ? (
+            {showDirectAppDownload ? (
               <a
                 href={state.settings.appDownloadUrl}
                 target="_blank"
@@ -241,7 +247,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
               </p>
               <div className="pt-2 flex flex-wrap items-center gap-3">
                 <PWAInstallButton variant="footer" />
-                {state.settings.appDownloadUrl ? (
+                {showDirectAppDownload ? (
                   <a
                     href={state.settings.appDownloadUrl}
                     target="_blank"

@@ -154,7 +154,11 @@ export function AdminBulkNoticePanel() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/admin/bulk-channels', { headers: getAuthHeaders() })
+    fetch('/api/admin/bulk-channels', {
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      cache: 'no-store',
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: ChannelStatus | null) => {
         if (!cancelled && data) {
@@ -410,6 +414,8 @@ export function AdminBulkNoticePanel() {
           'Content-Type': 'application/json',
           ...getAuthHeaders(),
         },
+        credentials: 'include',
+        cache: 'no-store',
         body: JSON.stringify({
           subject: emailSubject.trim(),
           message: emailBody.trim(),
@@ -460,6 +466,8 @@ export function AdminBulkNoticePanel() {
             'Content-Type': 'application/json',
             ...getAuthHeaders(),
           },
+          credentials: 'include',
+          cache: 'no-store',
           body: JSON.stringify({
             mode: waMode,
             message: waMessage.trim(),

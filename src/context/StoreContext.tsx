@@ -2096,7 +2096,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshMemberEditRequests = useCallback(async () => {
-    if (!currentAdmin || currentRole !== 'admin') {
+    if (!currentAdmin) {
       setMemberEditRequests([]);
       return;
     }
@@ -2118,7 +2118,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     setMemberEditRequests(state.memberEditRequests || []);
-  }, [currentAdmin, currentRole, isCloudSynced, state.memberEditRequests]);
+  }, [currentAdmin, isCloudSynced, state.memberEditRequests]);
 
   const submitMemberEditRequest = useCallback(
     async (
@@ -2245,12 +2245,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshMemberEditRequests, currentAdmin],
   );
 
-  // Auto-load staff accounts, moderator activities & member edit requests when a super admin signs in
+  // Auto-load staff accounts, moderator activities (admin only) & member edit requests (admin + moderator)
   useEffect(() => {
-    if (currentAdmin && currentRole === 'admin') {
-      refreshStaffAccounts();
-      refreshModeratorActivities();
+    if (currentAdmin) {
       refreshMemberEditRequests();
+      if (currentRole === 'admin') {
+        refreshStaffAccounts();
+        refreshModeratorActivities();
+      }
     }
   }, [currentAdmin, currentRole, refreshStaffAccounts, refreshModeratorActivities, refreshMemberEditRequests]);
 
