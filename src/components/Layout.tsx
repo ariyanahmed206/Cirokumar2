@@ -1,5 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ArrowUp, Bell, CheckCircle2, Download, Menu, X, AlertCircle, Info } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowUp,
+  Bell,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  Download,
+  Droplets,
+  FileText,
+  HeartHandshake,
+  Home,
+  Info,
+  Mail,
+  Menu,
+  Newspaper,
+  ShieldCheck,
+  UserPlus,
+  Users,
+  UsersRound,
+  Vote,
+  X,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { toBnDigits } from '../utils/bengali';
@@ -19,32 +42,53 @@ interface LayoutProps {
 const PRIMARY_NAV = [
   { label: 'হোম', path: '/' },
   { label: 'সদস্য', path: '/members' },
+  { label: 'রক্ত সন্ধান', path: '/blood-search' },
+  { label: 'গঠনতন্ত্র', path: '/constitution' },
   { label: 'কমিটি', path: '/committees' },
-  { label: 'ইভেন্ট', path: '/events' },
   { label: 'নোটিশ', path: '/notices' },
-  { label: 'নিউজ', path: '/news' },
   { label: 'ভোট', path: '/polls' },
 ];
 
-const ALL_NAV_MOBILE = [
-  { label: 'হোম', path: '/' },
-  { label: 'নিউজ', path: '/news' },
-  { label: 'সদস্য প্রোফাইল', path: '/members' },
-  { label: 'ভোট ও মতামত', path: '/polls' },
-  { label: 'বায়োডাটা জমা দিন', path: '/biodata' },
-  { label: 'কমিটি', path: '/committees' },
-  { label: 'ইভেন্ট', path: '/events' },
-  { label: 'নোটিশ বোর্ড', path: '/notices' },
-  { label: 'বিজ্ঞপ্তি', path: '/notifications' },
-  { label: 'ডোনেট', path: '/donate' },
-  { label: 'যোগাযোগ', path: '/contact' },
-  { label: 'এডমিন প্যানেল', path: '/admin' },
+interface MenuCardItem {
+  label: string;
+  subtitle: string;
+  path: string;
+  icon: React.ComponentType<{ className?: string }>;
+  accent?: 'red' | 'blue';
+}
+
+const MENU_CARDS: MenuCardItem[] = [
+  { label: 'হোম', subtitle: 'প্রধান পাতা ও সারসংক্ষেপ', path: '/', icon: Home },
+  { label: 'সদস্য প্রোফাইল', subtitle: 'সকল নিবন্ধিত সদস্য', path: '/members', icon: Users },
+  {
+    label: 'জরুরি রক্ত সন্ধান',
+    subtitle: 'রক্তদাতা খুঁজুন ও গ্রুপ যোগ',
+    path: '/blood-search',
+    icon: Droplets,
+    accent: 'red',
+  },
+  {
+    label: 'গঠনতন্ত্র',
+    subtitle: 'কেন্দ্রীয় নীতিমালা ও ধারা',
+    path: '/constitution',
+    icon: BookOpen,
+  },
+  { label: 'বায়োডাটা জমা দিন', subtitle: 'নতুন সদস্য নিবন্ধন', path: '/biodata', icon: UserPlus },
+  { label: 'কমিটি', subtitle: 'কেন্দ্রীয় ও শাখা কমিটি', path: '/committees', icon: UsersRound },
+  { label: 'নোটিশ বোর্ড', subtitle: 'অফিশিয়াল ঘোষণা', path: '/notices', icon: FileText },
+  { label: 'ইভেন্ট ও সভা', subtitle: 'আসন্ন ও পূর্বের অনুষ্ঠান', path: '/events', icon: Calendar },
+  { label: 'নিউজ ও সংবাদ', subtitle: 'সংগঠনের খবর ও আপডেট', path: '/news', icon: Newspaper },
+  { label: 'ভোট ও মতামত', subtitle: 'সদস্য জরিপ ও নির্বাচন', path: '/polls', icon: Vote },
+  { label: 'বিজ্ঞপ্তি', subtitle: 'জরুরি বার্তা ও অ্যালার্ট', path: '/notifications', icon: Bell },
+  { label: 'ডোনেট', subtitle: 'সামাজিক কাজে সহযোগিতা', path: '/donate', icon: HeartHandshake },
+  { label: 'যোগাযোগ', subtitle: 'কার্যালয় ও সরাসরি বার্তা', path: '/contact', icon: Mail },
+  { label: 'এডমিন প্যানেল', subtitle: 'পরিচালনা ও সাইট সেটিংস', path: '/admin', icon: ShieldCheck },
 ];
 
 export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProps) {
   const { state, currentAdmin, toasts, dismissToast } = useStore();
   const { isIOS } = usePWAInstall();
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
   const showDirectAppDownload =
@@ -57,7 +101,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
   );
 
   useEffect(() => {
-    setMobileOpen(false);
+    setMenuOpen(false);
   }, [currentPath]);
 
   useEffect(() => {
@@ -77,6 +121,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
 
   const handleLinkClick = (e: React.MouseEvent, path: string) => {
     e.preventDefault();
+    setMenuOpen(false);
     navigate(path);
   };
 
@@ -84,12 +129,12 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
     <div className="min-h-screen flex flex-col bg-white text-slate-900">
       {/* Strict 1-row, 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200 no-print">
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6 lg:gap-8">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
           {/* Zone 1: Brand wordmark (single link element) */}
           <a
             href="/"
             onClick={(e) => handleLinkClick(e, '/')}
-            className="flex items-center gap-1.5 sm:gap-2.5 text-[14px] sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 rounded"
+            className="flex items-center gap-1.5 sm:gap-2.5 text-[14px] sm:text-base lg:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 rounded"
           >
             <ResilientImage
               src={state.settings.logoUrl || ASSETS.crest}
@@ -102,7 +147,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
           </a>
 
           {/* Zone 2: concise single-line nav links */}
-          <nav aria-label="প্রধান মেনু" className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium">
+          <nav aria-label="প্রধান মেনু" className="hidden lg:flex items-center gap-4 xl:gap-5 text-sm font-medium">
             {PRIMARY_NAV.map((item) => {
               const active = isActive(item.path);
               return (
@@ -125,7 +170,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
             })}
           </nav>
 
-          {/* Zone 3: PWA install (hidden automatically if installed) + desktop bell + primary action + mobile menu */}
+          {/* Zone 3: PWA install + bell + primary CTA + card menu trigger */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <PWAInstallButton variant="header" className="min-h-[36px] sm:min-h-[40px]" />
             <button
@@ -147,64 +192,100 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
               type="button"
               onMouseEnter={() => preloadRoute('/biodata')}
               onClick={() => navigate('/biodata')}
-              className="hidden sm:inline-flex items-center justify-center px-4 py-2 min-h-[40px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex items-center justify-center px-3.5 py-2 min-h-[40px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
             >
               যোগ দিন
             </button>
             <button
               type="button"
-              onClick={() => setMobileOpen((v) => !v)}
-              aria-label={mobileOpen ? 'মেনু বন্ধ করুন' : 'মেনু খুলুন'}
-              aria-expanded={mobileOpen}
-              className="md:hidden inline-flex items-center justify-center w-10 h-10 sm:w-11 sm:h-11 rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-label={menuOpen ? 'মেনু বন্ধ করুন' : 'মেনু খুলুন'}
+              aria-expanded={menuOpen}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 h-10 rounded-lg border text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                menuOpen
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
             >
-              {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              <span className="hidden sm:inline">মেনু</span>
             </button>
           </div>
         </div>
 
-        {/* Mobile navigation drawer */}
-        {mobileOpen ? (
+        {/* Admin-Dashboard-style Card Menu Drawer */}
+        {menuOpen ? (
           <nav
-            aria-label="মোবাইল মেনু"
-            className="md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1 max-h-[80vh] overflow-y-auto"
+            aria-label="সাইট মেনু কার্ডসমূহ"
+            className="border-t border-slate-200 bg-slate-50/95 backdrop-blur-sm max-h-[82vh] overflow-y-auto"
           >
-            {ALL_NAV_MOBILE.map((item) => {
-              const active = isActive(item.path);
-              return (
-                <a
-                  key={item.path}
-                  href={item.path}
-                  onClick={(e) => handleLinkClick(e, item.path)}
-                  className={`flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
-                    active
-                      ? 'bg-blue-50 text-blue-700 font-semibold'
-                      : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  {item.path === '/notifications' && unreadCount > 0 ? (
-                    <span className="text-xs font-semibold text-blue-700 tabular-nums">
-                      {toBnDigits(unreadCount)} নতুন
-                    </span>
-                  ) : null}
-                </a>
-              );
-            })}
-            <div className="pt-2 border-t border-slate-100">
-              <PWAInstallButton variant="mobile" />
+            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                {MENU_CARDS.map((item) => {
+                  const Icon = item.icon;
+                  const targetPath =
+                    item.path === '/admin' ? (currentAdmin ? '/admin' : '/admin/login') : item.path;
+                  const active = isActive(item.path);
+                  const isBlood = item.accent === 'red';
+                  return (
+                    <a
+                      key={item.path}
+                      href={targetPath}
+                      onMouseEnter={() => preloadRoute(item.path)}
+                      onTouchStart={() => preloadRoute(item.path)}
+                      onClick={(e) => handleLinkClick(e, targetPath)}
+                      className={`group flex flex-col justify-between gap-2 p-3.5 min-h-[92px] rounded-xl border text-left transition-colors ${
+                        active
+                          ? 'border-blue-600 bg-blue-50/70 text-slate-900'
+                          : 'border-slate-200 bg-white text-slate-900 hover:border-blue-400 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                            isBlood
+                              ? 'bg-red-50 text-red-600 group-hover:bg-red-100'
+                              : active
+                                ? 'bg-blue-700 text-white'
+                                : 'bg-blue-50 text-blue-700 group-hover:bg-blue-100'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        {item.path === '/notifications' && unreadCount > 0 ? (
+                          <span className="text-[11px] font-bold text-red-600 tabular-nums whitespace-nowrap">
+                            {toBnDigits(unreadCount)} নতুন
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs sm:text-sm font-bold leading-snug text-slate-900 truncate">
+                          {item.label}
+                        </p>
+                        <p className="text-[11px] leading-tight text-slate-500 truncate">
+                          {item.subtitle}
+                        </p>
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <PWAInstallButton variant="mobile" />
+                {showDirectAppDownload ? (
+                  <a
+                    href={state.settings.appDownloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg border border-blue-200 bg-white text-xs sm:text-sm font-semibold text-blue-700 hover:bg-blue-50"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>ডাউনলোড অ্যাপ</span>
+                  </a>
+                ) : null}
+              </div>
             </div>
-            {showDirectAppDownload ? (
-              <a
-                href={state.settings.appDownloadUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-medium text-blue-700 hover:bg-blue-50"
-              >
-                <Download className="w-4 h-4" />
-                <span>ডাউনলোড অ্যাপ</span>
-              </a>
-            ) : null}
           </nav>
         ) : null}
       </header>
@@ -270,6 +351,15 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                   </a>
                 </li>
                 <li>
+                  <a
+                    href="/constitution"
+                    onClick={(e) => handleLinkClick(e, '/constitution')}
+                    className="hover:text-slate-900 hover:underline"
+                  >
+                    গঠনতন্ত্র
+                  </a>
+                </li>
+                <li>
                   <a href="/news" onClick={(e) => handleLinkClick(e, '/news')} className="hover:text-slate-900 hover:underline">
                     নিউজ ও সংবাদ
                   </a>
@@ -300,6 +390,15 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
             <div className="md:col-span-4 space-y-3">
               <h2 className="text-sm font-semibold text-slate-900">কার্যক্রম ও সহায়তা</h2>
               <ul className="space-y-2 text-sm">
+                <li>
+                  <a
+                    href="/blood-search"
+                    onClick={(e) => handleLinkClick(e, '/blood-search')}
+                    className="hover:text-slate-900 hover:underline font-medium text-red-700"
+                  >
+                    জরুরি রক্ত সন্ধান
+                  </a>
+                </li>
                 <li>
                   <a href="/biodata" onClick={(e) => handleLinkClick(e, '/biodata')} className="hover:text-slate-900 hover:underline">
                     বায়োডাটা জমা দিন

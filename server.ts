@@ -7,6 +7,23 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as webPush from 'web-push';
 import nodemailer from 'nodemailer';
+import {
+  type BootstrapDeltaResponse,
+  type CollectionDelta,
+  type SyncEntityCollection,
+  hashCommittee,
+  hashContactMessages,
+  hashEvent,
+  hashMember,
+  hashNews,
+  hashNotice,
+  hashNotification,
+  hashPayments,
+  hashPoll,
+  hashSettings,
+  hashesMatch,
+  splitSyncHash,
+} from './src/utils/syncHash.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -472,6 +489,14 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+const ALLOWED_BLOOD_GROUPS = new Set(['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-']);
+
+function cleanBloodGroup(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const normalized = val.trim().toUpperCase().replace(/\s+/g, '');
+  return ALLOWED_BLOOD_GROUPS.has(normalized) ? normalized : undefined;
+}
+
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
 }
@@ -533,12 +558,19 @@ function resolveIncomingImageList(
   return sanitizeImageList(mappedArr, mappedFallback, maxCount);
 }
 
-function mapMemberRow(row: Record<string, any>, isAdmin: boolean, compactMedia = false) {
+function mapMemberRow(
+  row: Record<string, any>,
+  isAdmin: boolean,
+  compactMedia = false,
+  extrasBloodGroups?: Record<string, string>,
+) {
   const photoVisible = Boolean(row.photo_visible);
   const rawPhoto = isAdmin || photoVisible ? row.photo_url || undefined : undefined;
   const photoUrl = compactMedia
     ? toMediaRef(rawPhoto, `/api/media/member/${encodeURIComponent(String(row.id))}`)
     : rawPhoto;
+  const bloodGroup =
+    cleanBloodGroup(row.blood_group) || cleanBloodGroup(extrasBloodGroups?.[String(row.id)]);
   return {
     id: row.id,
     memberNo: row.member_no,
@@ -546,6 +578,7 @@ function mapMemberRow(row: Record<string, any>, isAdmin: boolean, compactMedia =
     age: row.age,
     profession: row.profession,
     area: row.area,
+    bloodGroup,
     education: row.education || undefined,
     phone: row.phone || undefined,
     email: row.email || undefined,
@@ -1033,7 +1066,13 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
   return mediaWarmupPromise;
 }
 
-function mapBootstrapMemberRow(row: Record<string, any>, photoUrl?: string) {
+function mapBootstrapMemberRow(
+  row: Record<string, any>,
+  photoUrl?: string,
+  extrasBloodGroups?: Record<string, string>,
+) {
+  const bloodGroup =
+    cleanBloodGroup(row.blood_group) || cleanBloodGroup(extrasBloodGroups?.[String(row.id)]);
   return {
     id: row.id,
     memberNo: row.member_no,
@@ -1041,6 +1080,7 @@ function mapBootstrapMemberRow(row: Record<string, any>, photoUrl?: string) {
     age: row.age,
     profession: row.profession,
     area: row.area,
+    bloodGroup,
     education: row.education || undefined,
     phone: row.phone || undefined,
     email: row.email || undefined,
@@ -1054,6 +1094,8 @@ function mapBootstrapMemberRow(row: Record<string, any>, photoUrl?: string) {
 
 interface StoredSiteExtras {
   slogans?: string[];
+  constitution?: string;
+  memberBloodGroups?: Record<string, string>;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -1091,18 +1133,59 @@ async function saveSiteExtras(patch: Partial<StoredSiteExtras>): Promise<boolean
     action: 'update',
     entity_type: 'site_config_extra',
     entity_id: 'site_extras',
-    summary: 'Site Slogans & Headline Ticker',
+    summary: 'Site Config Extras',
     after_data: next,
     expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
   });
   return !error;
 }
 
-// Health / bootstrap (text & structure first — zero image blobs queried from DB)
-app.get('/api/bootstrap', async (req, res) => {
+async function saveMemberBloodGroupExtra(memberId: string, bloodGroup: string | null): Promise<boolean> {
+  const current = await loadSiteExtras();
+  const nextMap: Record<string, string> = { ...(current.memberBloodGroups || {}) };
+  if (bloodGroup) {
+    nextMap[memberId] = bloodGroup;
+  } else {
+    delete nextMap[memberId];
+  }
+  return saveSiteExtras({ memberBloodGroups: nextMap });
+}
+
+type BootstrapPayloadBody = {
+  configured: true;
+  hasAdmins: boolean;
+  schemaPending: boolean;
+  mediaPending: boolean;
+  currentAdmin: string | null;
+  currentRole: 'admin' | 'moderator' | null;
+  syncHashes: {
+    settings: string;
+    payments: string;
+    contactMessages?: string;
+  };
+  data: {
+    members: any[];
+    committees: any[];
+    events: any[];
+    notices: any[];
+    news: any[];
+    notifications: any[];
+    polls: any[];
+    payments: any[];
+    contactMessages: any[];
+    settings: Record<string, any>;
+  };
+};
+
+async function resolveBootstrapState(
+  req: Request,
+  res: Response,
+): Promise<
+  | { kind: 'ok'; payload: BootstrapPayloadBody; isStaff: boolean; hasAuthAttempt: boolean; cacheEntry?: BootstrapCacheEntry }
+  | { kind: 'error'; status: number; body: Record<string, unknown> }
+> {
   if (!supabase) {
-    res.json({ configured: false });
-    return;
+    return { kind: 'error', status: 200, body: { configured: false } };
   }
   const resolvedAuth = await resolveStaffSessionWithMeta(req);
   const staffSession = resolvedAuth?.session || null;
@@ -1130,15 +1213,13 @@ app.get('/api/bootstrap', async (req, res) => {
     publicBootstrapCache &&
     publicBootstrapCache.expiresAt > Date.now()
   ) {
-    sendCompressedJson(
-      req,
-      res,
-      publicBootstrapCache.body,
-      'private, no-store',
-      publicBootstrapCache,
-      'Cookie, Authorization, Accept-Encoding',
-    );
-    return;
+    return {
+      kind: 'ok',
+      payload: publicBootstrapCache.body as BootstrapPayloadBody,
+      isStaff,
+      hasAuthAttempt,
+      cacheEntry: publicBootstrapCache,
+    };
   }
 
   const startEpoch = cacheEpoch;
@@ -1157,7 +1238,7 @@ app.get('/api/bootstrap', async (req, res) => {
         : 'id, title, description, date, time, location, pdf_name';
 
     const [
-      membersRes,
+      membersPrimaryRes,
       committeesRes,
       eventsPrimaryRes,
       noticesPrimaryRes,
@@ -1172,7 +1253,7 @@ app.get('/api/bootstrap', async (req, res) => {
     ] = await Promise.all([
       supabase
         .from('members')
-        .select(memberTextFields)
+        .select(`${memberTextFields}, blood_group`)
         .order('created_at', { ascending: false })
         .limit(2000),
       supabase
@@ -1219,6 +1300,15 @@ app.get('/api/bootstrap', async (req, res) => {
       loadAllPollsWithVotes(),
     ]);
 
+    let membersRes: { data: Record<string, any>[] | null; error: any } = membersPrimaryRes as any;
+    if (membersRes.error && isMissingSchemaError(membersRes.error)) {
+      membersRes = await supabase
+        .from('members')
+        .select(memberTextFields)
+        .order('created_at', { ascending: false })
+        .limit(2000);
+    }
+
     let eventsRes: { data: Record<string, any>[] | null; error: any } = eventsPrimaryRes as any;
     if (eventsRes.error && isMissingSchemaError(eventsRes.error)) {
       eventsSelectMode = 'minimal';
@@ -1263,8 +1353,7 @@ app.get('/api/bootstrap', async (req, res) => {
 
     if (firstError) {
       console.error('Supabase bootstrap error:', firstError.code, firstError.message);
-      res.json({ configured: false, schemaPending: true });
-      return;
+      return { kind: 'error', status: 200, body: { configured: false, schemaPending: true } };
     }
 
     const warmManifest =
@@ -1307,16 +1396,66 @@ app.get('/api/bootstrap', async (req, res) => {
 
     const hasAdmins = Boolean(ENV_ADMIN_PASSWORD) || (adminsCountRes.count ?? 0) > 0;
 
-    const payload = {
+    const mappedPayments = (paymentsRes.data || []).map((p: Record<string, any>) => ({
+      id: p.id,
+      label: p.label,
+      number: p.number,
+      type: p.type,
+      accentHex: p.accent_hex || '#1D4ED8',
+    }));
+    const mappedContactMessages = isStaff
+      ? (contactRes.data || []).map((m: Record<string, any>) => ({
+          id: m.id,
+          name: m.name,
+          email: m.email,
+          message: m.message,
+          createdAt: m.created_at,
+        }))
+      : [];
+    const mappedSettings = settingsRes.data
+      ? {
+          logoUrl,
+          heroImages,
+          appDownloadUrl: settingsRes.data.app_download_url || '',
+          facebookUrl:
+            settingsRes.data.facebook_url &&
+            settingsRes.data.facebook_url !== 'https://www.facebook.com/profile.php?id=61576054679841'
+              ? settingsRes.data.facebook_url
+              : 'https://www.facebook.com/cirokumarsanghabd',
+          designerCredit: settingsRes.data.designer_credit || 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
+          ...(Array.isArray(siteExtras.slogans) ? { slogans: siteExtras.slogans } : {}),
+          ...(siteExtras.headlineTicker ? { headlineTicker: siteExtras.headlineTicker } : {}),
+          ...(typeof siteExtras.constitution === 'string' && siteExtras.constitution.trim()
+            ? { constitution: siteExtras.constitution }
+            : {}),
+        }
+      : {
+          heroImages: [],
+          appDownloadUrl: '',
+          facebookUrl: 'https://www.facebook.com/cirokumarsanghabd',
+          designerCredit: 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
+          ...(Array.isArray(siteExtras.slogans) ? { slogans: siteExtras.slogans } : {}),
+          ...(siteExtras.headlineTicker ? { headlineTicker: siteExtras.headlineTicker } : {}),
+          ...(typeof siteExtras.constitution === 'string' && siteExtras.constitution.trim()
+            ? { constitution: siteExtras.constitution }
+            : {}),
+        };
+
+    const payload: BootstrapPayloadBody = {
       configured: true,
       hasAdmins,
       schemaPending,
       mediaPending,
       currentAdmin: staffSession?.username || null,
       currentRole: staffSession?.role || null,
+      syncHashes: {
+        settings: hashSettings(mappedSettings),
+        payments: hashPayments(mappedPayments),
+        ...(isStaff ? { contactMessages: hashContactMessages(mappedContactMessages) } : {}),
+      },
       data: {
         members: (membersRes.data || []).map((r: Record<string, any>) =>
-          mapBootstrapMemberRow(r, memberPhotoMap[String(r.id)]),
+          mapBootstrapMemberRow(r, memberPhotoMap[String(r.id)], siteExtras.memberBloodGroups),
         ),
         committees: (committeesRes.data || []).map((c: Record<string, any>) => ({
           id: c.id,
@@ -1377,44 +1516,9 @@ app.get('/api/bootstrap', async (req, res) => {
           link: n.link || undefined,
         })),
         polls: pollsBundle.polls,
-        payments: (paymentsRes.data || []).map((p: Record<string, any>) => ({
-          id: p.id,
-          label: p.label,
-          number: p.number,
-          type: p.type,
-          accentHex: p.accent_hex || '#1D4ED8',
-        })),
-        contactMessages: isStaff
-          ? (contactRes.data || []).map((m: Record<string, any>) => ({
-              id: m.id,
-              name: m.name,
-              email: m.email,
-              message: m.message,
-              createdAt: m.created_at,
-            }))
-          : [],
-        settings: settingsRes.data
-          ? {
-              logoUrl,
-              heroImages,
-              appDownloadUrl: settingsRes.data.app_download_url || '',
-              facebookUrl:
-                settingsRes.data.facebook_url &&
-                settingsRes.data.facebook_url !== 'https://www.facebook.com/profile.php?id=61576054679841'
-                  ? settingsRes.data.facebook_url
-                  : 'https://www.facebook.com/cirokumarsanghabd',
-              designerCredit: settingsRes.data.designer_credit || 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
-              ...(Array.isArray(siteExtras.slogans) ? { slogans: siteExtras.slogans } : {}),
-              ...(siteExtras.headlineTicker ? { headlineTicker: siteExtras.headlineTicker } : {}),
-            }
-          : {
-              heroImages: [],
-              appDownloadUrl: '',
-              facebookUrl: 'https://www.facebook.com/cirokumarsanghabd',
-              designerCredit: 'ডিজাইনারঃ মোঃ নাজমুল সেখ',
-              ...(Array.isArray(siteExtras.slogans) ? { slogans: siteExtras.slogans } : {}),
-              ...(siteExtras.headlineTicker ? { headlineTicker: siteExtras.headlineTicker } : {}),
-            },
+        payments: mappedPayments,
+        contactMessages: mappedContactMessages,
+        settings: mappedSettings,
       },
     };
 
@@ -1428,29 +1532,221 @@ app.get('/api/bootstrap', async (req, res) => {
       if (BOOTSTRAP_CACHE_TTL_MS > 0) {
         publicBootstrapCache = cacheEntry;
       }
-      sendCompressedJson(
-        req,
-        res,
+      return {
+        kind: 'ok',
         payload,
-        'private, no-store',
-        hasAuthAttempt ? undefined : cacheEntry,
-        'Cookie, Authorization, Accept-Encoding',
-      );
-      return;
+        isStaff,
+        hasAuthAttempt,
+        cacheEntry: hasAuthAttempt ? undefined : cacheEntry,
+      };
     }
 
+    return { kind: 'ok', payload, isStaff, hasAuthAttempt };
+  } catch (err) {
+    console.error('Bootstrap unexpected error:', err);
+    return { kind: 'error', status: 500, body: { error: 'ডেটা লোড করতে সমস্যা হয়েছে' } };
+  }
+}
+
+// Health / bootstrap (text & structure first — zero image blobs queried from DB)
+app.get('/api/bootstrap', async (req, res) => {
+  const result = await resolveBootstrapState(req, res);
+  if (result.kind === 'error') {
+    res.status(result.status).json(result.body);
+    return;
+  }
+  sendCompressedJson(
+    req,
+    res,
+    result.payload,
+    'private, no-store',
+    result.cacheEntry,
+    'Cookie, Authorization, Accept-Encoding',
+  );
+});
+
+function sanitizeClientHashMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  for (let i = 0; i < entries.length && i < 4000; i += 1) {
+    const [k, v] = entries[i];
+    if (typeof k === 'string' && k.length > 0 && k.length <= 100 && typeof v === 'string' && v.length <= 40) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function buildCollectionDelta<T extends { id: string }>(
+  serverItems: T[],
+  clientMap: Record<string, string>,
+  hashFn: (item: T) => string,
+  mediaPending: boolean,
+): CollectionDelta<T> | undefined {
+  const serverIds = new Set<string>();
+  const upserted: T[] = [];
+  const order: string[] = [];
+
+  for (const item of serverItems) {
+    serverIds.add(item.id);
+    order.push(item.id);
+    const sHash = hashFn(item);
+    if (!hashesMatch(sHash, clientMap[item.id], mediaPending)) {
+      upserted.push(item);
+    }
+  }
+
+  const removedIds: string[] = [];
+  for (const cid of Object.keys(clientMap)) {
+    if (!serverIds.has(cid)) {
+      removedIds.push(cid);
+    }
+  }
+
+  if (upserted.length === 0 && removedIds.length === 0) {
+    return undefined;
+  }
+  return { upserted, removedIds, order };
+}
+
+// Incremental Delta Sync: compares client browser-cached record hashes & returns ONLY new/changed items
+app.post('/api/bootstrap-delta', async (req, res) => {
+  const result = await resolveBootstrapState(req, res);
+  if (result.kind === 'error') {
+    res.status(result.status).json(result.body);
+    return;
+  }
+
+  const { payload, isStaff } = result;
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {};
+  const collections =
+    body.collections && typeof body.collections === 'object' ? (body.collections as Record<string, unknown>) : {};
+
+  const deltas: NonNullable<BootstrapDeltaResponse['deltas']> = {};
+
+  const membersDelta = buildCollectionDelta(
+    payload.data.members,
+    sanitizeClientHashMap(collections.members),
+    hashMember,
+    payload.mediaPending,
+  );
+  if (membersDelta) deltas.members = membersDelta;
+
+  const committeesDelta = buildCollectionDelta(
+    payload.data.committees,
+    sanitizeClientHashMap(collections.committees),
+    hashCommittee,
+    payload.mediaPending,
+  );
+  if (committeesDelta) deltas.committees = committeesDelta;
+
+  const eventsDelta = buildCollectionDelta(
+    payload.data.events,
+    sanitizeClientHashMap(collections.events),
+    hashEvent,
+    payload.mediaPending,
+  );
+  if (eventsDelta) deltas.events = eventsDelta;
+
+  const noticesDelta = buildCollectionDelta(
+    payload.data.notices,
+    sanitizeClientHashMap(collections.notices),
+    hashNotice,
+    payload.mediaPending,
+  );
+  if (noticesDelta) deltas.notices = noticesDelta;
+
+  const newsDelta = buildCollectionDelta(
+    payload.data.news,
+    sanitizeClientHashMap(collections.news),
+    hashNews,
+    payload.mediaPending,
+  );
+  if (newsDelta) deltas.news = newsDelta;
+
+  const notificationsDelta = buildCollectionDelta(
+    payload.data.notifications,
+    sanitizeClientHashMap(collections.notifications),
+    hashNotification,
+    payload.mediaPending,
+  );
+  if (notificationsDelta) deltas.notifications = notificationsDelta;
+
+  const pollsDelta = buildCollectionDelta(
+    payload.data.polls,
+    sanitizeClientHashMap(collections.polls),
+    hashPoll,
+    payload.mediaPending,
+  );
+  if (pollsDelta) deltas.polls = pollsDelta;
+
+  const clientPaymentsHash = typeof body.paymentsHash === 'string' ? body.paymentsHash : '';
+  if (payload.syncHashes.payments !== clientPaymentsHash) {
+    deltas.payments = payload.data.payments;
+  }
+
+  const clientSettingsHash = typeof body.settingsHash === 'string' ? body.settingsHash : '';
+  const settingsChanged = payload.mediaPending
+    ? splitSyncHash(payload.syncHashes.settings).text !== splitSyncHash(clientSettingsHash).text
+    : payload.syncHashes.settings !== clientSettingsHash;
+  if (settingsChanged) {
+    deltas.settings = payload.data.settings as any;
+  }
+
+  if (isStaff) {
+    const clientContactHash =
+      typeof body.contactMessagesHash === 'string' ? body.contactMessagesHash : '';
+    if (payload.syncHashes.contactMessages !== clientContactHash) {
+      deltas.contactMessages = payload.data.contactMessages;
+    }
+  }
+
+  const metaChanged =
+    Boolean(body.hasAdmins) !== payload.hasAdmins ||
+    Boolean(body.schemaPending) !== payload.schemaPending;
+  const hasEntityDeltas = Object.keys(deltas).length > 0;
+
+  if (!hasEntityDeltas && !metaChanged) {
+    const unchangedResp: BootstrapDeltaResponse = {
+      configured: true,
+      unchanged: true,
+      hasAdmins: payload.hasAdmins,
+      schemaPending: payload.schemaPending,
+      mediaPending: payload.mediaPending,
+      currentAdmin: payload.currentAdmin,
+      currentRole: payload.currentRole,
+    };
     sendCompressedJson(
       req,
       res,
-      payload,
+      unchangedResp,
       'private, no-store',
       undefined,
       'Cookie, Authorization, Accept-Encoding',
     );
-  } catch (err) {
-    console.error('Bootstrap unexpected error:', err);
-    res.status(500).json({ error: 'ডেটা লোড করতে সমস্যা হয়েছে' });
+    return;
   }
+
+  const deltaResp: BootstrapDeltaResponse = {
+    configured: true,
+    unchanged: false,
+    hasAdmins: payload.hasAdmins,
+    schemaPending: payload.schemaPending,
+    mediaPending: payload.mediaPending,
+    currentAdmin: payload.currentAdmin,
+    currentRole: payload.currentRole,
+    syncHashes: payload.syncHashes,
+    deltas,
+  };
+  sendCompressedJson(
+    req,
+    res,
+    deltaResp,
+    'private, no-store',
+    undefined,
+    'Cookie, Authorization, Accept-Encoding',
+  );
 });
 
 // Async deferred media manifest (returns hashed /api/media/... URLs & pre-warms RAM binary cache)
@@ -1661,6 +1957,12 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     return;
   }
 
+  const bloodGroup = cleanBloodGroup(b.bloodGroup);
+  if (b.bloodGroup !== undefined && String(b.bloodGroup || '').trim() && !bloodGroup) {
+    res.status(400).json({ error: 'অনুগ্রহ করে সঠিক রক্তের গ্রুপ নির্বাচন করুন' });
+    return;
+  }
+
   const photoUrl = isSafeImageDataOrUrl(b.photoUrl);
   const photoVisible = b.photoVisible !== false;
   const id = makeId('mem');
@@ -1668,31 +1970,45 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
 
   try {
     const memberNo = await computeNextMemberNo(supabase!);
-    const { data, error } = await supabase!
+    const baseInsert: Record<string, unknown> = {
+      id,
+      member_no: memberNo,
+      name,
+      age,
+      profession,
+      area,
+      education: cleanText(b.education, 160) || null,
+      phone: cleanText(b.phone, 40) || null,
+      email: email || null,
+      hobbies: cleanText(b.hobbies, 240) || null,
+      about: cleanText(b.about, 1200) || null,
+      photo_url: photoUrl,
+      photo_visible: photoVisible,
+      joined_at: joinedAt,
+    };
+
+    const insertPayload = bloodGroup ? { ...baseInsert, blood_group: bloodGroup } : baseInsert;
+
+    let { data, error } = await supabase!
       .from('members')
-      .insert({
-        id,
-        member_no: memberNo,
-        name,
-        age,
-        profession,
-        area,
-        education: cleanText(b.education, 160) || null,
-        phone: cleanText(b.phone, 40) || null,
-        email: email || null,
-        hobbies: cleanText(b.hobbies, 240) || null,
-        about: cleanText(b.about, 1200) || null,
-        photo_url: photoUrl,
-        photo_visible: photoVisible,
-        joined_at: joinedAt,
-      })
+      .insert(insertPayload as never)
       .select()
       .single();
 
-    if (error) {
-      console.error('Insert member error:', error.message);
+    if (error && isMissingSchemaError(error) && bloodGroup) {
+      const retry = await supabase!.from('members').insert(baseInsert as never).select().single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error || !data) {
+      console.error('Insert member error:', error?.message);
       res.status(500).json({ error: 'বায়োডাটা সংরক্ষণ করা যায়নি' });
       return;
+    }
+
+    if (bloodGroup) {
+      await saveMemberBloodGroupExtra(id, bloodGroup);
     }
 
     const notifId = makeId('ntf');
@@ -1720,12 +2036,56 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     }
 
     invalidateBootstrapCache();
-    res.status(201).json({ member: mapMemberRow(data, Boolean(caller), true) });
+    res.status(201).json({
+      member: mapMemberRow(data, Boolean(caller), true, bloodGroup ? { [id]: bloodGroup } : undefined),
+    });
   } catch (err) {
     console.error('Insert member failed:', err);
     res.status(500).json({ error: 'সার্ভার ত্রুটি হয়েছে' });
   }
 });
+
+// Public: Existing member sets or updates their blood group from Blood Search page
+app.post(
+  '/api/members/blood-group',
+  requireSupabase,
+  rateLimit('blood_group', 25, 60_000),
+  async (req, res) => {
+    const b = req.body || {};
+    const memberId = cleanText(b.memberId, 80);
+    const bloodGroup = cleanBloodGroup(b.bloodGroup);
+
+    if (!memberId || !bloodGroup) {
+      res.status(400).json({ error: 'সদস্য প্রোফাইল ও সঠিক রক্তের গ্রুপ নির্বাচন করুন' });
+      return;
+    }
+
+    const { data: existing, error: findErr } = await supabase!
+      .from('members')
+      .select('id, name')
+      .eq('id', memberId)
+      .maybeSingle();
+
+    if (findErr || !existing) {
+      res.status(404).json({ error: 'সদস্য প্রোফাইল পাওয়া যায়নি' });
+      return;
+    }
+
+    const updRes = await supabase!
+      .from('members')
+      .update({ blood_group: bloodGroup })
+      .eq('id', memberId);
+
+    const okExtras = await saveMemberBloodGroupExtra(memberId, bloodGroup);
+    if (updRes.error && !isMissingSchemaError(updRes.error) && !okExtras) {
+      res.status(500).json({ error: 'রক্তের গ্রুপ সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    invalidateBootstrapCache();
+    res.json({ ok: true, memberId, bloodGroup });
+  },
+);
 
 // Staff (Admin + Moderator): Update / Delete member
 app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
@@ -1744,6 +2104,22 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   }
   if (b.profession !== undefined) updates.profession = cleanText(b.profession, 120);
   if (b.area !== undefined) updates.area = cleanText(b.area, 80);
+  let nextBloodGroup: string | null | undefined;
+  if (b.bloodGroup !== undefined) {
+    const rawBg = String(b.bloodGroup || '').trim();
+    if (!rawBg) {
+      nextBloodGroup = null;
+      updates.blood_group = null;
+    } else {
+      const parsedBg = cleanBloodGroup(rawBg);
+      if (!parsedBg) {
+        res.status(400).json({ error: 'সঠিক রক্তের গ্রুপ নির্বাচন করুন' });
+        return;
+      }
+      nextBloodGroup = parsedBg;
+      updates.blood_group = parsedBg;
+    }
+  }
   if (b.education !== undefined) updates.education = cleanText(b.education, 160) || null;
   if (b.phone !== undefined) updates.phone = cleanText(b.phone, 40) || null;
   if (b.email !== undefined) {
@@ -1768,16 +2144,35 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
     updates.photo_url = resolveIncomingSingleImage(b.photoUrl, beforeRow?.photo_url);
   }
 
-  const { data, error } = await supabase!
-    .from('members')
-    .update(updates)
-    .eq('id', id)
-    .select()
-    .single();
+  let { data, error } =
+    Object.keys(updates).length > 0
+      ? await supabase!.from('members').update(updates).eq('id', id).select().single()
+      : { data: beforeRow, error: null };
 
-  if (error) {
+  if (error && isMissingSchemaError(error) && 'blood_group' in updates) {
+    const { blood_group: _ignore, ...fallbackUpdates } = updates;
+    if (Object.keys(fallbackUpdates).length > 0) {
+      const retry = await supabase!
+        .from('members')
+        .update(fallbackUpdates)
+        .eq('id', id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    } else {
+      data = beforeRow;
+      error = null;
+    }
+  }
+
+  if (error || !data) {
     res.status(500).json({ error: 'সদস্য আপডেট করা যায়নি' });
     return;
+  }
+
+  if (nextBloodGroup !== undefined) {
+    await saveMemberBloodGroupExtra(id, nextBloodGroup);
   }
 
   if (beforeRow) {
@@ -1791,8 +2186,9 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
     });
   }
 
+  const extras = await loadSiteExtras();
   invalidateBootstrapCache();
-  res.json({ member: mapMemberRow(data, true, true) });
+  res.json({ member: mapMemberRow(data, true, true, extras.memberBloodGroups) });
 });
 
 app.delete('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
@@ -3013,6 +3409,17 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
     hasExtrasPatch = true;
   }
 
+  if (b.constitution !== undefined) {
+    const rawConstitution =
+      typeof b.constitution === 'string' ? b.constitution.replace(/\r\n/g, '\n').trim() : '';
+    if (rawConstitution.length > 45_000) {
+      res.status(400).json({ error: 'গঠনতন্ত্রের লেখা অতিরিক্ত বড় (সর্বোচ্চ ৪৫,০০০ অক্ষর)' });
+      return;
+    }
+    extrasPatch.constitution = rawConstitution;
+    hasExtrasPatch = true;
+  }
+
   if (Object.keys(updates).length > 1) {
     const { error } = await supabase!.from('site_settings').upsert(updates);
     if (error) {
@@ -3613,6 +4020,20 @@ app.post(
       }
       if (area !== liveMember.area) proposedData.area = area;
     }
+    if (b.bloodGroup !== undefined) {
+      const rawBg = String(b.bloodGroup || '').trim();
+      const val = rawBg ? cleanBloodGroup(rawBg) : null;
+      if (rawBg && !val) {
+        res.status(400).json({ error: 'সঠিক রক্তের গ্রুপ নির্বাচন করুন' });
+        return;
+      }
+      const extras = await loadSiteExtras();
+      const currentBg =
+        cleanBloodGroup(liveMember.blood_group) ||
+        cleanBloodGroup(extras.memberBloodGroups?.[liveMember.id]) ||
+        null;
+      if (val !== currentBg) proposedData.bloodGroup = val;
+    }
     if (b.education !== undefined) {
       const val = cleanText(b.education, 160) || null;
       if (val !== (liveMember.education || null)) proposedData.education = val;
@@ -3660,7 +4081,8 @@ app.post(
     }
 
     const reason = cleanText(b.reason, 400) || null;
-    const beforeData = mapMemberRow(liveMember, true, true);
+    const extrasForBefore = await loadSiteExtras();
+    const beforeData = mapMemberRow(liveMember, true, true, extrasForBefore.memberBloodGroups);
     const id = makeId('mer');
     const nowIso = new Date().toISOString();
 
@@ -3807,6 +4229,8 @@ app.post(
     if (proposedData.age !== undefined) memberUpdates.age = Number(proposedData.age);
     if (proposedData.profession !== undefined) memberUpdates.profession = proposedData.profession;
     if (proposedData.area !== undefined) memberUpdates.area = proposedData.area;
+    if (proposedData.bloodGroup !== undefined)
+      memberUpdates.blood_group = proposedData.bloodGroup || null;
     if (proposedData.education !== undefined) memberUpdates.education = proposedData.education || null;
     if (proposedData.phone !== undefined) memberUpdates.phone = proposedData.phone || null;
     if (proposedData.email !== undefined) memberUpdates.email = proposedData.email || null;
@@ -3816,18 +4240,38 @@ app.post(
       memberUpdates.photo_visible = Boolean(proposedData.photoVisible);
     if (proposedData.photoUrl !== undefined) memberUpdates.photo_url = proposedData.photoUrl || null;
 
+    if (proposedData.bloodGroup !== undefined) {
+      await saveMemberBloodGroupExtra(memberId, proposedData.bloodGroup || null);
+    }
+
     if (Object.keys(memberUpdates).length > 0) {
       const { data: beforeMember } = await supabase!
         .from('members')
         .select('*')
         .eq('id', memberId)
         .maybeSingle();
-      const { data: afterMember, error: updMemErr } = await supabase!
+      let { data: afterMember, error: updMemErr } = await supabase!
         .from('members')
         .update(memberUpdates)
         .eq('id', memberId)
         .select('*')
         .maybeSingle();
+      if (updMemErr && isMissingSchemaError(updMemErr) && 'blood_group' in memberUpdates) {
+        const { blood_group: _ignore, ...fallbackUpdates } = memberUpdates;
+        if (Object.keys(fallbackUpdates).length > 0) {
+          const retry = await supabase!
+            .from('members')
+            .update(fallbackUpdates)
+            .eq('id', memberId)
+            .select('*')
+            .maybeSingle();
+          afterMember = retry.data;
+          updMemErr = retry.error;
+        } else {
+          afterMember = beforeMember;
+          updMemErr = null;
+        }
+      }
       if (updMemErr) {
         res.status(500).json({ error: 'সদস্যের তথ্য আপডেট করা যায়নি' });
         return;

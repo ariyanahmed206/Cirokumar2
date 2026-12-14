@@ -3,19 +3,18 @@ import {
   BLANK_TEMPLATE_URL,
   CARD_FONT_URL,
   MEDIA_CACHE_NAME,
-  getMemberCardPhotoUrl,
   preloadPhotocardAssets,
 } from './photocardCache';
 
-const SESSION_WARMED_KEY = 'cksb_warmed_urls_v2';
+const WARMED_STORAGE_KEY = 'cksb_warmed_urls_v3';
 
 const inMemoryWarmed = new Set<string>();
 let activeRunId = 0;
 
-function loadSessionWarmed(): Set<string> {
+function loadWarmedUrls(): Set<string> {
   if (inMemoryWarmed.size > 0) return inMemoryWarmed;
   try {
-    const raw = sessionStorage.getItem(SESSION_WARMED_KEY);
+    const raw = localStorage.getItem(WARMED_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -33,7 +32,7 @@ function loadSessionWarmed(): Set<string> {
 function markWarmed(url: string) {
   inMemoryWarmed.add(url);
   try {
-    sessionStorage.setItem(SESSION_WARMED_KEY, JSON.stringify(Array.from(inMemoryWarmed).slice(-800)));
+    localStorage.setItem(WARMED_STORAGE_KEY, JSON.stringify(Array.from(inMemoryWarmed).slice(-500)));
   } catch {
     // ignore quota errors
   }
@@ -52,30 +51,31 @@ function collectMediaUrls(state: StoreState): string[] {
     }
   };
 
-  // Tier 1: Photocard template, Bengali TTF font, site branding, hero banner & recent editorial media
+  // Tier 1: Photocard template, font, branding, hero banner & recent 6 editorial media
   push(BLANK_TEMPLATE_URL);
   push(CARD_FONT_URL);
   push(state.settings.logoUrl);
   for (const h of state.settings.heroImages || []) push(h);
-  for (const item of (state.news || []).slice(0, 12)) {
+  for (const item of (state.news || []).slice(0, 6)) {
     push(item.imageUrl);
-    for (const img of item.images || []) push(img);
+    for (const img of (item.images || []).slice(0, 2)) push(img);
   }
-  for (const item of (state.events || []).slice(0, 12)) {
+  for (const item of (state.events || []).slice(0, 6)) {
     push(item.imageUrl);
-    for (const img of item.images || []) push(img);
+    for (const img of (item.images || []).slice(0, 2)) push(img);
   }
-  for (const item of (state.notices || []).slice(0, 12)) {
+  for (const item of (state.notices || []).slice(0, 6)) {
     push(item.imageUrl);
-    for (const img of item.images || []) push(img);
+    for (const img of (item.images || []).slice(0, 2)) push(img);
   }
 
-  // Tier 2: Visible member avatars + CORS-clean photocard endpoints
+  // Tier 2: First 16 visible member avatars only (rest load cleanly on demand & cache automatically)
+  let avatarCount = 0;
   for (const m of state.members || []) {
+    if (avatarCount >= 16) break;
     if (m.photoVisible && m.photoUrl) {
       push(m.photoUrl);
-      const cardUrl = getMemberCardPhotoUrl(m);
-      if (cardUrl) push(cardUrl);
+      avatarCount += 1;
     }
   }
 
@@ -169,7 +169,7 @@ export function prewarmSiteMedia(state: StoreState): void {
   // Immediately warm photocard chunk, blank template & font in RAM + CacheStorage
   preloadPhotocardAssets();
 
-  const warmed = loadSessionWarmed();
+  const warmed = loadWarmedUrls();
   const pending = collectMediaUrls(state).filter((u) => !warmed.has(u));
   if (pending.length === 0) return;
 

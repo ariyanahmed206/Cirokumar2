@@ -8,6 +8,7 @@ create table if not exists public.members (
   age integer not null check (age >= 16 and age <= 100),
   profession text not null,
   area text not null,
+  blood_group text,
   education text,
   phone text,
   email text,
@@ -187,6 +188,7 @@ create table if not exists public.push_config (
 
 -- Safe idempotent upgrades for existing databases
 alter table public.admins add column if not exists role text not null default 'admin';
+alter table public.members add column if not exists blood_group text;
 alter table public.site_settings add column if not exists hero_images jsonb not null default '[]'::jsonb;
 alter table public.notices add column if not exists image_url text;
 alter table public.notices add column if not exists images jsonb not null default '[]'::jsonb;

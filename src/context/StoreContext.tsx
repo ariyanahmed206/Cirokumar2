@@ -20,12 +20,18 @@ import {
 import { INITIAL_STORE_STATE } from '../data/seed';
 import { generateId, getTodayIso, hashPassword } from '../utils/bengali';
 import { prewarmSiteMedia } from '../utils/mediaPreloader';
+import {
+  applyDeltaToStoreState,
+  buildSyncFingerprints,
+  loadFastMirrorSnapshot,
+  loadIndexedDbSnapshot,
+  persistCloudSnapshot,
+} from '../utils/cloudCache';
+import type { BootstrapDeltaResponse, SyncMetaHashes } from '../utils/syncHash';
 
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
 
 const STORAGE_KEY = 'cksb_store_v1';
-const CLOUD_CACHE_KEY = 'cksb_cloud_cache_v1';
-const CLOUD_ETAG_KEY = 'cksb_cloud_etag_v1';
 const READ_NOTIFS_KEY = 'cksb_read_notifs_v1';
 const RSVP_EVENTS_KEY = 'cksb_rsvp_events_v1';
 
@@ -47,6 +53,10 @@ interface StoreContextValue {
   // Members
   addMember: (data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'>) => Promise<Member | null>;
   updateMember: (id: string, data: Partial<Omit<Member, 'id'>>) => Promise<boolean>;
+  updateMemberBloodGroup: (
+    memberId: string,
+    bloodGroup: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   deleteMember: (id: string) => Promise<boolean>;
 
   // Notices
@@ -215,79 +225,33 @@ const EMPTY_BOOT_STATE: StoreState = {
   rsvpEventIds: [],
 };
 
-interface CachedCloudSnapshot {
-  hasAdmins?: boolean;
-  data: Partial<StoreState>;
-}
-
-function loadCachedCloudSnapshot(): { state: StoreState; hasAdmins: boolean } | null {
-  try {
-    const raw = localStorage.getItem(CLOUD_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedCloudSnapshot;
-    if (!parsed || !parsed.data || !Array.isArray(parsed.data.members)) return null;
-    const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
-    const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
-    return {
-      hasAdmins: Boolean(parsed.hasAdmins),
-      state: {
-        members: parsed.data.members || [],
-        committees: parsed.data.committees || [],
-        events: parsed.data.events || [],
-        notices: parsed.data.notices || [],
-        news: parsed.data.news || [],
-        notifications: (parsed.data.notifications || []).map((n: NotificationItem) => ({
-          ...n,
-          read: readIds.has(n.id),
-        })),
-        polls: Array.isArray(parsed.data.polls) ? parsed.data.polls : [],
-        payments:
-          parsed.data.payments && parsed.data.payments.length > 0
-            ? parsed.data.payments
-            : INITIAL_STORE_STATE.payments,
-        contactMessages: [],
-        admins: [],
-        settings: {
-          ...INITIAL_STORE_STATE.settings,
-          ...(parsed.data.settings || {}),
-          heroImages: Array.isArray(parsed.data.settings?.heroImages)
-            ? parsed.data.settings.heroImages
-            : [],
-        },
-        rsvpEventIds: rsvpIds,
-      },
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadCachedEtag(): string | null {
-  try {
-    return localStorage.getItem(CLOUD_ETAG_KEY) || null;
-  } catch {
-    return null;
-  }
-}
-
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const initialCloudCacheRef = useRef(loadCachedCloudSnapshot());
+  const initialFastCacheRef = useRef(
+    loadFastMirrorSnapshot(
+      new Set(loadStringArray(READ_NOTIFS_KEY)),
+      loadStringArray(RSVP_EVENTS_KEY),
+      INITIAL_STORE_STATE.settings,
+      INITIAL_STORE_STATE.payments,
+    ),
+  );
   const [state, setState] = useState<StoreState>(
-    () => initialCloudCacheRef.current?.state || EMPTY_BOOT_STATE,
+    () => initialFastCacheRef.current?.state || EMPTY_BOOT_STATE,
   );
   const [isBootstrapping, setIsBootstrapping] = useState(
-    () => !initialCloudCacheRef.current,
+    () => !initialFastCacheRef.current,
   );
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [isCloudSynced, setIsCloudSynced] = useState(
-    () => Boolean(initialCloudCacheRef.current),
+    () => Boolean(initialFastCacheRef.current),
   );
   const [cloudHasAdmins, setCloudHasAdmins] = useState(
-    () => Boolean(initialCloudCacheRef.current?.hasAdmins),
+    () => Boolean(initialFastCacheRef.current?.hasAdmins),
   );
   const [currentAdmin, setCurrentAdmin] = useState<string | null>(null);
   const [currentRole, setCurrentRole] = useState<StaffRole | null>(null);
-  const [schemaPending, setSchemaPending] = useState(false);
+  const [schemaPending, setSchemaPending] = useState(
+    () => Boolean(initialFastCacheRef.current?.schemaPending),
+  );
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
   const [moderatorActivities, setModeratorActivities] = useState<ModeratorActivity[]>([]);
   const [memberEditRequests, setMemberEditRequests] = useState<MemberEditRequest[]>([]);
@@ -298,10 +262,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const authSyncSeqRef = useRef(0);
   const stateRef = useRef<StoreState>(state);
   stateRef.current = state;
+  const hasAdminsRef = useRef<boolean>(Boolean(initialFastCacheRef.current?.hasAdmins));
+  hasAdminsRef.current = cloudHasAdmins;
+  const schemaPendingRef = useRef<boolean>(Boolean(initialFastCacheRef.current?.schemaPending));
+  schemaPendingRef.current = schemaPending;
+  const hasCachedCloudRef = useRef<boolean>(Boolean(initialFastCacheRef.current));
+  const syncHashesRef = useRef<SyncMetaHashes | undefined>(initialFastCacheRef.current?.syncHashes);
   const mediaSyncEpochRef = useRef(0);
-  const bootstrapEtagRef = useRef<string | null>(
-    initialCloudCacheRef.current ? loadCachedEtag() : null,
-  );
   const lastBgCheckAtRef = useRef(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -351,271 +318,388 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const persistPublicCloudCache = useCallback(
-    (snapshot: StoreState, hasAdminsVal: boolean, etag?: string | null) => {
-      try {
-        localStorage.setItem(
-          CLOUD_CACHE_KEY,
-          JSON.stringify({
-            hasAdmins: hasAdminsVal,
-            data: {
-              members: snapshot.members,
-              committees: snapshot.committees,
-              events: snapshot.events,
-              notices: snapshot.notices,
-              news: snapshot.news,
-              notifications: snapshot.notifications.slice(0, 50),
-              polls: snapshot.polls || [],
-              payments: snapshot.payments,
-              settings: snapshot.settings,
-            },
-          }),
-        );
-        if (etag) {
-          localStorage.setItem(CLOUD_ETAG_KEY, etag);
-        } else if (etag === null) {
-          localStorage.removeItem(CLOUD_ETAG_KEY);
-        }
-      } catch {
-        // Ignore storage quota errors gracefully
-      }
+    (snapshot: StoreState, hasAdminsVal: boolean, schemaPendingVal: boolean, syncHashes?: SyncMetaHashes) => {
+      void persistCloudSnapshot(snapshot, {
+        hasAdmins: hasAdminsVal,
+        schemaPending: schemaPendingVal,
+        syncHashes,
+      });
     },
     [],
   );
 
-  const refreshFromServer = useCallback(async (opts?: { background?: boolean }) => {
-    const syncEpoch = ++mediaSyncEpochRef.current;
-    const authSeq = authSyncSeqRef.current;
-    lastBgCheckAtRef.current = Date.now();
-    try {
-      const headers: Record<string, string> = {};
-      const sentToken = adminTokenRef.current;
-      if (sentToken) {
-        headers.Authorization = `Bearer ${sentToken}`;
-      } else if (
-        opts?.background &&
-        !currentAdminRef.current &&
-        bootstrapEtagRef.current &&
-        stateRef.current !== EMPTY_BOOT_STATE
-      ) {
-        headers['If-None-Match'] = bootstrapEtagRef.current;
-      }
+  const hydrateDeferredMedia = useCallback(
+    async (
+      syncEpoch: number,
+      isStaffUser: boolean,
+      hasAdminsVal: boolean,
+      schemaPendingVal: boolean,
+      syncHashes?: SyncMetaHashes,
+    ) => {
+      try {
+        const mRes = await fetch('/api/media-manifest', {
+          headers: adminTokenRef.current
+            ? { Authorization: `Bearer ${adminTokenRef.current}` }
+            : undefined,
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!mRes.ok) return;
+        const manifest = await mRes.json();
+        if (!manifest?.configured || mediaSyncEpochRef.current !== syncEpoch) return;
 
-      const res = await fetch('/api/bootstrap', {
-        headers: Object.keys(headers).length > 0 ? headers : undefined,
-        credentials: 'include',
-        cache: 'no-store',
-      });
-      if (res.status === 304) {
-        return;
-      }
-      if (!res.ok) {
-        setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
-        return;
-      }
-      const nextEtag = res.headers.get('etag');
-      const body = await res.json();
-      if (!body.configured || !body.data) {
-        setIsCloudSynced(false);
-        setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
-        return;
-      }
-
-      const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
-      const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
-      const isStaffUser = Boolean(body.currentAdmin);
-      const mediaPending = Boolean(body.mediaPending);
-
-      setIsCloudSynced(true);
-      setCloudHasAdmins(Boolean(body.hasAdmins));
-      setSchemaPending(Boolean(body.schemaPending));
-      if (authSeq === authSyncSeqRef.current) {
-        const nextAdmin = body.currentAdmin || null;
-        if (!nextAdmin && sentToken && adminTokenRef.current === sentToken) {
-          // Server explicitly rejected the Bearer token we sent (expired/revoked)
-          adminTokenRef.current = null;
-        }
-        currentAdminRef.current = nextAdmin;
-        setCurrentAdmin(nextAdmin);
-        setCurrentRole(
-          nextAdmin
-            ? body.currentRole === 'moderator'
-              ? 'moderator'
-              : 'admin'
-            : null,
-        );
-      }
-      if (isStaffUser) {
-        bootstrapEtagRef.current = null;
-        try {
-          localStorage.removeItem(CLOUD_ETAG_KEY);
-        } catch {
-          // ignore
-        }
-      }
-
-      const prevSnap = stateRef.current;
-      const prevMemberPhotos = new Map(
-        prevSnap.members.filter((m) => m.photoUrl).map((m) => [m.id, m.photoUrl]),
-      );
-      const prevEventImgs = new Map(
-        prevSnap.events.filter((e) => e.images && e.images.length > 0).map((e) => [e.id, e.images]),
-      );
-      const prevNoticeImgs = new Map(
-        prevSnap.notices.filter((n) => n.images && n.images.length > 0).map((n) => [n.id, n.images]),
-      );
-      const prevNewsImgs = new Map(
-        prevSnap.news.filter((n) => n.images && n.images.length > 0).map((n) => [n.id, n.images]),
-      );
-
-      const nextState: StoreState = {
-        members: (body.data.members || []).map((m: Member) => {
-          if (m.photoUrl) return m;
-          if (mediaPending && (m.photoVisible || isStaffUser)) {
-            return { ...m, photoUrl: prevMemberPhotos.get(m.id) };
-          }
-          return m;
-        }),
-        committees: body.data.committees || [],
-        events: (body.data.events || []).map((ev: EventItem) => {
-          if (ev.images && ev.images.length > 0) return ev;
-          const fallbackImgs = mediaPending ? prevEventImgs.get(ev.id) : undefined;
-          return fallbackImgs ? { ...ev, imageUrl: fallbackImgs[0], images: fallbackImgs } : ev;
-        }),
-        notices: (body.data.notices || []).map((nt: NoticeItem) => {
-          if (nt.images && nt.images.length > 0) return nt;
-          const fallbackImgs = mediaPending ? prevNoticeImgs.get(nt.id) : undefined;
-          return fallbackImgs ? { ...nt, imageUrl: fallbackImgs[0], images: fallbackImgs } : nt;
-        }),
-        news: (body.data.news || []).map((nw: NewsItem) => {
-          if (nw.images && nw.images.length > 0) return nw;
-          const fallbackImgs = mediaPending ? prevNewsImgs.get(nw.id) : undefined;
-          return fallbackImgs ? { ...nw, imageUrl: fallbackImgs[0], images: fallbackImgs } : nw;
-        }),
-        notifications: (body.data.notifications || []).map((n: NotificationItem) => ({
-          ...n,
-          read: readIds.has(n.id),
-        })),
-        polls: Array.isArray(body.data.polls) ? body.data.polls : [],
-        payments:
-          body.data.payments && body.data.payments.length > 0
-            ? body.data.payments
-            : INITIAL_STORE_STATE.payments,
-        contactMessages: body.data.contactMessages || [],
-        admins: [],
-        settings: {
-          ...INITIAL_STORE_STATE.settings,
-          ...(body.data.settings || {}),
-          logoUrl:
-            body.data.settings?.logoUrl ??
-            (mediaPending
-              ? prevSnap.settings.logoUrl || INITIAL_STORE_STATE.settings.logoUrl
-              : INITIAL_STORE_STATE.settings.logoUrl),
-          heroImages:
-            Array.isArray(body.data.settings?.heroImages) &&
-            body.data.settings.heroImages.length > 0
-              ? body.data.settings.heroImages
-              : mediaPending
-                ? prevSnap.settings.heroImages || []
-                : [],
-        },
-        rsvpEventIds: rsvpIds,
-      };
-      stateRef.current = nextState;
-      setState(nextState);
-      setIsBootstrapping(false);
-
-      if (!mediaPending) {
-        bootstrapEtagRef.current = !isStaffUser ? nextEtag || null : null;
+        const curr = stateRef.current;
+        const hydrated: StoreState = {
+          ...curr,
+          members: curr.members.map((m) => ({
+            ...m,
+            photoUrl: manifest.members?.[m.id] || undefined,
+          })),
+          events: curr.events.map((ev) => {
+            const imgs: string[] | undefined = manifest.events?.[ev.id];
+            return {
+              ...ev,
+              imageUrl: imgs?.[0],
+              images: imgs && imgs.length > 0 ? imgs : undefined,
+            };
+          }),
+          notices: curr.notices.map((nt) => {
+            const imgs: string[] | undefined = manifest.notices?.[nt.id];
+            return {
+              ...nt,
+              imageUrl: imgs?.[0],
+              images: imgs && imgs.length > 0 ? imgs : undefined,
+            };
+          }),
+          news: curr.news.map((nw) => {
+            const imgs: string[] | undefined = manifest.news?.[nw.id];
+            return {
+              ...nw,
+              imageUrl: imgs?.[0],
+              images: imgs && imgs.length > 0 ? imgs : undefined,
+            };
+          }),
+          settings: {
+            ...curr.settings,
+            logoUrl:
+              manifest.settings?.logoUrl ||
+              curr.settings.logoUrl ||
+              INITIAL_STORE_STATE.settings.logoUrl,
+            heroImages: Array.isArray(manifest.settings?.heroImages)
+              ? manifest.settings.heroImages
+              : [],
+          },
+        };
+        stateRef.current = hydrated;
+        setState(hydrated);
         if (!isStaffUser) {
-          persistPublicCloudCache(nextState, Boolean(body.hasAdmins), nextEtag || null);
+          persistPublicCloudCache(hydrated, hasAdminsVal, schemaPendingVal, syncHashes);
         }
-        prewarmSiteMedia(nextState);
-        return;
+        prewarmSiteMedia(hydrated);
+      } catch {
+        // Ignore deferred media load failure cleanly
       }
+    },
+    [persistPublicCloudCache],
+  );
 
-      // Deferred non-blocking image manifest hydration
-      bootstrapEtagRef.current = null;
-      void (async () => {
-        try {
-          const mRes = await fetch('/api/media-manifest', {
-            headers: adminTokenRef.current
-              ? { Authorization: `Bearer ${adminTokenRef.current}` }
-              : undefined,
+  const refreshFromServer = useCallback(
+    async (_opts?: { background?: boolean }) => {
+      const syncEpoch = ++mediaSyncEpochRef.current;
+      const authSeq = authSyncSeqRef.current;
+      lastBgCheckAtRef.current = Date.now();
+      try {
+        const sentToken = adminTokenRef.current;
+        const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
+        const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
+
+        const applyAuthMeta = (
+          nextAdminVal: string | null | undefined,
+          nextRoleVal: StaffRole | null | undefined,
+          hasAdminsVal: boolean,
+          schemaPendingVal: boolean,
+        ) => {
+          const hasAdm = Boolean(hasAdminsVal);
+          const schPend = Boolean(schemaPendingVal);
+          hasAdminsRef.current = hasAdm;
+          schemaPendingRef.current = schPend;
+          setIsCloudSynced(true);
+          setCloudHasAdmins(hasAdm);
+          setSchemaPending(schPend);
+          if (authSeq === authSyncSeqRef.current) {
+            const nextAdmin = nextAdminVal || null;
+            if (!nextAdmin && sentToken && adminTokenRef.current === sentToken) {
+              adminTokenRef.current = null;
+            }
+            currentAdminRef.current = nextAdmin;
+            setCurrentAdmin(nextAdmin);
+            setCurrentRole(
+              nextAdmin ? (nextRoleVal === 'moderator' ? 'moderator' : 'admin') : null,
+            );
+          }
+        };
+
+        // Fast Path: When browser already holds a cached snapshot, send lightweight hashes & fetch ONLY new/changed items
+        if (hasCachedCloudRef.current && stateRef.current !== EMPTY_BOOT_STATE) {
+          const fingerprints = buildSyncFingerprints(stateRef.current, {
+            hasAdmins: hasAdminsRef.current,
+            schemaPending: schemaPendingRef.current,
+            syncHashes: syncHashesRef.current,
+            isStaff: Boolean(sentToken || currentAdminRef.current),
+          });
+          const deltaRes = await fetch('/api/bootstrap-delta', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(sentToken ? { Authorization: `Bearer ${sentToken}` } : {}),
+            },
             credentials: 'include',
             cache: 'no-store',
+            body: JSON.stringify(fingerprints),
           });
-          if (!mRes.ok) return;
-          const manifest = await mRes.json();
-          if (!manifest?.configured || mediaSyncEpochRef.current !== syncEpoch) return;
 
-          const curr = stateRef.current;
-          const hydrated: StoreState = {
-            ...curr,
-            members: curr.members.map((m) => ({
-              ...m,
-              photoUrl: manifest.members?.[m.id] || undefined,
-            })),
-            events: curr.events.map((ev) => {
-              const imgs: string[] | undefined = manifest.events?.[ev.id];
-              return {
-                ...ev,
-                imageUrl: imgs?.[0],
-                images: imgs && imgs.length > 0 ? imgs : undefined,
-              };
-            }),
-            notices: curr.notices.map((nt) => {
-              const imgs: string[] | undefined = manifest.notices?.[nt.id];
-              return {
-                ...nt,
-                imageUrl: imgs?.[0],
-                images: imgs && imgs.length > 0 ? imgs : undefined,
-              };
-            }),
-            news: curr.news.map((nw) => {
-              const imgs: string[] | undefined = manifest.news?.[nw.id];
-              return {
-                ...nw,
-                imageUrl: imgs?.[0],
-                images: imgs && imgs.length > 0 ? imgs : undefined,
-              };
-            }),
-            settings: {
-              ...curr.settings,
-              logoUrl:
-                manifest.settings?.logoUrl ||
-                curr.settings.logoUrl ||
-                INITIAL_STORE_STATE.settings.logoUrl,
-              heroImages: Array.isArray(manifest.settings?.heroImages)
-                ? manifest.settings.heroImages
-                : [],
-            },
-          };
-          stateRef.current = hydrated;
-          setState(hydrated);
-          if (!isStaffUser) {
-            persistPublicCloudCache(hydrated, Boolean(body.hasAdmins), null);
+          if (deltaRes.ok) {
+            const deltaBody = (await deltaRes.json()) as BootstrapDeltaResponse;
+            if (!deltaBody.configured) {
+              setIsCloudSynced(false);
+              setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+              return;
+            }
+
+            const isStaffUser = Boolean(deltaBody.currentAdmin);
+            const mediaPending = Boolean(deltaBody.mediaPending);
+            applyAuthMeta(
+              deltaBody.currentAdmin,
+              deltaBody.currentRole,
+              Boolean(deltaBody.hasAdmins),
+              Boolean(deltaBody.schemaPending),
+            );
+
+            if (deltaBody.unchanged) {
+              setIsBootstrapping(false);
+              return;
+            }
+
+            if (deltaBody.syncHashes) {
+              syncHashesRef.current = deltaBody.syncHashes;
+            }
+
+            const mergedState = applyDeltaToStoreState(stateRef.current, deltaBody, {
+              readIds,
+              rsvpIds,
+              isStaffUser,
+              defaultSettings: INITIAL_STORE_STATE.settings,
+              defaultPayments: INITIAL_STORE_STATE.payments,
+            });
+            stateRef.current = mergedState;
+            hasCachedCloudRef.current = true;
+            setState(mergedState);
+            setIsBootstrapping(false);
+
+            if (!mediaPending) {
+              if (!isStaffUser) {
+                persistPublicCloudCache(
+                  mergedState,
+                  Boolean(deltaBody.hasAdmins),
+                  Boolean(deltaBody.schemaPending),
+                  deltaBody.syncHashes,
+                );
+              }
+              prewarmSiteMedia(mergedState);
+              return;
+            }
+
+            const hasNewMediaNeeds = Boolean(
+              deltaBody.deltas?.members?.upserted?.length ||
+                deltaBody.deltas?.events?.upserted?.length ||
+                deltaBody.deltas?.notices?.upserted?.length ||
+                deltaBody.deltas?.news?.upserted?.length ||
+                deltaBody.deltas?.settings,
+            );
+            if (hasNewMediaNeeds) {
+              void hydrateDeferredMedia(
+                syncEpoch,
+                isStaffUser,
+                Boolean(deltaBody.hasAdmins),
+                Boolean(deltaBody.schemaPending),
+                deltaBody.syncHashes,
+              );
+            }
+            return;
           }
-          prewarmSiteMedia(hydrated);
-        } catch {
-          // Ignore deferred media load failure cleanly
         }
-      })();
-    } catch {
-      // Backend unavailable; remain in local fallback mode gracefully
-      setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
-    } finally {
-      setIsBootstrapping(false);
-      setIsCheckingAuth(false);
-    }
-  }, [persistPublicCloudCache]);
+
+        // First Visit / Full Fallback Path: GET /api/bootstrap
+        const res = await fetch('/api/bootstrap', {
+          headers: sentToken ? { Authorization: `Bearer ${sentToken}` } : undefined,
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!res.ok) {
+          setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+          return;
+        }
+        const body = await res.json();
+        if (!body.configured || !body.data) {
+          setIsCloudSynced(false);
+          setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+          return;
+        }
+
+        const isStaffUser = Boolean(body.currentAdmin);
+        const mediaPending = Boolean(body.mediaPending);
+        applyAuthMeta(
+          body.currentAdmin,
+          body.currentRole,
+          Boolean(body.hasAdmins),
+          Boolean(body.schemaPending),
+        );
+        if (body.syncHashes) {
+          syncHashesRef.current = body.syncHashes;
+        }
+
+        const prevSnap = stateRef.current;
+        const prevMemberPhotos = new Map(
+          prevSnap.members.filter((m) => m.photoUrl).map((m) => [m.id, m.photoUrl]),
+        );
+        const prevEventImgs = new Map(
+          prevSnap.events.filter((e) => e.images && e.images.length > 0).map((e) => [e.id, e.images]),
+        );
+        const prevNoticeImgs = new Map(
+          prevSnap.notices.filter((n) => n.images && n.images.length > 0).map((n) => [n.id, n.images]),
+        );
+        const prevNewsImgs = new Map(
+          prevSnap.news.filter((n) => n.images && n.images.length > 0).map((n) => [n.id, n.images]),
+        );
+
+        const nextState: StoreState = {
+          members: (body.data.members || []).map((m: Member) => {
+            if (m.photoUrl) return m;
+            if (mediaPending && (m.photoVisible || isStaffUser)) {
+              return { ...m, photoUrl: prevMemberPhotos.get(m.id) };
+            }
+            return m;
+          }),
+          committees: body.data.committees || [],
+          events: (body.data.events || []).map((ev: EventItem) => {
+            if (ev.images && ev.images.length > 0) return ev;
+            const fallbackImgs = mediaPending ? prevEventImgs.get(ev.id) : undefined;
+            return fallbackImgs ? { ...ev, imageUrl: fallbackImgs[0], images: fallbackImgs } : ev;
+          }),
+          notices: (body.data.notices || []).map((nt: NoticeItem) => {
+            if (nt.images && nt.images.length > 0) return nt;
+            const fallbackImgs = mediaPending ? prevNoticeImgs.get(nt.id) : undefined;
+            return fallbackImgs ? { ...nt, imageUrl: fallbackImgs[0], images: fallbackImgs } : nt;
+          }),
+          news: (body.data.news || []).map((nw: NewsItem) => {
+            if (nw.images && nw.images.length > 0) return nw;
+            const fallbackImgs = mediaPending ? prevNewsImgs.get(nw.id) : undefined;
+            return fallbackImgs ? { ...nw, imageUrl: fallbackImgs[0], images: fallbackImgs } : nw;
+          }),
+          notifications: (body.data.notifications || []).map((n: NotificationItem) => ({
+            ...n,
+            read: readIds.has(n.id),
+          })),
+          polls: Array.isArray(body.data.polls) ? body.data.polls : [],
+          payments:
+            body.data.payments && body.data.payments.length > 0
+              ? body.data.payments
+              : INITIAL_STORE_STATE.payments,
+          contactMessages: body.data.contactMessages || [],
+          admins: [],
+          settings: {
+            ...INITIAL_STORE_STATE.settings,
+            ...(body.data.settings || {}),
+            logoUrl:
+              body.data.settings?.logoUrl ??
+              (mediaPending
+                ? prevSnap.settings.logoUrl || INITIAL_STORE_STATE.settings.logoUrl
+                : INITIAL_STORE_STATE.settings.logoUrl),
+            heroImages:
+              Array.isArray(body.data.settings?.heroImages) &&
+              body.data.settings.heroImages.length > 0
+                ? body.data.settings.heroImages
+                : mediaPending
+                  ? prevSnap.settings.heroImages || []
+                  : [],
+          },
+          rsvpEventIds: rsvpIds,
+        };
+        stateRef.current = nextState;
+        hasCachedCloudRef.current = true;
+        setState(nextState);
+        setIsBootstrapping(false);
+
+        if (!mediaPending) {
+          if (!isStaffUser) {
+            persistPublicCloudCache(
+              nextState,
+              Boolean(body.hasAdmins),
+              Boolean(body.schemaPending),
+              body.syncHashes,
+            );
+          }
+          prewarmSiteMedia(nextState);
+          return;
+        }
+
+        void hydrateDeferredMedia(
+          syncEpoch,
+          isStaffUser,
+          Boolean(body.hasAdmins),
+          Boolean(body.schemaPending),
+          body.syncHashes,
+        );
+      } catch {
+        // Backend unavailable; remain in local/cached mode gracefully
+        setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+      } finally {
+        setIsBootstrapping(false);
+        setIsCheckingAuth(false);
+      }
+    },
+    [hydrateDeferredMedia, persistPublicCloudCache],
+  );
 
   useEffect(() => {
-    if (initialCloudCacheRef.current) {
-      prewarmSiteMedia(initialCloudCacheRef.current.state);
+    if (initialFastCacheRef.current) {
+      prewarmSiteMedia(initialFastCacheRef.current.state);
       void refreshFromServer({ background: true });
-    } else {
-      void refreshFromServer();
+      return;
     }
+
+    let cancelled = false;
+    void (async () => {
+      const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
+      const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
+      const idbSnap = await loadIndexedDbSnapshot(
+        readIds,
+        rsvpIds,
+        INITIAL_STORE_STATE.settings,
+        INITIAL_STORE_STATE.payments,
+      );
+      if (cancelled) return;
+      if (idbSnap && stateRef.current === EMPTY_BOOT_STATE) {
+        stateRef.current = idbSnap.state;
+        hasCachedCloudRef.current = true;
+        hasAdminsRef.current = idbSnap.hasAdmins;
+        schemaPendingRef.current = idbSnap.schemaPending;
+        syncHashesRef.current = idbSnap.syncHashes;
+        setState(idbSnap.state);
+        setIsCloudSynced(true);
+        setCloudHasAdmins(idbSnap.hasAdmins);
+        setSchemaPending(idbSnap.schemaPending);
+        setIsBootstrapping(false);
+        prewarmSiteMedia(idbSnap.state);
+        void refreshFromServer({ background: true });
+      } else {
+        void refreshFromServer();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [refreshFromServer]);
 
   // Periodic live check (every 60s when visible) for brand-new notifications on open website/PWA
@@ -769,6 +853,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return true;
     },
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const updateMemberBloodGroup = useCallback(
+    async (memberId: string, bloodGroup: string): Promise<{ ok: boolean; error?: string }> => {
+      if (isCloudSynced) {
+        const res = await fetch('/api/members/blood-group', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ memberId, bloodGroup }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const errMsg = body.error || 'রক্তের গ্রুপ সংরক্ষণ করা যায়নি';
+          showToast(errMsg, 'error');
+          return { ok: false, error: errMsg };
+        }
+        setState((prev) => {
+          const nextMembers = prev.members.map((m) =>
+            m.id === memberId ? { ...m, bloodGroup } : m,
+          );
+          const nextState = { ...prev, members: nextMembers };
+          stateRef.current = nextState;
+          persistPublicCloudCache(nextState, cloudHasAdmins, schemaPending, syncHashesRef.current);
+          return nextState;
+        });
+        await refreshFromServer();
+        return { ok: true };
+      }
+
+      setState((prev) => ({
+        ...prev,
+        members: prev.members.map((m) =>
+          m.id === memberId ? { ...m, bloodGroup } : m,
+        ),
+      }));
+      return { ok: true };
+    },
+    [isCloudSynced, cloudHasAdmins, schemaPending, persistPublicCloudCache, refreshFromServer, showToast],
   );
 
   const deleteMember = useCallback(
@@ -1677,7 +1799,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         };
         stateRef.current = updatedState;
         setState(updatedState);
-        persistPublicCloudCache(updatedState, cloudHasAdmins, null);
+        persistPublicCloudCache(updatedState, cloudHasAdmins, schemaPending, syncHashesRef.current);
         await refreshFromServer();
         return true;
       }
@@ -1694,6 +1816,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       reportAdminError,
       persistPublicCloudCache,
       cloudHasAdmins,
+      schemaPending,
     ],
   );
 
@@ -1775,12 +1898,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: body.error || 'এডমিন তৈরি করা যায়নি' };
         }
         authSyncSeqRef.current += 1;
-        bootstrapEtagRef.current = null;
-        try {
-          localStorage.removeItem(CLOUD_ETAG_KEY);
-        } catch {
-          // ignore
-        }
+        syncHashesRef.current = undefined;
         adminTokenRef.current = body.token;
         const resolvedName = body.username || cleanUser;
         currentAdminRef.current = resolvedName;
@@ -1836,12 +1954,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: body.error || 'ব্যবহারকারীর নাম বা পাসওয়ার্ড ভুল' };
         }
         authSyncSeqRef.current += 1;
-        bootstrapEtagRef.current = null;
-        try {
-          localStorage.removeItem(CLOUD_ETAG_KEY);
-        } catch {
-          // ignore
-        }
+        syncHashesRef.current = undefined;
         adminTokenRef.current = body.token;
         const resolvedName = body.username || cleanUser;
         currentAdminRef.current = resolvedName;
@@ -1871,12 +1984,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const logoutAdmin = useCallback(() => {
     authSyncSeqRef.current += 1;
-    bootstrapEtagRef.current = null;
-    try {
-      localStorage.removeItem(CLOUD_ETAG_KEY);
-    } catch {
-      // ignore
-    }
+    syncHashesRef.current = undefined;
+    hasCachedCloudRef.current = false;
     adminTokenRef.current = null;
     currentAdminRef.current = null;
     setCurrentAdmin(null);
@@ -2377,6 +2486,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       dismissToast,
       addMember,
       updateMember,
+      updateMemberBloodGroup,
       deleteMember,
       addNotice,
       updateNotice,
@@ -2443,6 +2553,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       dismissToast,
       addMember,
       updateMember,
+      updateMemberBloodGroup,
       deleteMember,
       addNotice,
       updateNotice,

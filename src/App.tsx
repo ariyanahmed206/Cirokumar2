@@ -16,6 +16,8 @@ const loadDonatePage = () => import('./pages/DonatePage');
 const loadContactPage = () => import('./pages/ContactPage');
 const loadAdminLoginPage = () => import('./pages/AdminLoginPage');
 const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
+const loadBloodSearchPage = () => import('./pages/BloodSearchPage');
+const loadConstitutionPage = () => import('./pages/ConstitutionPage');
 const loadNotFoundPage = () => import('./pages/NotFoundPage');
 
 const MembersPage = lazy(() => loadMembersPage().then((m) => ({ default: m.MembersPage })));
@@ -44,6 +46,12 @@ const AdminLoginPage = lazy(() =>
 const AdminDashboardPage = lazy(() =>
   loadAdminDashboardPage().then((m) => ({ default: m.AdminDashboardPage })),
 );
+const BloodSearchPage = lazy(() =>
+  loadBloodSearchPage().then((m) => ({ default: m.BloodSearchPage })),
+);
+const ConstitutionPage = lazy(() =>
+  loadConstitutionPage().then((m) => ({ default: m.ConstitutionPage })),
+);
 const NotFoundPage = lazy(() => loadNotFoundPage().then((m) => ({ default: m.NotFoundPage })));
 
 const prefetchedPaths = new Set<string>();
@@ -63,6 +71,8 @@ export function preloadRoute(rawPath: string) {
   else if (path === '/notifications') void loadNotificationsPage();
   else if (path === '/donate') void loadDonatePage();
   else if (path === '/contact') void loadContactPage();
+  else if (path === '/blood-search') void loadBloodSearchPage();
+  else if (path === '/constitution') void loadConstitutionPage();
   else if (path === '/admin/login') void loadAdminLoginPage();
   else if (path === '/admin') void loadAdminDashboardPage();
 }
@@ -111,6 +121,8 @@ function getTitleForPath(path: string): string {
   if (path === '/notifications') return `বিজ্ঞপ্তি — ${brand}`;
   if (path === '/donate') return `ডোনেট ও সহযোগিতা — ${brand}`;
   if (path === '/contact') return `যোগাযোগ — ${brand}`;
+  if (path === '/blood-search') return `জরুরি রক্ত সন্ধান — ${brand}`;
+  if (path === '/constitution') return `গঠনতন্ত্র — ${brand}`;
   if (path.startsWith('/admin')) return `এডমিন প্যানেল — ${brand}`;
   return brand;
 }
@@ -122,9 +134,17 @@ function AppRoutes() {
 
   useEffect(() => {
     const warmPrimaryRoutes = () => {
-      ['/members', '/committees', '/events', '/notices', '/news', '/polls', '/biodata'].forEach(
-        preloadRoute,
-      );
+      [
+        '/members',
+        '/blood-search',
+        '/constitution',
+        '/committees',
+        '/events',
+        '/notices',
+        '/news',
+        '/polls',
+        '/biodata',
+      ].forEach(preloadRoute);
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -231,6 +251,8 @@ function AppRoutes() {
     if (path === '/notifications') return <NotificationsPage navigate={navigate} />;
     if (path === '/donate') return <DonatePage />;
     if (path === '/contact') return <ContactPage />;
+    if (path === '/blood-search') return <BloodSearchPage navigate={navigate} />;
+    if (path === '/constitution') return <ConstitutionPage />;
     if (path === '/admin/login') return <AdminLoginPage navigate={navigate} />;
     if (path === '/admin') return <AdminDashboardPage navigate={navigate} />;
     return <NotFoundPage navigate={navigate} />;

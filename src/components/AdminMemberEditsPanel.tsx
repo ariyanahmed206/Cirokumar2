@@ -10,6 +10,7 @@ const FIELD_LABELS: { key: keyof MemberEditProposal; label: string }[] = [
   { key: 'age', label: 'বয়স' },
   { key: 'profession', label: 'পেশা' },
   { key: 'area', label: 'এলাকা' },
+  { key: 'bloodGroup', label: 'রক্তের গ্রুপ' },
   { key: 'education', label: 'শিক্ষাগত যোগ্যতা' },
   { key: 'phone', label: 'ফোন নম্বর' },
   { key: 'email', label: 'ইমেইল' },

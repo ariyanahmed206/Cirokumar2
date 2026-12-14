@@ -1,3 +1,6 @@
+export const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'] as const;
+export type BloodGroup = (typeof BLOOD_GROUPS)[number];
+
 export interface Member {
   id: string;
   memberNo: string;
@@ -5,6 +8,7 @@ export interface Member {
   age: number;
   profession: string;
   area: string;
+  bloodGroup?: BloodGroup | string;
   education?: string;
   phone?: string;
   email?: string;
@@ -163,6 +167,7 @@ export interface SiteSettings {
   designerCredit: string;
   slogans?: string[];
   headlineTicker?: HeadlineTickerSettings;
+  constitution?: string;
 }
 
 export interface ToastMessage {
@@ -178,6 +183,7 @@ export interface MemberEditProposal {
   age?: number;
   profession?: string;
   area?: string;
+  bloodGroup?: string | null;
   education?: string | null;
   phone?: string | null;
   email?: string | null;

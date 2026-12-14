@@ -5,6 +5,7 @@ import {
   Briefcase,
   CheckCircle2,
   Download,
+  Droplets,
   Heart,
   Mail,
   MapPin,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { BLOOD_GROUPS } from '../types';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { preloadPhotocardAssets } from '../utils/photocardCache';
@@ -43,6 +45,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
   const [eAge, setEAge] = useState('');
   const [eProfession, setEProfession] = useState('');
   const [eArea, setEArea] = useState('');
+  const [eBloodGroup, setEBloodGroup] = useState('');
   const [eEducation, setEEducation] = useState('');
   const [ePhone, setEPhone] = useState('');
   const [eEmail, setEEmail] = useState('');
@@ -88,6 +91,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     setEAge(String(member.age));
     setEProfession(member.profession);
     setEArea(member.area);
+    setEBloodGroup(member.bloodGroup || '');
     setEEducation(member.education || '');
     setEPhone(member.phone || '');
     setEEmail(member.email || '');
@@ -138,6 +142,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
       age?: number;
       profession?: string;
       area?: string;
+      bloodGroup?: string | null;
       education?: string | null;
       phone?: string | null;
       email?: string | null;
@@ -162,6 +167,9 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     if (ageNum !== member.age) payload.age = ageNum;
     if (eProfession.trim() !== member.profession) payload.profession = eProfession.trim();
     if (finalArea !== member.area) payload.area = finalArea;
+    if ((eBloodGroup || null) !== (member.bloodGroup || null)) {
+      payload.bloodGroup = eBloodGroup || null;
+    }
     if ((eEducation.trim() || null) !== (member.education || null)) {
       payload.education = eEducation.trim() || null;
     }
@@ -340,6 +348,15 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
                   {formatBnDate(member.joinedAt)}
                 </dd>
               </div>
+              {member.bloodGroup ? (
+                <div className="flex items-start gap-3">
+                  <Droplets className="w-4 h-4 text-red-600 mt-1 shrink-0" />
+                  <div>
+                    <dt className="text-xs font-medium text-slate-500">রক্তের গ্রুপ</dt>
+                    <dd className="mt-0.5 font-bold text-red-700">{member.bloodGroup}</dd>
+                  </div>
+                </div>
+              ) : null}
               {member.education ? (
                 <div className="flex items-start gap-3">
                   <BookOpen className="w-4 h-4 text-blue-600 mt-1 shrink-0" />
@@ -568,6 +585,21 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
                     required
                     compact
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">রক্তের গ্রুপ</label>
+                  <select
+                    value={eBloodGroup}
+                    onChange={(e) => setEBloodGroup(e.target.value)}
+                    className="w-full px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="">নির্বাচন করুন</option>
+                    {BLOOD_GROUPS.map((bg) => (
+                      <option key={bg} value={bg}>
+                        {bg}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">শিক্ষাগত যোগ্যতা</label>

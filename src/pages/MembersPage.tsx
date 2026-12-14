@@ -272,7 +272,7 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
 
         {/* Search, Cascading Area Dropdowns & Sort Controls */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
-          <div className="relative lg:col-span-5">
+          <div className={`relative ${divisionFilter !== 'সব' || districtFilter !== 'সব' ? 'lg:col-span-5' : 'lg:col-span-7'}`}>
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -294,7 +294,7 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
               setDistrictFilter('সব');
               setPage(1);
             }}
-            className="lg:col-span-2 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
+            className="lg:col-span-3 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
           >
             <option value="সব">সকল বিভাগ</option>
             {divisionStats.map((d) => (
@@ -304,22 +304,24 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
             ))}
           </select>
 
-          <select
-            aria-label="জেলা নির্বাচন করুন"
-            value={districtFilter}
-            onChange={(e) => {
-              setDistrictFilter(e.target.value);
-              setPage(1);
-            }}
-            className="lg:col-span-3 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
-          >
-            <option value="সব">সকল জেলা</option>
-            {districtStats.map((d) => (
-              <option key={d.name} value={d.name}>
-                {d.name} ({toBnDigits(d.count)})
-              </option>
-            ))}
-          </select>
+          {divisionFilter !== 'সব' || districtFilter !== 'সব' ? (
+            <select
+              aria-label="জেলা নির্বাচন করুন"
+              value={districtFilter}
+              onChange={(e) => {
+                setDistrictFilter(e.target.value);
+                setPage(1);
+              }}
+              className="lg:col-span-2 px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
+            >
+              <option value="সব">সকল জেলা</option>
+              {districtStats.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.name} ({toBnDigits(d.count)})
+                </option>
+              ))}
+            </select>
+          ) : null}
 
           <select
             aria-label="ক্রম নির্বাচন করুন"

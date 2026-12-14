@@ -3,7 +3,7 @@ import { CheckCircle2, Trash2, Upload } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { isValidEmail, readImageFile } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
-import { Member } from '../types';
+import { BLOOD_GROUPS, Member } from '../types';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 
 interface BiodataPageProps {
@@ -18,6 +18,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
   const [age, setAge] = useState('');
   const [profession, setProfession] = useState('');
   const [area, setArea] = useState('');
+  const [bloodGroup, setBloodGroup] = useState('');
   const [education, setEducation] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -95,6 +96,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
       age: parsedAge,
       profession: profession.trim(),
       area: normalizedArea,
+      bloodGroup: bloodGroup || undefined,
       education: education.trim() || undefined,
       phone: phone.trim() || undefined,
       email: email.trim() || undefined,
@@ -253,6 +255,25 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 onChange={setArea}
                 required
               />
+            </div>
+
+            <div>
+              <label htmlFor="bio-blood-group" className="block text-sm font-medium text-slate-800 mb-1.5">
+                রক্তের গ্রুপ (জরুরি রক্তদানের জন্য)
+              </label>
+              <select
+                id="bio-blood-group"
+                value={bloodGroup}
+                onChange={(e) => setBloodGroup(e.target.value)}
+                className="w-full px-3.5 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+              >
+                <option value="">রক্তের গ্রুপ নির্বাচন করুন (ঐচ্ছিক)</option>
+                {BLOOD_GROUPS.map((bg) => (
+                  <option key={bg} value={bg}>
+                    {bg}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>

@@ -44,7 +44,11 @@ function normalizeTickerState(raw?: HeadlineTickerSettings): HeadlineTickerSetti
   };
 }
 
-export function AdminSlogansAndTickerManager() {
+interface AdminSlogansAndTickerManagerProps {
+  section?: 'all' | 'slogans' | 'ticker';
+}
+
+export function AdminSlogansAndTickerManager({ section = 'all' }: AdminSlogansAndTickerManagerProps) {
   const { state, updateSettings, showToast } = useStore();
 
   // --- Slogans State ---
@@ -191,6 +195,7 @@ export function AdminSlogansAndTickerManager() {
   return (
     <>
       {/* Card A: Slogans Manager */}
+      {section !== 'ticker' ? (
       <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -301,8 +306,10 @@ export function AdminSlogansAndTickerManager() {
           </button>
         </div>
       </div>
+      ) : null}
 
       {/* Card B: Headline Ticker Manager */}
+      {section !== 'slogans' ? (
       <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -553,6 +560,7 @@ export function AdminSlogansAndTickerManager() {
           </button>
         </div>
       </div>
+      ) : null}
     </>
   );
 }

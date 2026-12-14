@@ -3,23 +3,29 @@ import {
   ArrowLeft,
   Bell,
   BellRing,
+  BookOpen,
   Calendar,
   Camera,
   CreditCard,
+  Database,
   Download,
   FileText,
   Globe,
   History,
+  Image as ImageIcon,
+  Link2,
   Lock,
   LogOut,
   MessageCircle,
   Newspaper,
   Pencil,
   Plus,
+  Radio,
   RotateCcw,
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Unlock,
   Upload,
@@ -30,7 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { Member, PaymentAccountType, PaymentMethod, StaffRole } from '../types';
+import { BLOOD_GROUPS, Member, PaymentAccountType, PaymentMethod, StaffRole } from '../types';
 import {
   downloadFullBackupJson,
   downloadMembersCsv,
@@ -53,6 +59,7 @@ import { AdminLiveChatPanel } from '../components/AdminLiveChatPanel';
 import { AdminBulkNoticePanel } from '../components/AdminBulkNoticePanel';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ASSETS } from '../data/seed';
+import { DEFAULT_CONSTITUTION_TEXT } from '../data/constitution';
 
 interface AdminDashboardPageProps {
   navigate: (path: string) => void;
@@ -73,6 +80,16 @@ type AdminTab =
   | 'activities'
   | 'admins'
   | 'settings';
+
+type SettingsSection =
+  | 'hero'
+  | 'slogans'
+  | 'ticker'
+  | 'logo'
+  | 'links'
+  | 'constitution'
+  | 'backup'
+  | 'reset';
 
 const TABS: {
   id: AdminTab;
@@ -161,6 +178,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [mAge, setMAge] = useState('');
   const [mProf, setMProf] = useState('');
   const [mArea, setMArea] = useState('');
+  const [mBloodGroup, setMBloodGroup] = useState('');
   const [mEdu, setMEdu] = useState('');
   const [mPhone, setMPhone] = useState('');
   const [mEmail, setMEmail] = useState('');
@@ -271,9 +289,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [newAdminRole, setNewAdminRole] = useState<StaffRole>('moderator');
 
   // Site settings state
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [appLink, setAppLink] = useState(state.settings.appDownloadUrl);
   const [fbLink, setFbLink] = useState(state.settings.facebookUrl);
   const [designerCredit, setDesignerCredit] = useState(state.settings.designerCredit);
+  const [constitutionDraft, setConstitutionDraft] = useState(
+    state.settings.constitution || DEFAULT_CONSTITUTION_TEXT,
+  );
+  const [savingConstitution, setSavingConstitution] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const logoRef = useRef<HTMLInputElement | null>(null);
   const backupRef = useRef<HTMLInputElement | null>(null);
@@ -297,7 +320,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setAppLink(state.settings.appDownloadUrl);
     setFbLink(state.settings.facebookUrl);
     setDesignerCredit(state.settings.designerCredit);
+    setConstitutionDraft(state.settings.constitution || DEFAULT_CONSTITUTION_TEXT);
   }, [state.settings]);
+
+  useEffect(() => {
+    if (tab !== 'settings') {
+      setSettingsSection(null);
+    }
+  }, [tab]);
 
   useEffect(() => {
     if (!isSuperAdmin && tab && TABS.some((t) => t.id === tab && t.adminOnly)) {
@@ -353,6 +383,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setMAge('');
     setMProf('');
     setMArea('');
+    setMBloodGroup('');
     setMEdu('');
     setMPhone('');
     setMEmail('');
@@ -370,6 +401,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setMAge(String(m.age));
     setMProf(m.profession);
     setMArea(m.area);
+    setMBloodGroup(m.bloodGroup || '');
     setMEdu(m.education || '');
     setMPhone(m.phone || '');
     setMEmail(m.email || '');
@@ -412,6 +444,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       age: ageNum,
       profession: mProf.trim(),
       area: mArea.trim(),
+      bloodGroup: mBloodGroup.trim() || undefined,
       education: mEdu.trim() || undefined,
       phone: mPhone.trim() || undefined,
       email: mEmail.trim() || undefined,
@@ -486,6 +519,19 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             compact
           />
         </div>
+        <select
+          value={mBloodGroup}
+          onChange={(e) => setMBloodGroup(e.target.value)}
+          aria-label="রক্তের গ্রুপ"
+          className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+        >
+          <option value="">রক্তের গ্রুপ (ঐচ্ছিক)</option>
+          {BLOOD_GROUPS.map((bg) => (
+            <option key={bg} value={bg}>
+              {bg}
+            </option>
+          ))}
+        </select>
         <input
           type="text"
           value={mEdu}
@@ -854,7 +900,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   metaText = `${toBnDigits(staffAccounts.length)} টি স্টাফ অ্যাকাউন্ট`;
                   break;
                 case 'settings':
-                  metaText = 'স্লাইডার, লোগো ও ব্যাকআপ';
+                  metaText = 'স্লাইডার, গঠনতন্ত্র ও ব্যাকআপ';
                   break;
               }
               return (
@@ -2749,208 +2795,391 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
               </div>
             ) : null}
 
-            {/* 8. Site Settings (Admin only) */}
+            {/* 8. Site Settings (Admin only — Card-style option grid) */}
             {tab === 'settings' && isSuperAdmin ? (
-              <div className="space-y-6">
-                <HeroSlideshowManager />
-                <AdminSlogansAndTickerManager />
-
-                <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">লোগো আপলোড করুন</h2>
-                    <p className="text-xs text-slate-500">
-                      হেডারে প্রদর্শিত হবে এমন একটি লোগো ইমেজ আপলোড করুন।
-                    </p>
+              settingsSection === null ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                    {(
+                      [
+                        {
+                          id: 'hero',
+                          label: 'হোমপেজের ছবি ও স্লাইডশো',
+                          meta: 'ব্যাকগ্রাউন্ড স্লাইডার ও ছবির সময়',
+                          icon: ImageIcon,
+                        },
+                        {
+                          id: 'slogans',
+                          label: 'মূলমন্ত্র ব্যবস্থাপনা (হোমপেজ স্লাইডশো)',
+                          meta: `${toBnDigits((state.settings.slogans || []).length || 4)}টি মূলমন্ত্র`,
+                          icon: Sparkles,
+                        },
+                        {
+                          id: 'ticker',
+                          label: 'শিরোনাম (নিউজ টিকার) ব্যবস্থাপনা',
+                          meta:
+                            state.settings.headlineTicker?.enabled !== false
+                              ? 'টিকার চালু রয়েছে'
+                              : 'টিকার বন্ধ',
+                          icon: Radio,
+                        },
+                        {
+                          id: 'logo',
+                          label: 'লোগো আপলোড করুন',
+                          meta: 'হেডার ও অফিসিয়াল ব্র্যান্ডিং',
+                          icon: Upload,
+                        },
+                        {
+                          id: 'links',
+                          label: 'অ্যাপ ডাউনলোড লিংক ও তথ্য',
+                          meta: 'অ্যাপ, ফেসবুক ও ফুটার ক্রেডিট',
+                          icon: Link2,
+                        },
+                        {
+                          id: 'constitution',
+                          label: 'গঠনতন্ত্র সংশোধন',
+                          meta: 'কেন্দ্রীয় গঠনতন্ত্র ও নীতিমালা',
+                          icon: BookOpen,
+                        },
+                        {
+                          id: 'backup',
+                          label: 'ডেটা ব্যাকআপ ও রিস্টোর',
+                          meta: 'JSON / CSV ডাউনলোড ও রিস্টোর',
+                          icon: Database,
+                        },
+                        ...(!isCloudSynced
+                          ? [
+                              {
+                                id: 'reset' as const,
+                                label: 'ডেমো ডেটা রিসেট',
+                                meta: 'প্রাথমিক ডেমো তথ্যে ফিরুন',
+                                icon: RotateCcw,
+                              },
+                            ]
+                          : []),
+                      ] as {
+                        id: SettingsSection;
+                        label: string;
+                        meta: string;
+                        icon: React.ComponentType<{ className?: string }>;
+                      }[]
+                    ).map((card) => {
+                      const CardIcon = card.icon;
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => setSettingsSection(card.id)}
+                          className={`group flex flex-col justify-between gap-2.5 p-4 min-h-[104px] rounded-xl border bg-white text-slate-900 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                            card.id === 'reset'
+                              ? 'border-red-200 hover:border-red-400 hover:bg-red-50/40'
+                              : 'border-slate-200 hover:border-blue-400 hover:bg-slate-50/70'
+                          }`}
+                        >
+                          <span
+                            className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                              card.id === 'reset'
+                                ? 'bg-red-50 text-red-600 group-hover:bg-red-100'
+                                : 'bg-blue-50 text-blue-700 group-hover:bg-blue-100'
+                            }`}
+                          >
+                            <CardIcon className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-xs sm:text-sm font-bold leading-snug text-slate-900">
+                              {card.label}
+                            </p>
+                            <p className="text-[11px] leading-tight text-slate-500 truncate">
+                              {card.meta}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="flex items-center gap-4">
-                    <ResilientImage
-                      src={state.settings.logoUrl || ASSETS.crest}
-                      fallbackSrc={ASSETS.crest}
-                      alt="বর্তমান লোগো"
-                      className="w-16 h-16 rounded-lg border border-slate-200 p-1 object-contain bg-white"
-                    />
-                    <div className="space-y-2">
-                      <p className="text-xs text-slate-500">বর্তমান লোগো</p>
-                      <input
-                        ref={logoRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/gif,image/webp"
-                        onChange={handleLogoUpload}
-                        className="hidden"
-                      />
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setSettingsSection(null)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>সাইট সেটিংস কার্ডে ফিরুন</span>
+                    </button>
+                  </div>
+
+                  {settingsSection === 'hero' ? <HeroSlideshowManager /> : null}
+                  {settingsSection === 'slogans' ? (
+                    <AdminSlogansAndTickerManager section="slogans" />
+                  ) : null}
+                  {settingsSection === 'ticker' ? (
+                    <AdminSlogansAndTickerManager section="ticker" />
+                  ) : null}
+
+                  {settingsSection === 'logo' ? (
+                    <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                      <div>
+                        <h2 className="text-base font-bold text-slate-900">লোগো আপলোড করুন</h2>
+                        <p className="text-xs text-slate-500">
+                          হেডারে প্রদর্শিত হবে এমন একটি লোগো ইমেজ আপলোড করুন।
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-4">
+                        <ResilientImage
+                          src={state.settings.logoUrl || ASSETS.crest}
+                          fallbackSrc={ASSETS.crest}
+                          alt="বর্তমান লোগো"
+                          className="w-16 h-16 rounded-lg border border-slate-200 p-1 object-contain bg-white"
+                        />
+                        <div className="space-y-2">
+                          <p className="text-xs text-slate-500">বর্তমান লোগো</p>
+                          <input
+                            ref={logoRef}
+                            type="file"
+                            accept="image/jpeg,image/png,image/gif,image/webp"
+                            onChange={handleLogoUpload}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => logoRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>নতুন লোগো নির্বাচন</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {settingsSection === 'links' ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const ok = await updateSettings({
+                          appDownloadUrl: appLink.trim(),
+                          facebookUrl: fbLink.trim() || state.settings.facebookUrl,
+                          designerCredit: designerCredit.trim(),
+                        });
+                        if (ok) showToast('লিংক সংরক্ষিত হয়েছে');
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+                    >
+                      <h2 className="text-base font-bold text-slate-900">অ্যাপ ডাউনলোড লিংক ও তথ্য</h2>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          অ্যাপ ডাউনলোড লিংক (ফুটার ও মোবাইল মেনুতে প্রদর্শিত হবে)
+                        </label>
+                        <input
+                          type="url"
+                          value={appLink}
+                          onChange={(e) => setAppLink(e.target.value)}
+                          placeholder="https://example.com/app.apk"
+                          className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          ফেসবুক পেজ লিংক
+                        </label>
+                        <input
+                          type="url"
+                          value={fbLink}
+                          onChange={(e) => setFbLink(e.target.value)}
+                          className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          ফুটার ডিজাইনার ক্রেডিট
+                        </label>
+                        <input
+                          type="text"
+                          value={designerCredit}
+                          onChange={(e) => setDesignerCredit(e.target.value)}
+                          className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
                       <button
-                        type="button"
-                        onClick={() => logoRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                        type="submit"
+                        className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
                       >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>নতুন লোগো নির্বাচন</span>
+                        সংরক্ষণ করুন
                       </button>
-                    </div>
-                  </div>
-                </div>
+                    </form>
+                  ) : null}
 
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const ok = await updateSettings({
-                      appDownloadUrl: appLink.trim(),
-                      facebookUrl: fbLink.trim() || state.settings.facebookUrl,
-                      designerCredit: designerCredit.trim(),
-                    });
-                    if (ok) showToast('লিংক সংরক্ষিত হয়েছে');
-                  }}
-                  className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
-                >
-                  <h2 className="text-base font-bold text-slate-900">অ্যাপ ডাউনলোড লিংক ও তথ্য</h2>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      অ্যাপ ডাউনলোড লিংক (ফুটার ও মোবাইল মেনুতে প্রদর্শিত হবে)
-                    </label>
-                    <input
-                      type="url"
-                      value={appLink}
-                      onChange={(e) => setAppLink(e.target.value)}
-                      placeholder="https://example.com/app.apk"
-                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      ফেসবুক পেজ লিংক
-                    </label>
-                    <input
-                      type="url"
-                      value={fbLink}
-                      onChange={(e) => setFbLink(e.target.value)}
-                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      ফুটার ডিজাইনার ক্রেডিট
-                    </label>
-                    <input
-                      type="text"
-                      value={designerCredit}
-                      onChange={(e) => setDesignerCredit(e.target.value)}
-                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
-                  >
-                    সংরক্ষণ করুন
-                  </button>
-                </form>
-
-                <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">ডেটা ব্যাকআপ ও রিস্টোর</h2>
-                    <p className="text-xs text-slate-600">
-                      যেকোনো সময় সকল সদস্য (CSV/JSON), নোটিশ, ইভেন্ট ও কমিটির নিরাপদ ব্যাকআপ ডাউনলোড বা পুনরুদ্ধার করুন।
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const { admins: _admins, ...exportable } = state;
-                        downloadFullBackupJson(exportable);
-                        showToast('সম্পূর্ণ JSON ব্যাকআপ ডাউনলোড হয়েছে');
+                  {settingsSection === 'constitution' ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const trimmed = constitutionDraft.trim();
+                        if (!trimmed) {
+                          showToast('গঠনতন্ত্র খালি রাখা যাবে না', 'error');
+                          return;
+                        }
+                        setSavingConstitution(true);
+                        const ok = await updateSettings({ constitution: trimmed });
+                        setSavingConstitution(false);
+                        if (ok) showToast('সংগঠনের গঠনতন্ত্র সংরক্ষিত হয়েছে');
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                      className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>সম্পূর্ণ ব্যাকআপ (JSON)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        downloadMembersCsv(state.members);
-                        showToast('সদস্য তালিকা CSV ডাউনলোড হয়েছে');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>সদস্য তালিকা (CSV)</span>
-                    </button>
-                    <input
-                      ref={backupRef}
-                      type="file"
-                      accept="application/json,.json"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = async () => {
-                          if (typeof reader.result !== 'string') return;
-                          const res = await importBackupJson(reader.result);
-                          if (!res.ok) {
-                            showToast(res.error || 'রিস্টোর ব্যর্থ হয়েছে', 'error');
-                          } else {
-                            showToast('ব্যাকআপ সফলভাবে রিস্টোর হয়েছে!');
-                          }
-                          if (backupRef.current) backupRef.current.value = '';
-                        };
-                        reader.readAsText(file);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => backupRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>ব্যাকআপ রিস্টোর (JSON)</span>
-                    </button>
-                  </div>
-                </div>
-
-                {!isCloudSynced ? (
-                  <div className="rounded-xl border border-red-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900">ডেমো ডেটা রিসেট</h2>
-                      <p className="text-xs text-slate-600">
-                        সদস্য, নোটিশ, ইভেন্ট ও কমিটি প্রাথমিক অবস্থায় ফিরিয়ে আনুন (এডমিন অ্যাকাউন্ট থাকবে)।
-                      </p>
-                    </div>
-                    {confirmReset ? (
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-bold text-slate-900">গঠনতন্ত্র সংশোধন</h2>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            এখান থেকে সংগঠনের কেন্দ্রীয় গঠনতন্ত্র ও নীতিমালা সংশোধন করলে তা গঠনতন্ত্র পেজে সাথে সাথে আপডেট হবে।
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setConfirmReset(false)}
-                          className="px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                          onClick={() => navigate('/constitution')}
+                          className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
                         >
-                          বাতিল
+                          গঠনতন্ত্র পেজ দেখুন
+                        </button>
+                      </div>
+                      <textarea
+                        rows={18}
+                        value={constitutionDraft}
+                        onChange={(e) => setConstitutionDraft(e.target.value)}
+                        maxLength={45000}
+                        className="w-full px-3.5 py-3 text-sm leading-relaxed border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 font-sans"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => setConstitutionDraft(DEFAULT_CONSTITUTION_TEXT)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>ডিফল্ট গঠনতন্ত্র ফিরুন</span>
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingConstitution}
+                          className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingConstitution ? 'সংরক্ষণ হচ্ছে...' : 'গঠনতন্ত্র সংরক্ষণ করুন'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : null}
+
+                  {settingsSection === 'backup' ? (
+                    <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                      <div>
+                        <h2 className="text-base font-bold text-slate-900">ডেটা ব্যাকআপ ও রিস্টোর</h2>
+                        <p className="text-xs text-slate-600">
+                          যেকোনো সময় সকল সদস্য (CSV/JSON), নোটিশ, ইভেন্ট ও কমিটির নিরাপদ ব্যাকআপ ডাউনলোড বা পুনরুদ্ধার করুন।
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const { admins: _admins, ...exportable } = state;
+                            downloadFullBackupJson(exportable);
+                            showToast('সম্পূর্ণ JSON ব্যাকআপ ডাউনলোড হয়েছে');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>সম্পূর্ণ ব্যাকআপ (JSON)</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => {
-                            resetAllData();
-                            setConfirmReset(false);
-                            showToast('তথ্য প্রাথমিক অবস্থায় ফিরিয়ে আনা হয়েছে', 'info');
+                            downloadMembersCsv(state.members);
+                            showToast('সদস্য তালিকা CSV ডাউনলোড হয়েছে');
                           }}
-                          className="px-3 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
                         >
-                          নিশ্চিত রিসেট
+                          <Download className="w-3.5 h-3.5" />
+                          <span>সদস্য তালিকা (CSV)</span>
+                        </button>
+                        <input
+                          ref={backupRef}
+                          type="file"
+                          accept="application/json,.json"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = async () => {
+                              if (typeof reader.result !== 'string') return;
+                              const res = await importBackupJson(reader.result);
+                              if (!res.ok) {
+                                showToast(res.error || 'রিস্টোর ব্যর্থ হয়েছে', 'error');
+                              } else {
+                                showToast('ব্যাকআপ সফলভাবে রিস্টোর হয়েছে!');
+                              }
+                              if (backupRef.current) backupRef.current.value = '';
+                            };
+                            reader.readAsText(file);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => backupRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>ব্যাকআপ রিস্টোর (JSON)</span>
                         </button>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmReset(true)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-red-700 border border-red-200 bg-red-50 rounded-lg hover:bg-red-100 whitespace-nowrap cursor-pointer self-start sm:self-auto"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>রিসেট করুন</span>
-                      </button>
-                    )}
-                  </div>
-                ) : null}
-              </div>
+                    </div>
+                  ) : null}
+
+                  {settingsSection === 'reset' && !isCloudSynced ? (
+                    <div className="rounded-xl border border-red-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <h2 className="text-base font-bold text-slate-900">ডেমো ডেটা রিসেট</h2>
+                        <p className="text-xs text-slate-600">
+                          সদস্য, নোটিশ, ইভেন্ট ও কমিটি প্রাথমিক অবস্থায় ফিরিয়ে আনুন (এডমিন অ্যাকাউন্ট থাকবে)।
+                        </p>
+                      </div>
+                      {confirmReset ? (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReset(false)}
+                            className="px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                          >
+                            বাতিল
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              resetAllData();
+                              setConfirmReset(false);
+                              showToast('তথ্য প্রাথমিক অবস্থায় ফিরিয়ে আনা হয়েছে', 'info');
+                            }}
+                            className="px-3 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
+                          >
+                            নিশ্চিত রিসেট
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmReset(true)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-red-700 border border-red-200 bg-red-50 rounded-lg hover:bg-red-100 whitespace-nowrap cursor-pointer self-start sm:self-auto"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>রিসেট করুন</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )
             ) : null}
           </div>
         )}
