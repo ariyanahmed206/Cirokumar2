@@ -351,15 +351,6 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                   </a>
                 </li>
                 <li>
-                  <a
-                    href="/constitution"
-                    onClick={(e) => handleLinkClick(e, '/constitution')}
-                    className="hover:text-slate-900 hover:underline"
-                  >
-                    গঠনতন্ত্র
-                  </a>
-                </li>
-                <li>
                   <a href="/news" onClick={(e) => handleLinkClick(e, '/news')} className="hover:text-slate-900 hover:underline">
                     নিউজ ও সংবাদ
                   </a>
@@ -426,11 +417,11 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                 </li>
                 <li>
                   <a
-                    href={currentAdmin ? '/admin' : '/admin/login'}
-                    onClick={(e) => handleLinkClick(e, currentAdmin ? '/admin' : '/admin/login')}
+                    href="/constitution"
+                    onClick={(e) => handleLinkClick(e, '/constitution')}
                     className="hover:text-slate-900 hover:underline"
                   >
-                    এডমিন প্যানেল
+                    গঠনতন্ত্র
                   </a>
                 </li>
               </ul>
