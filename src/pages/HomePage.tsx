@@ -21,6 +21,7 @@ import {
   toBnDigits,
   triggerNoticeDownload,
 } from '../utils/bengali';
+import { buildShareUrl } from '../utils/shareUrl';
 import { FittedThumbnail, ResilientImage } from '../components/ResilientImage';
 import { PushNotificationCard } from '../components/PushNotificationCard';
 import {
@@ -1102,7 +1103,7 @@ export function HomePage({ navigate }: HomePageProps) {
         summary={shareNotice?.description?.slice(0, 140)}
         url={
           shareNotice
-            ? `${window.location.origin}/notices/${encodeURIComponent(shareNotice.id)}`
+            ? buildShareUrl(`/notices/${encodeURIComponent(shareNotice.id)}`)
             : ''
         }
       />

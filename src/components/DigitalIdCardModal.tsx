@@ -14,6 +14,7 @@ import {
 import { Member } from '../types';
 import { useStore } from '../context/StoreContext';
 import { getInitials, readImageFile } from '../utils/bengali';
+import { buildShareUrl } from '../utils/shareUrl';
 import {
   CARD_FONT_FAMILY,
   ensureCardFontLoaded,
@@ -477,7 +478,7 @@ export function DigitalIdCardModal({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const filename = buildDownloadFilename();
-    const profileUrl = `${window.location.origin}/member/${encodeURIComponent(member.id)}`;
+    const profileUrl = buildShareUrl(`/member/${encodeURIComponent(member.id)}`);
     const shareTitle = `${member.name} — ${activeCommittee ? activeCommittee.committeeName : 'ডিজিটাল ফটোকার্ড'}`;
     const shareText = activeCommittee
       ? `${member.name} (${activeCommittee.role}, ${activeCommittee.committeeName}) — চিরকুমার সংঘ, বাংলাদেশ`

@@ -43,6 +43,9 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
   const whatsappHref = `https://wa.me/?text=${encodeURIComponent(`${shareBody}\n\n${url}`)}`;
   const facebookHref = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`;
   const telegramHref = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(title)}`;
+  const twitterHref = `https://twitter.com/intent/tweet?text=${encodeURIComponent(title)}&url=${encodeURIComponent(url)}`;
+  const linkedinHref = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`;
+  const emailHref = `mailto:?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(`${shareBody}\n\n${url}`)}`;
 
   const handleCopy = async () => {
     try {
@@ -138,7 +141,7 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-xl transition-colors cursor-pointer"
             >
               <Share2 className="w-4 h-4" />
-              <span>অন্যান্য অ্যাপে সরাসরি শেয়ার করুন (মেসেঞ্জার/ইত্যাদি)</span>
+              <span>সব অ্যাপে সরাসরি শেয়ার (মেসেঞ্জার/ইমো/ইত্যাদি)</span>
             </button>
           ) : null}
 
@@ -171,6 +174,34 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
             >
               <Share2 className="w-4 h-4" />
               <span>টেলিগ্রাম</span>
+            </a>
+
+            <a
+              href={twitterHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex flex-col items-center justify-center gap-1.5 px-3 py-3 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-200 hover:bg-slate-200 rounded-xl transition-colors"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>X / টুইটার</span>
+            </a>
+
+            <a
+              href={linkedinHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex flex-col items-center justify-center gap-1.5 px-3 py-3 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-xl transition-colors"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>লিঙ্কডইন</span>
+            </a>
+
+            <a
+              href={emailHref}
+              className="inline-flex flex-col items-center justify-center gap-1.5 px-3 py-3 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-xl transition-colors"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>ইমেইল</span>
             </a>
           </div>
         </div>

@@ -7327,35 +7327,195 @@ async function serveDynamicOgSpa(
   res.send(injectOpenGraphMeta(html, meta));
 }
 
+async function resolveNewsOgMeta(origin: string, id: string, pageUrl: string) {
+  let title = 'নিউজ — চিরকুমার সংঘ বাংলাদেশ';
+  let description = 'চিরকুমার সংঘ বাংলাদেশ এর সর্বশেষ সংবাদ ও প্রতিবেদন।';
+  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  if (supabase) {
+    const { data } = await supabase
+      .from('news')
+      .select('title, summary, content, image_url')
+      .eq('id', id)
+      .maybeSingle();
+    if (data?.title) {
+      title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
+      description =
+        (data.summary || data.content || description).replace(/\s+/g, ' ').slice(0, 200);
+      if (decodeRowImages(data).imageUrl) {
+        imageUrl = `${origin}/api/news/${encodeURIComponent(id)}/og-image`;
+      }
+    }
+  }
+  return { title, description, imageUrl, pageUrl, type: 'article' };
+}
+
+async function resolveNoticeOgMeta(origin: string, id: string, pageUrl: string) {
+  let title = 'নোটিশ — চিরকুমার সংঘ বাংলাদেশ';
+  let description = 'চিরকুমার সংঘ বাংলাদেশ এর অফিসিয়াল নোটিশ ও বিজ্ঞপ্তি।';
+  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  if (supabase) {
+    const { data } = await supabase
+      .from('notices')
+      .select('title, description, image_url')
+      .eq('id', id)
+      .maybeSingle();
+    if (data?.title) {
+      title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
+      description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
+      if (decodeRowImages(data).imageUrl) {
+        imageUrl = `${origin}/api/notices/${encodeURIComponent(id)}/og-image`;
+      }
+    }
+  }
+  return { title, description, imageUrl, pageUrl, type: 'article' };
+}
+
+async function resolveEventOgMeta(origin: string, id: string, pageUrl: string) {
+  let title = 'ইভেন্ট — চিরকুমার সংঘ বাংলাদেশ';
+  let description = 'চিরকুমার সংঘ বাংলাদেশ এর আসন্ন ইভেন্ট ও সভা।';
+  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  if (supabase) {
+    const { data } = await supabase
+      .from('events')
+      .select('title, description, image_url')
+      .eq('id', id)
+      .maybeSingle();
+    if (data?.title) {
+      title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
+      description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
+      if (decodeRowImages(data).imageUrl) {
+        imageUrl = `${origin}/api/events/${encodeURIComponent(id)}/og-image`;
+      }
+    }
+  }
+  return { title, description, imageUrl, pageUrl, type: 'article' };
+}
+
+async function resolveMemberOgMeta(origin: string, id: string, pageUrl: string) {
+  let title = 'সদস্য প্রোফাইল — চিরকুমার সংঘ বাংলাদেশ';
+  let description = 'চিরকুমার সংঘ বাংলাদেশ এর নিবন্ধিত সদস্য।';
+  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  if (supabase) {
+    const { data } = await supabase
+      .from('members')
+      .select('name, member_no, profession, area, photo_url, photo_visible')
+      .eq('id', id)
+      .maybeSingle();
+    if (data?.name) {
+      title = `${data.name} (${data.member_no}) — চিরকুমার সংঘ বাংলাদেশ`;
+      description = `${data.profession} · ${data.area} — চিরকুমার সংঘ বাংলাদেশ`;
+      if (data.photo_visible && data.photo_url) {
+        imageUrl = `${origin}/api/members/${encodeURIComponent(id)}/og-image`;
+      }
+    }
+  }
+  return { title, description, imageUrl, pageUrl, type: 'profile' };
+}
+
+function resolveStaticShareOgMeta(origin: string, subPath: string, pageUrl: string) {
+  const brand = 'চিরকুমার সংঘ বাংলাদেশ';
+  const defaultImg = `${origin}/pwa-512x512.png?v=2`;
+  const map: Record<string, { title: string; description: string }> = {
+    '/': {
+      title: `${brand} — অফিসিয়াল পোর্টাল`,
+      description: 'অবিবাহিত ও চিরকুমার থাকার অঙ্গীকারে আবদ্ধ একটি অরাজনৈতিক ও সামাজিক সংগঠন।',
+    },
+    '/members': {
+      title: `সদস্য প্রোফাইল — ${brand}`,
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর সকল নিবন্ধিত সদস্য তালিকা ও প্রোফাইল।',
+    },
+    '/blood-search': {
+      title: `জরুরি রক্ত সন্ধান — ${brand}`,
+      description: 'বিভাগ, জেলা ও উপজেলা অনুযায়ী জরুরি রক্তদাতা খুঁজুন বা রক্তের গ্রুপ যুক্ত করুন।',
+    },
+    '/constitution': {
+      title: `গঠনতন্ত্র ও সাংগঠনিক নীতিমালা — ${brand}`,
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর কেন্দ্রীয় গঠনতন্ত্র ও সাংগঠনিক নীতিমালা।',
+    },
+    '/committees': {
+      title: `কমিটি — ${brand}`,
+      description: 'কেন্দ্রীয় ও আঞ্চলিক কার্যনির্বাহী কমিটিসমূহ।',
+    },
+    '/events': {
+      title: `ইভেন্ট ও সভা — ${brand}`,
+      description: 'সংগঠনের আসন্ন ও পূর্ববর্তী অনুষ্ঠান, ট্যুর ও সভার তালিকা।',
+    },
+    '/notices': {
+      title: `নোটিশ বোর্ড — ${brand}`,
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর অফিসিয়াল নোটিশ ও জরুরি বিজ্ঞপ্তি।',
+    },
+    '/news': {
+      title: `নিউজ ও সংবাদ — ${brand}`,
+      description: 'সংগঠনের সর্বশেষ সংবাদ, কার্যক্রম ও প্রতিবেদন।',
+    },
+    '/polls': {
+      title: `ভোট ও মতামত — ${brand}`,
+      description: 'সংগঠনের কার্যক্রম, ট্যুর ও গুরুত্বপূর্ণ সিদ্ধান্তে সদস্যদের মতামত ও ভোট।',
+    },
+    '/biodata': {
+      title: `বায়োডাটা জমা দিন — ${brand}`,
+      description: 'চিরকুমার সংঘ বাংলাদেশ এ নতুন সদস্য হিসেবে নিবন্ধন ও বায়োডাটা জমা দিন।',
+    },
+    '/notifications': {
+      title: `বিজ্ঞপ্তি — ${brand}`,
+      description: 'সংগঠনের সাম্প্রতিক ঘোষণা ও জরুরি অ্যালার্ট।',
+    },
+    '/donate': {
+      title: `ডোনেট ও সহযোগিতা — ${brand}`,
+      description: 'মানবিক ও সামাজিক কার্যক্রমে ডোনেট ও সহযোগিতা করুন।',
+    },
+    '/contact': {
+      title: `যোগাযোগ — ${brand}`,
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর কার্যালয় ও যোগাযোগের ঠিকানা।',
+    },
+  };
+  const matched = map[subPath] || map['/'];
+  return {
+    title: matched.title,
+    description: matched.description,
+    imageUrl: defaultImg,
+    pageUrl,
+    type: 'website',
+  };
+}
+
+app.get(['/Share', '/Share/*', '/share', '/share/*'], async (req, res, next) => {
+  try {
+    const origin = getRequestOrigin(req);
+    let subPath = req.path.replace(/^\/share/i, '') || '/';
+    if (!subPath.startsWith('/')) subPath = `/${subPath}`;
+    if (subPath.length > 1 && subPath.endsWith('/')) subPath = subPath.slice(0, -1);
+
+    const canonicalShareUrl = `${OFFICIAL_WEBSITE_URL}/Share${subPath === '/' ? '/' : subPath}`;
+    const newsMatch = subPath.match(/^\/news\/([^/]+)$/i);
+    const noticeMatch = subPath.match(/^\/notices\/([^/]+)$/i);
+    const eventMatch = subPath.match(/^\/events\/([^/]+)$/i);
+    const memberMatch = subPath.match(/^\/member\/([^/]+)$/i);
+
+    let meta;
+    if (newsMatch) {
+      meta = await resolveNewsOgMeta(origin, cleanText(decodeURIComponent(newsMatch[1]), 80), canonicalShareUrl);
+    } else if (noticeMatch) {
+      meta = await resolveNoticeOgMeta(origin, cleanText(decodeURIComponent(noticeMatch[1]), 80), canonicalShareUrl);
+    } else if (eventMatch) {
+      meta = await resolveEventOgMeta(origin, cleanText(decodeURIComponent(eventMatch[1]), 80), canonicalShareUrl);
+    } else if (memberMatch) {
+      meta = await resolveMemberOgMeta(origin, cleanText(decodeURIComponent(memberMatch[1]), 80), canonicalShareUrl);
+    } else {
+      meta = resolveStaticShareOgMeta(origin, subPath, canonicalShareUrl);
+    }
+    await serveDynamicOgSpa(req, res, meta);
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/news/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    let title = 'নিউজ — চিরকুমার সংঘ বাংলাদেশ';
-    let description = 'চিরকুমার সংঘ বাংলাদেশ এর সর্বশেষ সংবাদ ও প্রতিবেদন।';
-    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
-    if (supabase) {
-      const { data } = await supabase
-        .from('news')
-        .select('title, summary, content, image_url')
-        .eq('id', id)
-        .maybeSingle();
-      if (data?.title) {
-        title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
-        description =
-          (data.summary || data.content || description).replace(/\s+/g, ' ').slice(0, 200);
-        if (decodeRowImages(data).imageUrl) {
-          imageUrl = `${origin}/api/news/${encodeURIComponent(id)}/og-image`;
-        }
-      }
-    }
-    await serveDynamicOgSpa(req, res, {
-      title,
-      description,
-      imageUrl,
-      pageUrl: `${origin}/news/${encodeURIComponent(id)}`,
-      type: 'article',
-    });
+    const meta = await resolveNewsOgMeta(origin, id, `${origin}/news/${encodeURIComponent(id)}`);
+    await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
   }
@@ -7365,30 +7525,8 @@ app.get('/notices/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    let title = 'নোটিশ — চিরকুমার সংঘ বাংলাদেশ';
-    let description = 'চিরকুমার সংঘ বাংলাদেশ এর অফিসিয়াল নোটিশ ও বিজ্ঞপ্তি।';
-    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
-    if (supabase) {
-      const { data } = await supabase
-        .from('notices')
-        .select('title, description, image_url')
-        .eq('id', id)
-        .maybeSingle();
-      if (data?.title) {
-        title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
-        description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
-        if (decodeRowImages(data).imageUrl) {
-          imageUrl = `${origin}/api/notices/${encodeURIComponent(id)}/og-image`;
-        }
-      }
-    }
-    await serveDynamicOgSpa(req, res, {
-      title,
-      description,
-      imageUrl,
-      pageUrl: `${origin}/notices/${encodeURIComponent(id)}`,
-      type: 'article',
-    });
+    const meta = await resolveNoticeOgMeta(origin, id, `${origin}/notices/${encodeURIComponent(id)}`);
+    await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
   }
@@ -7398,30 +7536,8 @@ app.get('/events/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    let title = 'ইভেন্ট — চিরকুমার সংঘ বাংলাদেশ';
-    let description = 'চিরকুমার সংঘ বাংলাদেশ এর আসন্ন ইভেন্ট ও সভা।';
-    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
-    if (supabase) {
-      const { data } = await supabase
-        .from('events')
-        .select('title, description, image_url')
-        .eq('id', id)
-        .maybeSingle();
-      if (data?.title) {
-        title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
-        description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
-        if (decodeRowImages(data).imageUrl) {
-          imageUrl = `${origin}/api/events/${encodeURIComponent(id)}/og-image`;
-        }
-      }
-    }
-    await serveDynamicOgSpa(req, res, {
-      title,
-      description,
-      imageUrl,
-      pageUrl: `${origin}/events/${encodeURIComponent(id)}`,
-      type: 'article',
-    });
+    const meta = await resolveEventOgMeta(origin, id, `${origin}/events/${encodeURIComponent(id)}`);
+    await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
   }
@@ -7431,30 +7547,8 @@ app.get('/member/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    let title = 'সদস্য প্রোফাইল — চিরকুমার সংঘ বাংলাদেশ';
-    let description = 'চিরকুমার সংঘ বাংলাদেশ এর নিবন্ধিত সদস্য।';
-    let imageUrl = `${origin}/pwa-512x512.png?v=2`;
-    if (supabase) {
-      const { data } = await supabase
-        .from('members')
-        .select('name, member_no, profession, area, photo_url, photo_visible')
-        .eq('id', id)
-        .maybeSingle();
-      if (data?.name) {
-        title = `${data.name} (${data.member_no}) — চিরকুমার সংঘ বাংলাদেশ`;
-        description = `${data.profession} · ${data.area} — চিরকুমার সংঘ বাংলাদেশ`;
-        if (data.photo_visible && data.photo_url) {
-          imageUrl = `${origin}/api/members/${encodeURIComponent(id)}/og-image`;
-        }
-      }
-    }
-    await serveDynamicOgSpa(req, res, {
-      title,
-      description,
-      imageUrl,
-      pageUrl: `${origin}/member/${encodeURIComponent(id)}`,
-      type: 'profile',
-    });
+    const meta = await resolveMemberOgMeta(origin, id, `${origin}/member/${encodeURIComponent(id)}`);
+    await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
   }

@@ -16,6 +16,7 @@ import {
   Mail,
   Menu,
   Newspaper,
+  Share2,
   ShieldCheck,
   UserPlus,
   Users,
@@ -29,7 +30,9 @@ import { toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 import { LiveChatWidget } from './LiveChatWidget';
+import { ShareModal } from './ShareAndPreview';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { buildShareUrl } from '../utils/shareUrl';
 import { preloadRoute } from '../App';
 
 interface LayoutProps {
@@ -89,6 +92,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
   const { state, currentAdmin, toasts, dismissToast } = useStore();
   const { isIOS } = usePWAInstall();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pageShareOpen, setPageShareOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
   const showDirectAppDownload =
@@ -102,6 +106,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
 
   useEffect(() => {
     setMenuOpen(false);
+    setPageShareOpen(false);
   }, [currentPath]);
 
   useEffect(() => {
@@ -298,10 +303,19 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
               <button
                 type="button"
                 onClick={() => (onGoBack ? onGoBack() : navigate('/'))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4 shrink-0" />
                 <span>ফিরে যান</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPageShareOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>শেয়ার করুন</span>
               </button>
             </div>
           </div>
@@ -497,6 +511,15 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
         ))}
       </div>
       <OfflineIndicator />
+
+      <ShareModal
+        isOpen={pageShareOpen}
+        onClose={() => setPageShareOpen(false)}
+        title={
+          (typeof document !== 'undefined' && document.title) || 'চিরকুমার সংঘ বাংলাদেশ'
+        }
+        url={buildShareUrl(currentPath, typeof window !== 'undefined' ? window.location.search : '')}
+      />
     </div>
   );
 }

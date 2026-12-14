@@ -17,6 +17,7 @@ import {
   triggerImageDownload,
   triggerNoticeDownload,
 } from '../utils/bengali';
+import { buildShareUrl } from '../utils/shareUrl';
 import { NoticeItem } from '../types';
 import { FittedThumbnail } from '../components/ResilientImage';
 import {
@@ -78,7 +79,7 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
   }, [state.notices, query]);
 
   const getNoticeShareUrl = (notice: NoticeItem) =>
-    `${window.location.origin}/notices/${encodeURIComponent(notice.id)}`;
+    buildShareUrl(`/notices/${encodeURIComponent(notice.id)}`);
 
   const getNoticePdfInlineUrl = (notice: NoticeItem) => {
     if (notice.pdfDataUrl) return notice.pdfDataUrl;

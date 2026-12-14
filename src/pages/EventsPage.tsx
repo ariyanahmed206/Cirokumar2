@@ -18,6 +18,7 @@ import {
   triggerEventDownload,
   triggerImageDownload,
 } from '../utils/bengali';
+import { buildShareUrl } from '../utils/shareUrl';
 import { EventItem } from '../types';
 import { FittedThumbnail } from '../components/ResilientImage';
 import {
@@ -77,7 +78,7 @@ export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
   };
 
   const getEventShareUrl = (evt: EventItem) =>
-    `${window.location.origin}/events/${encodeURIComponent(evt.id)}`;
+    buildShareUrl(`/events/${encodeURIComponent(evt.id)}`);
 
   const getEventImages = (evt: EventItem, index = 0): string[] => {
     if (evt.images && evt.images.length > 0) return evt.images;

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, toBnDigits, triggerImageDownload } from '../utils/bengali';
+import { buildShareUrl } from '../utils/shareUrl';
 import { NewsItem } from '../types';
 import { FittedThumbnail } from '../components/ResilientImage';
 import {
@@ -69,7 +70,7 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
   }, [newsList, query, selectedCategory]);
 
   const getNewsUrl = (post: NewsItem) =>
-    `${window.location.origin}/news/${encodeURIComponent(post.id)}`;
+    buildShareUrl(`/news/${encodeURIComponent(post.id)}`);
 
   const getNewsImages = (post: NewsItem): string[] => {
     if (post.images && post.images.length > 0) return post.images;

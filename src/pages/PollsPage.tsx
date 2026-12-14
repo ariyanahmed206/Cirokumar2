@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, toBnDigits } from '../utils/bengali';
+import { buildShareUrl } from '../utils/shareUrl';
 import { PollItem } from '../types';
 import { ShareModal } from '../components/ShareAndPreview';
 
@@ -410,7 +411,7 @@ export function PollsPage({ navigate }: PollsPageProps) {
         onClose={() => setSharePoll(null)}
         title={sharePoll?.question || ''}
         summary="চিরকুমার সংঘ বাংলাদেশ-এর এই ভোটে আপনার মতামত দিন।"
-        url={`${window.location.origin}/polls`}
+        url={buildShareUrl('/polls')}
       />
     </section>
   );

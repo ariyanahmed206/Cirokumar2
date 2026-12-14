@@ -90,7 +90,13 @@ function RouteLoadingFallback() {
 
 function normalizeCleanPath(rawPath: string): string {
   const withoutQuery = (rawPath || '/').split('?')[0].trim();
-  const withSlash = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
+  let withSlash = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
+  if (/^\/share$/i.test(withSlash)) {
+    return '/';
+  }
+  if (/^\/share\//i.test(withSlash)) {
+    withSlash = withSlash.slice('/share'.length) || '/';
+  }
   if (withSlash.length > 1 && withSlash.endsWith('/')) {
     return withSlash.slice(0, -1);
   }
@@ -104,7 +110,12 @@ function resolveInitialCleanPath(): string {
     window.history.replaceState(null, '', clean);
     return clean;
   }
-  return normalizeCleanPath(window.location.pathname || '/');
+  const rawPathname = window.location.pathname || '/';
+  const clean = normalizeCleanPath(rawPathname);
+  if (/^\/share(?:\/|$)/i.test(rawPathname)) {
+    window.history.replaceState(null, '', `${clean}${window.location.search || ''}`);
+  }
+  return clean;
 }
 
 function getTitleForPath(path: string): string {
