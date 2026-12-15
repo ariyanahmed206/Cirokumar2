@@ -742,6 +742,15 @@ export function normalizeBnLocationText(input: string): string {
     .toLowerCase();
 }
 
+// Relaxed key for common Bengali spelling variations (ণ/ন, ঞ্জ/ন্জ, ী/ি, ূ/ু)
+function locationMatchKey(input: string): string {
+  return normalizeBnLocationText(input)
+    .replace(/\u099E\u09CD\u099C/g, '\u09A8\u09CD\u099C') // ঞ্জ -> ন্জ
+    .replace(/\u09A3/g, '\u09A8') // ণ -> ন
+    .replace(/\u09C0/g, '\u09BF') // ী -> ি
+    .replace(/\u09C2/g, '\u09C1'); // ূ -> ু
+}
+
 const ENGLISH_TO_BN_ALIASES: Record<string, string> = {
   dhaka: 'ঢাকা',
   gazipur: 'গাজীপুর',
@@ -818,6 +827,19 @@ const ENGLISH_TO_BN_ALIASES: Record<string, string> = {
   dhanmondi: 'ধানমন্ডি',
   mohammadpur: 'মোহাম্মদপুর',
   savar: 'সাভার',
+  'চটগ্রাম': 'চট্টগ্রাম',
+  'ময়মনসিং': 'ময়মনসিংহ',
+  'ময়মনসিং': 'ময়মনসিংহ',
+  'বি-বাড়িয়া': 'ব্রাহ্মণবাড়িয়া',
+  'বি বাড়িয়া': 'ব্রাহ্মণবাড়িয়া',
+  'ব্রাক্ষণবাড়িয়া': 'ব্রাহ্মণবাড়িয়া',
+  'চাদপুর': 'চাঁদপুর',
+  'চাঁপাই': 'চাঁপাইনবাবগঞ্জ',
+  'যশোহর': 'যশোর',
+  'কুস্টিয়া': 'কুষ্টিয়া',
+  'খাগরাছড়ি': 'খাগড়াছড়ি',
+  'কক্স বাজার': 'কক্সবাজার',
+  'বরিসাল': 'বরিশাল',
 };
 
 const DIVISION_LOOKUP = new Map<string, string>();
@@ -825,25 +847,27 @@ const DISTRICT_LOOKUP = new Map<string, { division: string; district: string }>(
 const UPAZILA_LOOKUP = new Map<string, { division: string; district: string; upazila: string }[]>();
 
 for (const div of BD_DIVISIONS) {
-  DIVISION_LOOKUP.set(normalizeBnLocationText(div.name), div.name);
-  DIVISION_LOOKUP.set(normalizeBnLocationText(`${div.name} বিভাগ`), div.name);
+  DIVISION_LOOKUP.set(locationMatchKey(div.name), div.name);
+  DIVISION_LOOKUP.set(locationMatchKey(`${div.name} বিভাগ`), div.name);
   for (const dist of div.districts) {
-    DISTRICT_LOOKUP.set(normalizeBnLocationText(dist.name), {
+    DISTRICT_LOOKUP.set(locationMatchKey(dist.name), {
       division: div.name,
       district: dist.name,
     });
-    DISTRICT_LOOKUP.set(normalizeBnLocationText(`${dist.name} জেলা`), {
+    DISTRICT_LOOKUP.set(locationMatchKey(`${dist.name} জেলা`), {
       division: div.name,
       district: dist.name,
     });
     for (const upz of dist.upazilas) {
-      const key = normalizeBnLocationText(upz);
+      const key = locationMatchKey(upz);
       const list = UPAZILA_LOOKUP.get(key) || [];
       list.push({ division: div.name, district: dist.name, upazila: upz });
       UPAZILA_LOOKUP.set(key, list);
     }
   }
 }
+
+const SORTED_UPAZILA_KEYS = Array.from(UPAZILA_LOOKUP.keys()).sort((a, b) => b.length - a.length);
 
 export interface ParsedLocation {
   division?: string;
@@ -871,10 +895,10 @@ export function parseMemberLocation(area: string): ParsedLocation {
   const rawArea = (area || '').trim();
   if (!rawArea) return { rawArea: '' };
 
-  let text = normalizeBnLocationText(rawArea);
-  for (const [eng, bn] of Object.entries(ENGLISH_TO_BN_ALIASES)) {
-    if (text.includes(eng)) {
-      text = `${text} ${normalizeBnLocationText(bn)}`;
+  let text = locationMatchKey(rawArea);
+  for (const [alias, bn] of Object.entries(ENGLISH_TO_BN_ALIASES)) {
+    if (text.includes(locationMatchKey(alias))) {
+      text = `${text} ${locationMatchKey(bn)}`;
     }
   }
 
@@ -885,7 +909,7 @@ export function parseMemberLocation(area: string): ParsedLocation {
   // First inspect explicit parenthesized division like "... (রংপুর বিভাগ)"
   const parenMatch = rawArea.match(/\(([^)]+)\)/);
   if (parenMatch) {
-    const inside = normalizeBnLocationText(parenMatch[1]).replace(/বিভাগ$/, '').trim();
+    const inside = locationMatchKey(parenMatch[1]).replace(/বিভাগ$/, '').trim();
     if (DIVISION_LOOKUP.has(inside)) {
       division = DIVISION_LOOKUP.get(inside);
     }
@@ -895,13 +919,13 @@ export function parseMemberLocation(area: string): ParsedLocation {
   const cleanedWithoutParen = rawArea.replace(/\([^)]*\)/g, ' ');
   const tokens = cleanedWithoutParen
     .split(/[,/|·–—-]+/)
-    .map((t) => normalizeBnLocationText(t))
+    .map((t) => locationMatchKey(t))
     .filter(Boolean);
 
-  // Also add mapped English tokens
+  // Also add mapped aliases tokens
   for (const tok of [...tokens]) {
     if (ENGLISH_TO_BN_ALIASES[tok]) {
-      tokens.push(normalizeBnLocationText(ENGLISH_TO_BN_ALIASES[tok]));
+      tokens.push(locationMatchKey(ENGLISH_TO_BN_ALIASES[tok]));
     }
   }
 
@@ -955,12 +979,28 @@ export function parseMemberLocation(area: string): ParsedLocation {
     }
   }
 
+  // Upazila substring fallback when only upazila/neighborhood like "মিরপুর ১০" or "উত্তরা সেক্টর ৭" is given
+  if (!division) {
+    for (const key of SORTED_UPAZILA_KEYS) {
+      if (key.length >= 3 && text.includes(key)) {
+        const candidates = UPAZILA_LOOKUP.get(key);
+        if (candidates && candidates.length > 0) {
+          const hit = candidates[0];
+          upazila = upazila || hit.upazila;
+          district = district || hit.district;
+          division = hit.division;
+          break;
+        }
+      }
+    }
+  }
+
   if (!upazila && district) {
     const divObj = BD_DIVISIONS.find((d) => d.name === division);
     const distObj = divObj?.districts.find((d) => d.name === district);
     if (distObj) {
       for (const upz of distObj.upazilas) {
-        const key = normalizeBnLocationText(upz);
+        const key = locationMatchKey(upz);
         if (text.includes(key)) {
           upazila = upz;
           break;

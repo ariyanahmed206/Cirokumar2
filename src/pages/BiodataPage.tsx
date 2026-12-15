@@ -27,6 +27,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(undefined);
   const [photoVisible, setPhotoVisible] = useState(true);
   const [pledgeAccepted, setPledgeAccepted] = useState(false);
+  const [loginPassword, setLoginPassword] = useState('');
 
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -90,6 +91,11 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
     if (normalizedName !== name) setName(normalizedName);
     if (normalizedArea !== area) setArea(normalizedArea);
 
+    if (loginPassword.trim() && loginPassword.trim().length < 4) {
+      setError('লগইন পাসওয়ার্ড দিতে চাইলে কমপক্ষে ৪ অক্ষরের দিন (অথবা ফাঁকা রাখুন)');
+      return;
+    }
+
     setSubmitting(true);
     const created = await addMember({
       name: normalizedName,
@@ -104,6 +110,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
       about: about.trim() || undefined,
       photoUrl,
       photoVisible,
+      ...(loginPassword.trim() ? { password: loginPassword.trim() } : {}),
     });
     setSubmitting(false);
     if (!created) return;
@@ -127,6 +134,9 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
               <p className="text-sm font-semibold text-blue-700 tabular-nums pt-1">
                 আপনার সদস্য নং: {createdMember.memberNo}
               </p>
+              <p className="text-xs text-slate-600">
+                সদস্য নং ({createdMember.memberNo}) ও {loginPassword.trim() ? 'আপনার সেট করা পাসওয়ার্ড' : 'ডিফল্ট পাসওয়ার্ড ১২৩৪'} দিয়ে সদস্য ড্যাশবোর্ডে লগইন করতে পারবেন।
+              </p>
             </div>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
               <button
@@ -138,10 +148,10 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
               </button>
               <button
                 type="button"
-                onClick={() => navigate('/members')}
-                className="w-full sm:w-auto px-5 py-2.5 min-h-[44px] text-sm font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                onClick={() => navigate('/member/login')}
+                className="w-full sm:w-auto px-5 py-2.5 min-h-[44px] text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer"
               >
-                সকল সদস্য দেখুন
+                সদস্য লগইন করুন
               </button>
             </div>
           </div>
@@ -306,7 +316,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
 
             <div>
               <label htmlFor="bio-email" className="block text-sm font-medium text-slate-800 mb-1.5">
-                ইমেইল
+                ইমেইল (পাসওয়ার্ড রিসেটের জন্য গুরুত্বপূর্ণ)
               </label>
               <input
                 id="bio-email"
@@ -314,6 +324,20 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@example.com"
+                className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="bio-password" className="block text-sm font-medium text-slate-800 mb-1.5">
+                লগইন পাসওয়ার্ড (ঐচ্ছিক)
+              </label>
+              <input
+                id="bio-password"
+                type="password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="পছন্দের পাসওয়ার্ড দিন (ফাঁকা রাখলে ডিফল্ট ১২৩৪ হবে)"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
               />
             </div>

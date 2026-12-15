@@ -18,6 +18,7 @@ import {
   Newspaper,
   Share2,
   ShieldCheck,
+  UserCheck,
   UserPlus,
   Users,
   UsersRound,
@@ -85,11 +86,17 @@ const MENU_CARDS: MenuCardItem[] = [
   { label: 'বিজ্ঞপ্তি', subtitle: 'জরুরি বার্তা ও অ্যালার্ট', path: '/notifications', icon: Bell },
   { label: 'ডোনেট', subtitle: 'সামাজিক কাজে সহযোগিতা', path: '/donate', icon: HeartHandshake },
   { label: 'যোগাযোগ', subtitle: 'কার্যালয় ও সরাসরি বার্তা', path: '/contact', icon: Mail },
+  {
+    label: 'সদস্য লগইন',
+    subtitle: 'ড্যাশবোর্ড ও পাসওয়ার্ড',
+    path: '/member/login',
+    icon: UserCheck,
+  },
   { label: 'এডমিন প্যানেল', subtitle: 'পরিচালনা ও সাইট সেটিংস', path: '/admin', icon: ShieldCheck },
 ];
 
 export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProps) {
-  const { state, currentAdmin, toasts, dismissToast } = useStore();
+  const { state, currentAdmin, currentMemberAuth, toasts, dismissToast } = useStore();
   const { isIOS } = usePWAInstall();
   const [menuOpen, setMenuOpen] = useState(false);
   const [pageShareOpen, setPageShareOpen] = useState(false);
@@ -119,7 +126,17 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
 
   const isActive = (path: string) => {
     if (path === '/') return currentPath === '/';
-    if (path === '/members') return currentPath === '/members' || currentPath.startsWith('/member/');
+    if (path === '/member/login') {
+      return currentPath === '/member/login' || currentPath === '/member/dashboard';
+    }
+    if (path === '/members') {
+      return (
+        currentPath === '/members' ||
+        (currentPath.startsWith('/member/') &&
+          currentPath !== '/member/login' &&
+          currentPath !== '/member/dashboard')
+      );
+    }
     if (path === '/committees') return currentPath === '/committees' || currentPath.startsWith('/committee/');
     return currentPath === path || currentPath.startsWith(`${path}/`);
   };
@@ -229,15 +246,31 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                 {MENU_CARDS.map((item) => {
                   const Icon = item.icon;
                   const targetPath =
-                    item.path === '/admin' ? (currentAdmin ? '/admin' : '/admin/login') : item.path;
+                    item.path === '/admin'
+                      ? currentAdmin
+                        ? '/admin'
+                        : '/admin/login'
+                      : item.path === '/member/login'
+                        ? currentMemberAuth
+                          ? '/member/dashboard'
+                          : '/member/login'
+                        : item.path;
+                  const displayLabel =
+                    item.path === '/member/login' && currentMemberAuth
+                      ? 'সদস্য ড্যাশবোর্ড'
+                      : item.label;
+                  const displaySubtitle =
+                    item.path === '/member/login' && currentMemberAuth
+                      ? `${currentMemberAuth.name} (${currentMemberAuth.memberNo})`
+                      : item.subtitle;
                   const active = isActive(item.path);
                   const isBlood = item.accent === 'red';
                   return (
                     <a
                       key={item.path}
                       href={targetPath}
-                      onMouseEnter={() => preloadRoute(item.path)}
-                      onTouchStart={() => preloadRoute(item.path)}
+                      onMouseEnter={() => preloadRoute(targetPath)}
+                      onTouchStart={() => preloadRoute(targetPath)}
                       onClick={(e) => handleLinkClick(e, targetPath)}
                       className={`group flex flex-col justify-between gap-2 p-3.5 min-h-[92px] rounded-xl border text-left transition-colors ${
                         active
@@ -265,10 +298,10 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                       </div>
                       <div className="min-w-0 space-y-0.5">
                         <p className="text-xs sm:text-sm font-bold leading-snug text-slate-900 truncate">
-                          {item.label}
+                          {displayLabel}
                         </p>
                         <p className="text-[11px] leading-tight text-slate-500 truncate">
-                          {item.subtitle}
+                          {displaySubtitle}
                         </p>
                       </div>
                     </a>
@@ -410,6 +443,17 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                   </a>
                 </li>
                 <li>
+                  <a
+                    href={currentMemberAuth ? '/member/dashboard' : '/member/login'}
+                    onClick={(e) =>
+                      handleLinkClick(e, currentMemberAuth ? '/member/dashboard' : '/member/login')
+                    }
+                    className="hover:text-slate-900 hover:underline font-medium text-blue-700"
+                  >
+                    {currentMemberAuth ? 'সদস্য ড্যাশবোর্ড' : 'সদস্য লগইন'}
+                  </a>
+                </li>
+                <li>
                   <a href="/polls" onClick={(e) => handleLinkClick(e, '/polls')} className="hover:text-slate-900 hover:underline">
                     ভোট ও মতামত
                   </a>
@@ -518,7 +562,26 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
         title={
           (typeof document !== 'undefined' && document.title) || 'চিরকুমার সংঘ বাংলাদেশ'
         }
-        url={buildShareUrl(currentPath, typeof window !== 'undefined' ? window.location.search : '')}
+        url={(() => {
+          if (
+            currentPath.startsWith('/member/') &&
+            currentPath !== '/member/login' &&
+            currentPath !== '/member/dashboard'
+          ) {
+            const rawId = decodeURIComponent(currentPath.slice('/member/'.length)).trim().toLowerCase();
+            const rawNoAt = rawId.replace(/^@+/, '');
+            const matched = state.members.find(
+              (m) =>
+                m.id.toLowerCase() === rawId ||
+                m.memberNo.toLowerCase() === rawId ||
+                (m.username && m.username.toLowerCase() === rawNoAt),
+            );
+            if (matched?.username) {
+              return buildShareUrl(`/member/${matched.username}`);
+            }
+          }
+          return buildShareUrl(currentPath, typeof window !== 'undefined' ? window.location.search : '');
+        })()}
       />
     </div>
   );

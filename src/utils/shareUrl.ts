@@ -27,3 +27,13 @@ export function buildShareUrl(path: string, search = ''): string {
   }
   return `${OFFICIAL_SHARE_BASE}${clean}${cleanSearch}`;
 }
+
+/**
+ * Builds the public write-letter ("চিঠি লিখুন") URL for a member:
+ * - Without username: https://cirokumar.vercel.app/letter/mem_1
+ * - With username:    https://cirokumar.vercel.app/letter/<username>
+ */
+export function buildMemberLetterUrl(member: { id: string; username?: string }): string {
+  const slug = (member.username || member.id).trim();
+  return `${OFFICIAL_SHARE_ORIGIN}/letter/${encodeURIComponent(slug)}`;
+}

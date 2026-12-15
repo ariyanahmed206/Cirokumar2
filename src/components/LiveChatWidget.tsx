@@ -208,6 +208,23 @@ export function LiveChatWidget() {
   }, [isCloudSynced, open, token, syncSession]);
 
   useEffect(() => {
+    const onOpenLiveChat = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ draft?: string; name?: string; phone?: string }>).detail || {};
+      setOpen(true);
+      if (detail.draft) setDraft(detail.draft);
+      if (detail.name && !visitorName) setVisitorName(detail.name);
+      if (detail.phone && !visitorPhone) setVisitorPhone(detail.phone);
+      window.setTimeout(() => {
+        inputRef.current?.focus();
+      }, 100);
+    };
+    window.addEventListener('cksb:open-live-chat', onOpenLiveChat);
+    return () => {
+      window.removeEventListener('cksb:open-live-chat', onOpenLiveChat);
+    };
+  }, [visitorName, visitorPhone]);
+
+  useEffect(() => {
     if (open) {
       if (token && thread && thread.unreadByVisitor > 0) {
         void markRead(token);

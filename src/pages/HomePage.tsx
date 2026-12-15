@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  LogIn,
   MapPin,
   Share2,
   Vote,
@@ -215,7 +216,7 @@ interface HomePageProps {
 }
 
 export function HomePage({ navigate }: HomePageProps) {
-  const { state, isBootstrapping } = useStore();
+  const { state, isBootstrapping, currentMemberAuth } = useStore();
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
   const [shareNotice, setShareNotice] = useState<NoticeItem | null>(null);
   const [previewNoticeState, setPreviewNoticeState] = useState<{
@@ -236,18 +237,24 @@ export function HomePage({ navigate }: HomePageProps) {
     [state.members],
   );
 
-  const divisionStats = useMemo(() => {
+  const { divisionStats, unassignedDivisionCount } = useMemo(() => {
     const counts = new Map<string, number>();
     BD_DIVISIONS.forEach((d) => counts.set(d.name, 0));
+    let unassigned = 0;
     parsedMemberLocations.forEach((loc) => {
       if (loc.division) {
         counts.set(loc.division, (counts.get(loc.division) || 0) + 1);
+      } else {
+        unassigned += 1;
       }
     });
-    return BD_DIVISIONS.map((d) => ({
-      name: d.name,
-      count: counts.get(d.name) || 0,
-    })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    return {
+      divisionStats: BD_DIVISIONS.map((d) => ({
+        name: d.name,
+        count: counts.get(d.name) || 0,
+      })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      unassignedDivisionCount: unassigned,
+    };
   }, [parsedMemberLocations]);
 
   const activePolls = useMemo(
@@ -434,7 +441,7 @@ export function HomePage({ navigate }: HomePageProps) {
                       <button
                         type="button"
                         onClick={() => navigate('/biodata')}
-                        className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-3 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <span>বায়োডাটা জমা দিন</span>
                         <ArrowRight className="w-4 h-4" />
@@ -442,12 +449,12 @@ export function HomePage({ navigate }: HomePageProps) {
                       <button
                         type="button"
                         onClick={() => navigate('/members')}
-                        className="inline-flex items-center justify-center px-6 py-3 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center justify-center px-5 sm:px-6 py-3 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         সদস্যদের দেখুন
                       </button>
                     </div>
-                    <div>
+                    <div className="flex flex-wrap items-center gap-3">
                       <a
                         href={pageUrl}
                         target="_blank"
@@ -464,6 +471,16 @@ export function HomePage({ navigate }: HomePageProps) {
                         <span>ফেসবুক পেজে ফলো দিন</span>
                         <ExternalLink className="w-3.5 h-3.5 opacity-90" />
                       </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(currentMemberAuth ? '/member/dashboard' : '/member/login')
+                        }
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>{currentMemberAuth ? 'সদস্য ড্যাশবোর্ড' : 'সদস্য লগিন'}</span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -567,6 +584,12 @@ export function HomePage({ navigate }: HomePageProps) {
               </button>
             ))}
           </div>
+
+          {!isBootstrapping && unassignedDivisionCount > 0 ? (
+            <p className="text-xs text-slate-500 tabular-nums">
+              আরও {toBnDigits(unassignedDivisionCount)} জন সদস্যের এলাকায় নির্দিষ্ট বিভাগ উল্লেখ করা নেই।
+            </p>
+          ) : null}
         </div>
       </section>
 

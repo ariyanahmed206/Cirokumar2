@@ -1,32 +1,22 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  AtSign,
   BookOpen,
   Briefcase,
-  CheckCircle2,
-  Download,
+  Check,
   Droplets,
+  Feather,
   Heart,
   Mail,
   MapPin,
-  Pencil,
   Phone,
-  Printer,
-  Trash2,
-  Upload,
-  X,
+  Share2,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { BLOOD_GROUPS } from '../types';
-import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
-import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
-import { preloadPhotocardAssets } from '../utils/photocardCache';
+import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
-import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
-
-const DigitalIdCardModal = lazy(() =>
-  import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
-);
+import { buildShareUrl } from '../utils/shareUrl';
 
 interface MemberDetailPageProps {
   memberId: string;
@@ -34,36 +24,77 @@ interface MemberDetailPageProps {
 }
 
 export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) {
-  const { state, submitMemberEditRequest, showToast } = useStore();
-  const [idCardOpen, setIdCardOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [submittingEdit, setSubmittingEdit] = useState(false);
-  const [submittedNotice, setSubmittedNotice] = useState(false);
+  const { state, isBootstrapping, currentMemberAuth, updateMemberShareUsername, showToast } =
+    useStore();
+  const [fallbackMember, setFallbackMember] = useState<(typeof state.members)[number] | null>(null);
+  const [loadingFallback, setLoadingFallback] = useState(false);
 
-  // Edit form fields
-  const [eName, setEName] = useState('');
-  const [eAge, setEAge] = useState('');
-  const [eProfession, setEProfession] = useState('');
-  const [eArea, setEArea] = useState('');
-  const [eBloodGroup, setEBloodGroup] = useState('');
-  const [eEducation, setEEducation] = useState('');
-  const [ePhone, setEPhone] = useState('');
-  const [eEmail, setEEmail] = useState('');
-  const [eHobbies, setEHobbies] = useState('');
-  const [eAbout, setEAbout] = useState('');
-  const [ePhotoVisible, setEPhotoVisible] = useState(true);
-  const [photoAction, setPhotoAction] = useState<'keep' | 'replace' | 'remove'>('keep');
-  const [eNewPhotoUrl, setENewPhotoUrl] = useState<string | null>(null);
-  const [eReason, setEReason] = useState('');
-  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  // Share-only username inline editor (shown only when logged-in owner views their own profile)
+  const [usernameInput, setUsernameInput] = useState('');
+  const [usernameEditing, setUsernameEditing] = useState(false);
+  const [usernameBusy, setUsernameBusy] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
 
-  const member = state.members.find((m) => m.id === memberId);
+  const normalizedLookup = memberId.trim().toLowerCase();
+  const normalizedLookupNoAt = normalizedLookup.replace(/^@+/, '');
+  const stateMember = state.members.find(
+    (m) =>
+      m.id === memberId ||
+      m.memberNo.toLowerCase() === normalizedLookup ||
+      (m.username && m.username.toLowerCase() === normalizedLookupNoAt),
+  );
+  const member =
+    stateMember ||
+    (fallbackMember &&
+    (fallbackMember.id === memberId ||
+      fallbackMember.memberNo.toLowerCase() === normalizedLookup ||
+      (fallbackMember.username && fallbackMember.username.toLowerCase() === normalizedLookupNoAt))
+      ? fallbackMember
+      : undefined);
+
+  useEffect(() => {
+    setFallbackMember(null);
+    if (stateMember || isBootstrapping || !memberId.trim()) {
+      setLoadingFallback(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingFallback(true);
+    void fetch(`/api/public/member/${encodeURIComponent(memberId)}`, {
+      cache: 'no-store',
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (!cancelled && body?.ok && body.member) {
+          setFallbackMember(body.member);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoadingFallback(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [memberId, stateMember, isBootstrapping]);
 
   useEffect(() => {
     if (member) {
-      preloadPhotocardAssets(member);
+      document.title = `${member.name} (${member.memberNo}) — চিরকুমার সংঘ বাংলাদেশ`;
+      setUsernameInput(member.username || '');
     }
   }, [member]);
+
+  if (!member && (isBootstrapping || loadingFallback)) {
+    return (
+      <section className="py-24">
+        <div className="max-w-xl mx-auto px-4 text-center space-y-3">
+          <div className="w-8 h-8 border-2 border-blue-700 border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm font-medium text-slate-600">সদস্য প্রোফাইল লোড হচ্ছে...</p>
+        </div>
+      </section>
+    );
+  }
 
   if (!member) {
     return (
@@ -86,132 +117,38 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     );
   }
 
-  const openEditModal = () => {
-    setEName(member.name);
-    setEAge(String(member.age));
-    setEProfession(member.profession);
-    setEArea(member.area);
-    setEBloodGroup(member.bloodGroup || '');
-    setEEducation(member.education || '');
-    setEPhone(member.phone || '');
-    setEEmail(member.email || '');
-    setEHobbies(member.hobbies || '');
-    setEAbout(member.about || '');
-    setEPhotoVisible(member.photoVisible);
-    setPhotoAction('keep');
-    setENewPhotoUrl(null);
-    setEReason('');
-    setEditOpen(true);
-  };
+  const isOwnProfile = Boolean(currentMemberAuth && currentMemberAuth.id === member.id);
+  const shareUrl = buildShareUrl(`/member/${member.username || member.id}`);
 
-  const handlePhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (photoInputRef.current) photoInputRef.current.value = '';
-    if (!file) return;
-    const res = await readImageFile(file, {
-      maxDim: 720,
-      quality: 0.8,
-      targetBytes: 75_000,
-    });
-    if (!res.ok) {
-      showToast(res.error || 'ছবি পড়া যায়নি', 'error');
-      return;
-    }
-    setENewPhotoUrl(res.dataUrl);
-    setPhotoAction('replace');
-  };
-
-  const handleEditSubmit = async (e: React.FormEvent) => {
+  const handleSaveUsername = async (e: React.FormEvent) => {
     e.preventDefault();
-    const ageNum = Number(eAge);
-    if (
-      !eName.trim() ||
-      !eProfession.trim() ||
-      !eArea.trim() ||
-      !Number.isInteger(ageNum) ||
-      ageNum < 16 ||
-      ageNum > 100
-    ) {
-      showToast('অনুগ্রহ করে নাম, সঠিক বয়স (১৬–১০০), পেশা ও এলাকা পূরণ করুন', 'error');
-      return;
-    }
-
-    const payload: {
-      memberId: string;
-      name?: string;
-      age?: number;
-      profession?: string;
-      area?: string;
-      bloodGroup?: string | null;
-      education?: string | null;
-      phone?: string | null;
-      email?: string | null;
-      hobbies?: string | null;
-      about?: string | null;
-      photoUrl?: string | null;
-      photoVisible?: boolean;
-      reason?: string;
-    } = {
-      memberId: member.id,
-      reason: eReason.trim() || undefined,
-    };
-
-    const finalName = hasEnglishLetters(eName)
-      ? translateEnglishToBengali(eName, 'name').trim()
-      : eName.trim();
-    const finalArea = hasEnglishLetters(eArea)
-      ? translateEnglishToBengali(eArea, 'location').trim()
-      : eArea.trim();
-
-    if (finalName !== member.name) payload.name = finalName;
-    if (ageNum !== member.age) payload.age = ageNum;
-    if (eProfession.trim() !== member.profession) payload.profession = eProfession.trim();
-    if (finalArea !== member.area) payload.area = finalArea;
-    if ((eBloodGroup || null) !== (member.bloodGroup || null)) {
-      payload.bloodGroup = eBloodGroup || null;
-    }
-    if ((eEducation.trim() || null) !== (member.education || null)) {
-      payload.education = eEducation.trim() || null;
-    }
-    if ((ePhone.trim() || null) !== (member.phone || null)) {
-      payload.phone = ePhone.trim() || null;
-    }
-    if ((eEmail.trim() || null) !== (member.email || null)) {
-      payload.email = eEmail.trim() || null;
-    }
-    if ((eHobbies.trim() || null) !== (member.hobbies || null)) {
-      payload.hobbies = eHobbies.trim() || null;
-    }
-    if ((eAbout.trim() || null) !== (member.about || null)) {
-      payload.about = eAbout.trim() || null;
-    }
-    if (ePhotoVisible !== member.photoVisible) {
-      payload.photoVisible = ePhotoVisible;
-    }
-    if (photoAction === 'replace' && eNewPhotoUrl) {
-      payload.photoUrl = eNewPhotoUrl;
-    } else if (photoAction === 'remove' && member.photoUrl) {
-      payload.photoUrl = null;
-    }
-
-    const changeKeys = Object.keys(payload).filter((k) => k !== 'memberId' && k !== 'reason');
-    if (changeKeys.length === 0) {
-      showToast('কোনো তথ্য বা ছবি পরিবর্তন করা হয়নি', 'info');
-      return;
-    }
-
-    setSubmittingEdit(true);
+    setUsernameBusy(true);
     try {
-      const res = await submitMemberEditRequest(payload);
+      const cleaned = usernameInput.trim().replace(/^@+/, '').toLowerCase();
+      const res = await updateMemberShareUsername(cleaned || null);
       if (!res.ok) {
-        showToast(res.error || 'সংশোধন আবেদন পাঠানো যায়নি', 'error');
+        showToast(res.error || 'ইউজারনেম সেট করা যায়নি', 'error');
         return;
       }
-      setEditOpen(false);
-      setSubmittedNotice(true);
-      showToast('আপনার সংশোধন আবেদন জমা হয়েছে — এডমিন অনুমোদন দিলে তথ্য আপডেট হবে');
+      setUsernameEditing(false);
+      showToast(
+        res.username
+          ? `শেয়ার ইউজারনেম @${res.username} সেট হয়েছে`
+          : 'শেয়ার ইউজারনেম সরানো হয়েছে',
+      );
     } finally {
-      setSubmittingEdit(false);
+      setUsernameBusy(false);
+    }
+  };
+
+  const handleCopyShareUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedShare(true);
+      showToast('শেয়ার লিংক কপি হয়েছে');
+      window.setTimeout(() => setCopiedShare(false), 2200);
+    } catch {
+      // ignore
     }
   };
 
@@ -225,22 +162,9 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
         item !== null,
     );
 
-  const previewPhotoSrc =
-    photoAction === 'remove'
-      ? undefined
-      : photoAction === 'replace' && eNewPhotoUrl
-        ? eNewPhotoUrl
-        : member.photoVisible
-          ? member.photoUrl
-          : undefined;
-
   return (
     <section className="py-12 lg:py-16 bg-slate-50/60 min-h-[75vh]">
-      <div
-        className={`max-w-3xl mx-auto px-4 sm:px-6 space-y-6 ${
-          idCardOpen || editOpen ? 'no-print' : ''
-        }`}
-      >
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3 no-print">
           <button
             type="button"
@@ -250,46 +174,84 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
             <ArrowLeft className="w-4 h-4" />
             <span>সদস্য তালিকায় ফিরে যান</span>
           </button>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={openEditModal}
-              className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>তথ্য / ছবি সংশোধন</span>
-            </button>
-            <button
-              type="button"
-              onMouseEnter={() => preloadPhotocardAssets(member)}
-              onTouchStart={() => preloadPhotocardAssets(member)}
-              onFocus={() => preloadPhotocardAssets(member)}
-              onClick={() => setIdCardOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>ডিজিটাল আইডি কার্ড</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>প্রোফাইল প্রিন্ট</span>
-            </button>
-          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              navigate(`/letter/${encodeURIComponent(member.username || member.id)}`)
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer"
+          >
+            <Feather className="w-4 h-4" />
+            <span>চিঠি লিখুন</span>
+          </button>
         </div>
 
-        {submittedNotice ? (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex items-start gap-3 text-sm text-emerald-900 no-print">
-            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold">তথ্য সংশোধনের আবেদন এডমিনের কাছে পাঠানো হয়েছে</p>
-              <p className="text-xs text-emerald-800 mt-0.5">
-                এডমিন ড্যাশবোর্ড থেকে অনুমোদন (Approve) দিলে আপনার নতুন তথ্য ও ছবি প্রোফাইলে প্রদর্শিত হবে। রিজেক্ট করলে পূর্বের তথ্যই বহাল থাকবে।
-              </p>
+        {/* Share Username inline bar strictly for the logged-in profile owner */}
+        {isOwnProfile ? (
+          <div className="rounded-xl border border-blue-200 bg-white p-4 space-y-3 no-print">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <AtSign className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900">
+                    আপনার প্রোফাইল শেয়ার ইউজারনেম
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate font-mono">{shareUrl}</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyShareUrl}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer"
+                >
+                  {copiedShare ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                  <span>{copiedShare ? 'কপি হয়েছে' : 'লিংক কপি'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUsernameEditing((v) => !v)}
+                  className="px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  {usernameEditing
+                    ? 'বন্ধ করুন'
+                    : member.username
+                      ? 'ইউজারনেম পরিবর্তন'
+                      : 'ইউজারনেম সেট করুন'}
+                </button>
+              </div>
             </div>
+
+            {usernameEditing ? (
+              <form
+                onSubmit={handleSaveUsername}
+                className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row gap-2.5"
+              >
+                <div className="flex-1">
+                  <input
+                    type="text"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    placeholder="যেমন: rahim_cks (শুধু শেয়ার করার জন্য)"
+                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none font-mono"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    এটি শুধু শেয়ার লিংকের জন্য — মূল ডাটাবেইজ ও সদস্য নম্বর ({member.memberNo}) আগের মতোই থাকবে।
+                  </p>
+                </div>
+                <button
+                  type="submit"
+                  disabled={usernameBusy}
+                  className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-60 cursor-pointer self-start shrink-0"
+                >
+                  {usernameBusy ? 'সংরক্ষণ হচ্ছে...' : 'সেভ করুন'}
+                </button>
+              </form>
+            ) : null}
           </div>
         ) : null}
 
@@ -302,6 +264,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
               </h1>
               <p className="text-sm text-blue-100 tabular-nums">
                 সদস্য নং: {member.memberNo}
+                {member.username ? ` · @${member.username}` : ''}
                 {!member.photoVisible ? ' · ছবি সংরক্ষিত' : ''}
               </p>
             </div>
@@ -437,255 +400,6 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
           </div>
         </div>
       </div>
-
-      {/* Member Self-Edit Modal */}
-      {editOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="member-edit-title"
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 no-print"
-          onClick={() => setEditOpen(false)}
-        >
-          <div
-            className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full p-5 sm:p-7 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 id="member-edit-title" className="text-lg sm:text-xl font-bold text-slate-900">
-                  তথ্য ও ছবি সংশোধন করুন
-                </h2>
-                <p className="text-xs text-slate-600 mt-1">
-                  পরিবর্তন জমা দিলে এডমিনের অনুমোদনের পর তা সবার জন্য প্রদর্শিত হবে।
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditOpen(false)}
-                aria-label="বন্ধ করুন"
-                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleEditSubmit} className="space-y-4">
-              {/* Photo Editor */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-wrap items-center gap-4">
-                {previewPhotoSrc ? (
-                  <ResilientImage
-                    src={previewPhotoSrc}
-                    alt={member.name}
-                    className="w-16 h-16 rounded-full object-cover border border-slate-300 bg-white shrink-0"
-                  />
-                ) : (
-                  <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-xl flex items-center justify-center shrink-0">
-                    {getInitials(eName || member.name)}
-                  </div>
-                )}
-
-                <div className="flex-1 min-w-[200px] space-y-2">
-                  <input
-                    ref={photoInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handlePhotoFile}
-                    className="hidden"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => photoInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white border border-blue-300 rounded-lg hover:bg-blue-50 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>নতুন ছবি আপলোড</span>
-                    </button>
-                    {member.photoUrl || photoAction === 'replace' ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPhotoAction('remove');
-                          setENewPhotoUrl(null);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-white border border-red-200 rounded-lg hover:bg-red-50 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>ছবি সরান</span>
-                      </button>
-                    ) : null}
-                    {photoAction !== 'keep' ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPhotoAction('keep');
-                          setENewPhotoUrl(null);
-                        }}
-                        className="text-xs text-slate-600 hover:underline cursor-pointer"
-                      >
-                        আগের ছবি রাখুন
-                      </button>
-                    ) : null}
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={ePhotoVisible}
-                      onChange={(e) => setEPhotoVisible(e.target.checked)}
-                      className="accent-blue-700"
-                    />
-                    <span>সদস্য তালিকায় ছবি দেখান</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">পূর্ণ নাম *</label>
-                  <input
-                    type="text"
-                    required
-                    value={eName}
-                    onChange={(e) => setEName(e.target.value)}
-                    onBlur={() => {
-                      if (hasEnglishLetters(eName)) {
-                        setEName(translateEnglishToBengali(eName, 'name').trim());
-                      }
-                    }}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">বয়স *</label>
-                  <input
-                    type="number"
-                    required
-                    min={16}
-                    max={100}
-                    value={eAge}
-                    onChange={(e) => setEAge(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">পেশা *</label>
-                  <input
-                    type="text"
-                    required
-                    value={eProfession}
-                    onChange={(e) => setEProfession(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <BangladeshLocationPicker
-                    value={eArea}
-                    onChange={setEArea}
-                    required
-                    compact
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">রক্তের গ্রুপ</label>
-                  <select
-                    value={eBloodGroup}
-                    onChange={(e) => setEBloodGroup(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
-                  >
-                    <option value="">নির্বাচন করুন</option>
-                    {BLOOD_GROUPS.map((bg) => (
-                      <option key={bg} value={bg}>
-                        {bg}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">শিক্ষাগত যোগ্যতা</label>
-                  <input
-                    type="text"
-                    value={eEducation}
-                    onChange={(e) => setEEducation(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">ফোন নম্বর</label>
-                  <input
-                    type="tel"
-                    value={ePhone}
-                    onChange={(e) => setEPhone(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">ইমেইল</label>
-                  <input
-                    type="email"
-                    value={eEmail}
-                    onChange={(e) => setEEmail(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">শখ</label>
-                  <input
-                    type="text"
-                    value={eHobbies}
-                    onChange={(e) => setEHobbies(e.target.value)}
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">আমার সম্পর্কে</label>
-                  <textarea
-                    rows={3}
-                    value={eAbout}
-                    onChange={(e) => setEAbout(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">
-                    সংশোধনের কারণ / মন্তব্য (ঐচ্ছিক)
-                  </label>
-                  <input
-                    type="text"
-                    value={eReason}
-                    onChange={(e) => setEReason(e.target.value)}
-                    placeholder="যেমন: নতুন চাকরি ও ঠিকানা হালনাগাদ"
-                    className="w-full px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setEditOpen(false)}
-                  className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  বাতিল
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingEdit}
-                  className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
-                >
-                  {submittingEdit ? 'জমা হচ্ছে...' : 'অনুমোদনের জন্য জমা দিন'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
-
-      {idCardOpen ? (
-        <Suspense fallback={null}>
-          <DigitalIdCardModal member={member} onClose={() => setIdCardOpen(false)} />
-        </Suspense>
-      ) : null}
     </section>
   );
 }

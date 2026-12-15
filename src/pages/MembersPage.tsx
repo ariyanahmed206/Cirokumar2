@@ -1,11 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
   ChevronLeft,
   ChevronRight,
-  Download,
+  Feather,
   Heart,
+  LogIn,
   Mail,
   MapPin,
   Phone,
@@ -14,19 +15,13 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { Member } from '../types';
 import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
-import { preloadPhotocardAssets } from '../utils/photocardCache';
 import { ResilientImage } from '../components/ResilientImage';
 import {
   BD_DIVISIONS,
   getDistrictsForDivision,
   parseMemberLocation,
 } from '../data/bdLocations';
-
-const loadDigitalIdCardModal = () =>
-  import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal }));
-const DigitalIdCardModal = lazy(loadDigitalIdCardModal);
 
 interface MembersPageProps {
   navigate: (path: string) => void;
@@ -41,13 +36,12 @@ function memberNoValue(memberNo: string): number {
 }
 
 export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps) {
-  const { state } = useStore();
+  const { state, currentMemberAuth } = useStore();
   const [query, setQuery] = useState('');
   const [divisionFilter, setDivisionFilter] = useState('সব');
   const [districtFilter, setDistrictFilter] = useState('সব');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
-  const [idCardMember, setIdCardMember] = useState<Member | null>(null);
 
   // Sync URL query params (e.g. /members?division=ঢাকা&district=ঢাকা)
   useEffect(() => {
@@ -137,15 +131,6 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
   const safePage = Math.min(page, totalPages);
   const paginated = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  useEffect(() => {
-    preloadPhotocardAssets();
-    for (const m of paginated.slice(0, 6)) {
-      if (m.photoVisible && m.photoUrl) {
-        preloadPhotocardAssets(m);
-      }
-    }
-  }, [paginated]);
-
   const hasActiveFilter =
     Boolean(query.trim()) ||
     divisionFilter !== 'সব' ||
@@ -170,17 +155,27 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
             </p>
             <h1 className="text-3xl font-bold text-slate-900 tracking-tight">সদস্য প্রোফাইল</h1>
             <p className="text-sm text-slate-600">
-              চিরকুমার সংঘ বাংলাদেশ-এর নিবন্ধিত সম্মানিত সদস্যদের তালিকা ও ডিজিটাল আইডি কার্ড।
+              চিরকুমার সংঘ বাংলাদেশ-এর নিবন্ধিত সম্মানিত সদস্যদের তালিকা ও প্রোফাইল।
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/biodata')}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>বায়োডাটা জমা দিন</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => navigate(currentMemberAuth ? '/member/dashboard' : '/member/login')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{currentMemberAuth ? 'সদস্য ড্যাশবোর্ড' : 'সদস্য লগিন'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/biodata')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>বায়োডাটা জমা দিন</span>
+            </button>
+          </div>
         </div>
 
         {/* Interactive Division -> District Quick Breakdown */}
@@ -447,53 +442,69 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                   </div>
                 ) : null}
 
-                {/* Contact & ID Card Download Footer */}
+                {/* Contact & Action Footer */}
                 <div
-                  className="px-5 sm:px-6 py-4 border-t border-slate-100 mt-auto space-y-2.5"
+                  className="px-5 sm:px-6 py-4 border-t border-slate-100 mt-auto space-y-3"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <p className="text-xs font-bold text-slate-900">যোগাযোগ ও কার্ড</p>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {member.phone ? (
-                        <a
-                          href={`tel:${member.phone}`}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>ফোন</span>
-                        </a>
-                      ) : null}
-                      {member.email ? (
-                        <a
-                          href={`mailto:${member.email}`}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
-                        >
-                          <Mail className="w-3.5 h-3.5" />
-                          <span>ইমেইল</span>
-                        </a>
-                      ) : null}
+                  {member.phone || member.email ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">যোগাযোগ</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {member.phone ? (
+                          <a
+                            href={`tel:${member.phone}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>ফোন</span>
+                          </a>
+                        ) : null}
+                        {member.email ? (
+                          <a
+                            href={`mailto:${member.email}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>ইমেইল</span>
+                          </a>
+                        ) : null}
+                      </div>
                     </div>
+                  ) : null}
 
-                    <div className="flex items-center gap-2 ml-auto">
-                      <button
-                        type="button"
-                        onMouseEnter={() => preloadPhotocardAssets(member)}
-                        onTouchStart={() => preloadPhotocardAssets(member)}
-                        onClick={() => setIdCardMember(member)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>আইডি কার্ড</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/member/${member.id}`)}
-                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-blue-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-                      >
-                        বিস্তারিত →
-                      </button>
-                    </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(`/letter/${encodeURIComponent(member.username || member.id)}`)
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 px-2 py-2 min-h-[38px] text-[11px] sm:text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Feather className="w-3.5 h-3.5 shrink-0" />
+                      <span>চিঠি লিখুন</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(
+                          currentMemberAuth?.id === member.id
+                            ? '/member/dashboard'
+                            : `/member/login?memberNo=${encodeURIComponent(member.memberNo)}`,
+                        )
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 px-2 py-2 min-h-[38px] text-[11px] sm:text-xs font-semibold text-white bg-blue-700 border border-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <LogIn className="w-3.5 h-3.5 shrink-0" />
+                      <span>{currentMemberAuth?.id === member.id ? 'ড্যাশবোর্ড' : 'লগইন'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/member/${member.id}`)}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-2 min-h-[38px] text-[11px] sm:text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-200 hover:text-blue-700 hover:bg-slate-100 hover:border-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <span>বিস্তারিত →</span>
+                    </button>
                   </div>
                 </div>
               </article>
@@ -536,13 +547,6 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
           </div>
         ) : null}
       </div>
-
-      {/* Digital ID Card Preview & Download Modal */}
-      {idCardMember ? (
-        <Suspense fallback={null}>
-          <DigitalIdCardModal member={idCardMember} onClose={() => setIdCardMember(null)} />
-        </Suspense>
-      ) : null}
     </section>
   );
 }

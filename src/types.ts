@@ -17,6 +17,64 @@ export interface Member {
   photoUrl?: string;
   photoVisible: boolean;
   joinedAt: string; // YYYY-MM-DD
+  username?: string;
+}
+
+export interface MemberDirectMessage {
+  id: string;
+  threadKey: string;
+  fromMemberId: string;
+  fromMemberNo: string;
+  fromName: string;
+  toMemberId: string;
+  toMemberNo: string;
+  toName: string;
+  text: string;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface MemberInboxPartner {
+  id: string;
+  memberNo: string;
+  name: string;
+  profession: string;
+  area: string;
+  photoUrl?: string;
+  photoVisible: boolean;
+  username?: string;
+}
+
+export interface MemberInboxThread {
+  partner: MemberInboxPartner;
+  lastMessage: string;
+  lastSenderId: string;
+  lastCreatedAt: string;
+  unreadCount: number;
+}
+
+export type LetterDesignId =
+  | 'notebook'
+  | 'taped_parchment'
+  | 'airmail'
+  | 'handmade_stone'
+  | 'midnight_diary';
+
+export interface MemberLetter {
+  id: string;
+  recipientMemberId: string;
+  recipientMemberNo: string;
+  recipientName: string;
+  recipientPhotoUrl?: string;
+  recipientUsername?: string;
+  senderName: string;
+  message: string;
+  designId?: LetterDesignId;
+  cardImageUrl?: string | null;
+  replyText?: string | null;
+  repliedAt?: string | null;
+  readByRecipient: boolean;
+  createdAt: string;
 }
 
 export interface CommitteeAssignment {
@@ -292,3 +350,11 @@ export interface StoreState {
   settings: SiteSettings;
   rsvpEventIds: string[];
 }
+
+export interface MemberCredentialUpdatePayload {
+  email?: string;
+  newPassword?: string;
+  resetToDefault?: boolean;
+  sendEmail?: boolean;
+}
+

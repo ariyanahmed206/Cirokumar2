@@ -3,8 +3,13 @@ import {
   Committee,
   EventItem,
   Member,
+  MemberCredentialUpdatePayload,
+  MemberDirectMessage,
   MemberEditProposal,
   MemberEditRequest,
+  MemberInboxPartner,
+  MemberInboxThread,
+  MemberLetter,
   ModeratorActivity,
   NewsItem,
   NoticeItem,
@@ -51,7 +56,9 @@ interface StoreContextValue {
   dismissToast: (id: string) => void;
 
   // Members
-  addMember: (data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'>) => Promise<Member | null>;
+  addMember: (
+    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string },
+  ) => Promise<Member | null>;
   updateMember: (id: string, data: Partial<Omit<Member, 'id'>>) => Promise<boolean>;
   updateMemberBloodGroup: (
     memberId: string,
@@ -162,6 +169,68 @@ interface StoreContextValue {
     reviewNote?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
 
+  // Member Authentication (MemberNo + Password / Default 1234, Email PIN Reset, Admin Reset)
+  currentMemberAuth: Member | null;
+  memberUsingDefaultPassword: boolean;
+  isCheckingMemberAuth: boolean;
+  loginMember: (memberNo: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  logoutMember: () => void;
+  changeMemberPassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  requestMemberPinReset: (
+    memberNo: string,
+  ) => Promise<{ ok: boolean; maskedEmail?: string; memberNo?: string; noEmail?: boolean; emailUnconfigured?: boolean; error?: string }>;
+  verifyMemberPinReset: (
+    memberNo: string,
+    pin: string,
+  ) => Promise<{ ok: boolean; maskedEmail?: string; memberNo?: string; error?: string }>;
+  adminUpdateMemberCredentials: (
+    memberId: string,
+    payload: MemberCredentialUpdatePayload,
+  ) => Promise<{ ok: boolean; member?: Member; emailed?: boolean; emailError?: string; usingDefaultPassword?: boolean; error?: string }>;
+  updateMemberShareUsername: (
+    username: string | null,
+  ) => Promise<{ ok: boolean; username?: string; member?: Member; error?: string }>;
+  fetchMemberInboxThreads: () => Promise<{
+    ok: boolean;
+    threads: MemberInboxThread[];
+    totalUnread: number;
+    error?: string;
+  }>;
+  fetchMemberConversation: (partnerId: string) => Promise<{
+    ok: boolean;
+    partner?: MemberInboxPartner;
+    messages: MemberDirectMessage[];
+    error?: string;
+  }>;
+  sendMemberDirectMessage: (
+    toMemberId: string,
+    text: string,
+  ) => Promise<{ ok: boolean; message?: MemberDirectMessage; error?: string }>;
+  sendPublicMemberLetter: (
+    memberId: string,
+    senderName: string,
+    message: string,
+    designId?: string,
+    cardImageDataUrl?: string,
+  ) => Promise<{ ok: boolean; letterId?: string; error?: string }>;
+  fetchMemberLetters: () => Promise<{
+    ok: boolean;
+    letters: MemberLetter[];
+    unreadCount: number;
+    error?: string;
+  }>;
+  replyToMemberLetter: (
+    letterId: string,
+    replyText: string,
+  ) => Promise<{ ok: boolean; letter?: MemberLetter; error?: string }>;
+  saveMemberLetterCardImage: (letterId: string, imageDataUrl: string) => Promise<boolean>;
+  markMemberLetterRead: (letterId: string) => Promise<boolean>;
+  deleteMemberLetter: (letterId: string) => Promise<{ ok: boolean; error?: string }>;
+  openLiveChat: (opts?: { draft?: string; name?: string; phone?: string }) => void;
+
   importBackupJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
   resetAllData: () => void;
   getAuthHeaders: () => Record<string, string>;
@@ -255,8 +324,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
   const [moderatorActivities, setModeratorActivities] = useState<ModeratorActivity[]>([]);
   const [memberEditRequests, setMemberEditRequests] = useState<MemberEditRequest[]>([]);
-  // Keep admin session token strictly in memory (never in localStorage/sessionStorage)
+  // Keep admin & member session tokens strictly in memory (never in localStorage/sessionStorage)
   const adminTokenRef = useRef<string | null>(null);
+  const memberTokenRef = useRef<string | null>(null);
+  const [currentMemberAuth, setCurrentMemberAuth] = useState<Member | null>(null);
+  const [memberUsingDefaultPassword, setMemberUsingDefaultPassword] = useState(false);
+  const [isCheckingMemberAuth, setIsCheckingMemberAuth] = useState(true);
   const currentAdminRef = useRef<string | null>(null);
   currentAdminRef.current = currentAdmin;
   const authSyncSeqRef = useRef(0);
@@ -702,6 +775,61 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshFromServer]);
 
+  // Restore member session cookie silently on startup
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/member-auth/session', {
+          headers: memberTokenRef.current
+            ? { Authorization: `Bearer ${memberTokenRef.current}` }
+            : undefined,
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const body = (await res.json().catch(() => null)) as {
+          configured?: boolean;
+          authenticated?: boolean;
+          token?: string;
+          member?: Member | null;
+          usingDefaultPassword?: boolean;
+        } | null;
+        if (cancelled || !body || !body.configured) return;
+        if (body.authenticated && body.member) {
+          if (body.token) memberTokenRef.current = body.token;
+          setCurrentMemberAuth(body.member);
+          setMemberUsingDefaultPassword(Boolean(body.usingDefaultPassword));
+        } else {
+          memberTokenRef.current = null;
+          setCurrentMemberAuth(null);
+          setMemberUsingDefaultPassword(false);
+        }
+      } catch {
+        // Offline/network fallback — leave member auth state intact
+      } finally {
+        if (!cancelled) setIsCheckingMemberAuth(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Keep currentMemberAuth synced with latest state.members updates (e.g. bloodGroup or email change)
+  useEffect(() => {
+    setCurrentMemberAuth((prev) => {
+      if (!prev) return null;
+      const matched = state.members.find((m) => m.id === prev.id);
+      if (!matched) return prev;
+      return {
+        ...prev,
+        ...matched,
+        photoUrl: matched.photoUrl || prev.photoUrl,
+      };
+    });
+  }, [state.members]);
+
   // Periodic live check (every 60s when visible) for brand-new notifications on open website/PWA
   const knownNotifIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
@@ -787,7 +915,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [state, isCloudSynced]);
 
   const addMember = useCallback(
-    async (data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'>): Promise<Member | null> => {
+    async (
+      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string },
+    ): Promise<Member | null> => {
       if (isCloudSynced) {
         const res = await fetch('/api/members', {
           method: 'POST',
@@ -803,8 +933,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return body.member as Member;
       }
 
+      const { password: _ignoredPwd, ...memberData } = data;
       let created: Member = {
-        ...data,
+        ...memberData,
         id: generateId('mem'),
         memberNo: 'CKS-109',
         joinedAt: getTodayIso(),
@@ -2003,6 +2134,445 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isCloudSynced, refreshFromServer]);
 
+  // --- Member Authentication Methods ---
+
+  const memberAuthHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (memberTokenRef.current) {
+      headers.Authorization = `Bearer ${memberTokenRef.current}`;
+    }
+    return headers;
+  }, []);
+
+  const loginMember = useCallback(
+    async (memberNo: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      const cleanNo = memberNo.trim();
+      if (!cleanNo || !password.trim()) {
+        return { ok: false, error: 'অনুগ্রহ করে সদস্য নম্বর ও পাসওয়ার্ড লিখুন' };
+      }
+      if (!isCloudSynced) {
+        const normNo = cleanNo.replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d).toString()).toLowerCase();
+        const found = stateRef.current.members.find(
+          (m) =>
+            m.memberNo.toLowerCase() === normNo ||
+            m.memberNo.toLowerCase() === `cks-${normNo}`,
+        );
+        const normPass = password.trim().replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d).toString());
+        if (!found || normPass !== '1234') {
+          return { ok: false, error: 'সদস্য নম্বর বা পাসওয়ার্ড সঠিক নয়' };
+        }
+        setCurrentMemberAuth(found);
+        setMemberUsingDefaultPassword(true);
+        setIsCheckingMemberAuth(false);
+        return { ok: true };
+      }
+
+      const res = await fetch('/api/member-auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ memberNo: cleanNo, password }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok || !body.member) {
+        return { ok: false, error: body.error || 'সদস্য নম্বর বা পাসওয়ার্ড সঠিক নয়' };
+      }
+      if (body.token) memberTokenRef.current = body.token;
+      setCurrentMemberAuth(body.member as Member);
+      setMemberUsingDefaultPassword(Boolean(body.usingDefaultPassword));
+      setIsCheckingMemberAuth(false);
+      return { ok: true };
+    },
+    [isCloudSynced],
+  );
+
+  const logoutMember = useCallback(() => {
+    memberTokenRef.current = null;
+    setCurrentMemberAuth(null);
+    setMemberUsingDefaultPassword(false);
+    setIsCheckingMemberAuth(false);
+    if (isCloudSynced) {
+      fetch('/api/member-auth/logout', { method: 'POST', credentials: 'include', cache: 'no-store' })
+        .catch(() => undefined);
+    }
+  }, [isCloudSynced]);
+
+  const changeMemberPassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!currentMemberAuth) {
+        return { ok: false, error: 'অনুগ্রহ করে প্রথমে সদস্য লগইন করুন' };
+      }
+      if (!isCloudSynced) {
+        return { ok: false, error: 'অফলাইন মোডে পাসওয়ার্ড পরিবর্তন করা যাবে না' };
+      }
+      const res = await fetch('/api/member-auth/change-password', {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        if (res.status === 401 && !body.error?.includes('বর্তমান পাসওয়ার্ড')) {
+          memberTokenRef.current = null;
+          setCurrentMemberAuth(null);
+        }
+        return { ok: false, error: body.error || 'পাসওয়ার্ড পরিবর্তন করা যায়নি' };
+      }
+      if (body.token) memberTokenRef.current = body.token;
+      setMemberUsingDefaultPassword(false);
+      return { ok: true };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const requestMemberPinReset = useCallback(
+    async (
+      memberNo: string,
+    ): Promise<{
+      ok: boolean;
+      maskedEmail?: string;
+      memberNo?: string;
+      noEmail?: boolean;
+      emailUnconfigured?: boolean;
+      error?: string;
+    }> => {
+      if (!isCloudSynced) {
+        return { ok: false, error: 'অফলাইন মোডে ইমেইল পিন পাঠানো যাবে না' };
+      }
+      const res = await fetch('/api/member-auth/forgot-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberNo }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return {
+          ok: false,
+          noEmail: Boolean(body.noEmail),
+          emailUnconfigured: Boolean(body.emailUnconfigured),
+          error: body.error || 'পিন পাঠানো যায়নি',
+        };
+      }
+      return {
+        ok: true,
+        maskedEmail: body.maskedEmail,
+        memberNo: body.memberNo,
+      };
+    },
+    [isCloudSynced],
+  );
+
+  const verifyMemberPinReset = useCallback(
+    async (
+      memberNo: string,
+      pin: string,
+    ): Promise<{ ok: boolean; maskedEmail?: string; memberNo?: string; error?: string }> => {
+      if (!isCloudSynced) {
+        return { ok: false, error: 'অফলাইন মোডে পিন যাচাই করা যাবে না' };
+      }
+      const res = await fetch('/api/member-auth/forgot-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberNo, pin }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'পিন যাচাই করা যায়নি' };
+      }
+      return {
+        ok: true,
+        maskedEmail: body.maskedEmail,
+        memberNo: body.memberNo,
+      };
+    },
+    [isCloudSynced],
+  );
+
+  const adminUpdateMemberCredentials = useCallback(
+    async (
+      memberId: string,
+      payload: MemberCredentialUpdatePayload,
+    ): Promise<{
+      ok: boolean;
+      member?: Member;
+      emailed?: boolean;
+      emailError?: string;
+      usingDefaultPassword?: boolean;
+      error?: string;
+    }> => {
+      if (!isCloudSynced) {
+        return { ok: false, error: 'ক্লাউড সংযোগ ছাড়া এটি করা যাবে না' };
+      }
+      const res = await fetch(`/api/admin/members/${encodeURIComponent(memberId)}/credentials`, {
+        method: 'POST',
+        headers: authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        await reportAdminError(res, body.error || 'সদস্যের ইমেইল/পাসওয়ার্ড আপডেট করা যায়নি');
+        return { ok: false, error: body.error || 'আপডেট করা যায়নি' };
+      }
+      await refreshFromServer();
+      return {
+        ok: true,
+        member: body.member as Member,
+        emailed: Boolean(body.emailed),
+        emailError: body.emailError,
+        usingDefaultPassword: Boolean(body.usingDefaultPassword),
+      };
+    },
+    [isCloudSynced, authHeaders, reportAdminError, refreshFromServer],
+  );
+
+  const updateMemberShareUsername = useCallback(
+    async (
+      username: string | null,
+    ): Promise<{ ok: boolean; username?: string; member?: Member; error?: string }> => {
+      if (!currentMemberAuth) {
+        return { ok: false, error: 'অনুগ্রহ করে প্রথমে সদস্য লগইন করুন' };
+      }
+      if (!isCloudSynced) {
+        return { ok: false, error: 'ক্লাউড সংযোগ ছাড়া ইউজারনেম সেট করা যাবে না' };
+      }
+      const res = await fetch('/api/member-auth/username', {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ username }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'ইউজারনেম সংরক্ষণ করা যায়নি' };
+      }
+      const nextMember = (body.member as Member | undefined) || {
+        ...currentMemberAuth,
+        username: body.username || undefined,
+      };
+      setCurrentMemberAuth(nextMember);
+      setState((prev) => ({
+        ...prev,
+        members: prev.members.map((m) =>
+          m.id === nextMember.id ? { ...m, username: nextMember.username } : m,
+        ),
+      }));
+      void refreshFromServer();
+      return { ok: true, username: body.username || undefined, member: nextMember };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders, refreshFromServer],
+  );
+
+  const fetchMemberInboxThreads = useCallback(async (): Promise<{
+    ok: boolean;
+    threads: MemberInboxThread[];
+    totalUnread: number;
+    error?: string;
+  }> => {
+    if (!currentMemberAuth || !isCloudSynced) {
+      return { ok: false, threads: [], totalUnread: 0 };
+    }
+    const res = await fetch('/api/member-messages/threads', {
+      headers: memberAuthHeaders(),
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.ok) {
+      return { ok: false, threads: [], totalUnread: 0, error: body.error || 'ইনবক্স লোড করা যায়নি' };
+    }
+    return {
+      ok: true,
+      threads: (body.threads || []) as MemberInboxThread[],
+      totalUnread: Number(body.totalUnread || 0),
+    };
+  }, [currentMemberAuth, isCloudSynced, memberAuthHeaders]);
+
+  const fetchMemberConversation = useCallback(
+    async (
+      partnerId: string,
+    ): Promise<{
+      ok: boolean;
+      partner?: MemberInboxPartner;
+      messages: MemberDirectMessage[];
+      error?: string;
+    }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, messages: [] };
+      }
+      const res = await fetch(`/api/member-messages/with/${encodeURIComponent(partnerId)}`, {
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, messages: [], error: body.error || 'মেসেজ লোড করা যায়নি' };
+      }
+      return {
+        ok: true,
+        partner: body.partner as MemberInboxPartner | undefined,
+        messages: (body.messages || []) as MemberDirectMessage[],
+      };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const sendMemberDirectMessage = useCallback(
+    async (
+      toMemberId: string,
+      text: string,
+    ): Promise<{ ok: boolean; message?: MemberDirectMessage; error?: string }> => {
+      if (!currentMemberAuth) {
+        return { ok: false, error: 'অনুগ্রহ করে প্রথমে সদস্য লগইন করুন' };
+      }
+      if (!isCloudSynced) {
+        return { ok: false, error: 'অফলাইন মোডে মেসেজ পাঠানো যাবে না' };
+      }
+      const res = await fetch('/api/member-messages', {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ toMemberId, text }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'মেসেজ পাঠানো যায়নি' };
+      }
+      return { ok: true, message: body.message as MemberDirectMessage };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const sendPublicMemberLetter = useCallback(
+    async (
+      memberId: string,
+      senderName: string,
+      message: string,
+      designId?: string,
+      cardImageDataUrl?: string,
+    ): Promise<{ ok: boolean; letterId?: string; error?: string }> => {
+      if (!isCloudSynced) {
+        return { ok: false, error: 'ক্লাউড সংযোগ ছাড়া চিঠি পাঠানো যাবে না' };
+      }
+      const res = await fetch(`/api/members/${encodeURIComponent(memberId)}/letters`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ senderName, message, designId, cardImageDataUrl }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'চিঠি পাঠানো যায়নি' };
+      }
+      return { ok: true, letterId: body.letterId };
+    },
+    [isCloudSynced],
+  );
+
+  const fetchMemberLetters = useCallback(async (): Promise<{
+    ok: boolean;
+    letters: MemberLetter[];
+    unreadCount: number;
+    error?: string;
+  }> => {
+    if (!currentMemberAuth || !isCloudSynced) {
+      return { ok: false, letters: [], unreadCount: 0 };
+    }
+    const res = await fetch('/api/member-letters', {
+      headers: memberAuthHeaders(),
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.ok) {
+      return { ok: false, letters: [], unreadCount: 0, error: body.error || 'চিঠি লোড করা যায়নি' };
+    }
+    return {
+      ok: true,
+      letters: (body.letters || []) as MemberLetter[],
+      unreadCount: Number(body.unreadCount || 0),
+    };
+  }, [currentMemberAuth, isCloudSynced, memberAuthHeaders]);
+
+  const replyToMemberLetter = useCallback(
+    async (
+      letterId: string,
+      replyText: string,
+    ): Promise<{ ok: boolean; letter?: MemberLetter; error?: string }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, error: 'প্রথমে লগইন করুন' };
+      }
+      const res = await fetch(`/api/member-letters/${encodeURIComponent(letterId)}/reply`, {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ replyText }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'উত্তর সংরক্ষণ করা যায়নি' };
+      }
+      return { ok: true, letter: body.letter as MemberLetter };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const saveMemberLetterCardImage = useCallback(
+    async (letterId: string, imageDataUrl: string): Promise<boolean> => {
+      if (!currentMemberAuth || !isCloudSynced || !imageDataUrl) return false;
+      const res = await fetch(`/api/member-letters/${encodeURIComponent(letterId)}/card-image`, {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ imageDataUrl }),
+      });
+      return res.ok;
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const markMemberLetterRead = useCallback(
+    async (letterId: string): Promise<boolean> => {
+      if (!currentMemberAuth || !isCloudSynced) return false;
+      const res = await fetch(`/api/member-letters/${encodeURIComponent(letterId)}/read`, {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+      });
+      return res.ok;
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const deleteMemberLetter = useCallback(
+    async (letterId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, error: 'প্রথমে লগইন করুন' };
+      }
+      const res = await fetch(`/api/member-letters/${encodeURIComponent(letterId)}`, {
+        method: 'DELETE',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'চিঠি মুছে ফেলা যায়নি' };
+      }
+      return { ok: true };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const openLiveChat = useCallback((opts?: { draft?: string; name?: string; phone?: string }) => {
+    window.dispatchEvent(
+      new CustomEvent('cksb:open-live-chat', {
+        detail: opts || {},
+      }),
+    );
+  }, []);
+
   const changeAdminPassword = useCallback(
     async (currentPassword: string, newPassword: string) => {
       if (!currentAdmin) return { ok: false, error: 'লগইন করা নেই' };
@@ -2536,6 +3106,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importBackupJson,
       resetAllData,
       getAuthHeaders: authHeaders,
+      currentMemberAuth,
+      memberUsingDefaultPassword,
+      isCheckingMemberAuth,
+      loginMember,
+      logoutMember,
+      changeMemberPassword,
+      requestMemberPinReset,
+      verifyMemberPinReset,
+      adminUpdateMemberCredentials,
+      updateMemberShareUsername,
+      fetchMemberInboxThreads,
+      fetchMemberConversation,
+      sendMemberDirectMessage,
+      sendPublicMemberLetter,
+      fetchMemberLetters,
+      replyToMemberLetter,
+      saveMemberLetterCardImage,
+      markMemberLetterRead,
+      deleteMemberLetter,
+      openLiveChat,
     }),
     [
       state,
@@ -2603,6 +3193,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importBackupJson,
       resetAllData,
       authHeaders,
+      currentMemberAuth,
+      memberUsingDefaultPassword,
+      isCheckingMemberAuth,
+      loginMember,
+      logoutMember,
+      changeMemberPassword,
+      requestMemberPinReset,
+      verifyMemberPinReset,
+      adminUpdateMemberCredentials,
+      updateMemberShareUsername,
+      fetchMemberInboxThreads,
+      fetchMemberConversation,
+      sendMemberDirectMessage,
+      sendPublicMemberLetter,
+      fetchMemberLetters,
+      replyToMemberLetter,
+      saveMemberLetterCardImage,
+      markMemberLetterRead,
+      deleteMemberLetter,
+      openLiveChat,
     ],
   );
 

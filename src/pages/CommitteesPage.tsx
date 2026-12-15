@@ -79,12 +79,13 @@ interface CommitteeDetailPageProps {
 }
 
 export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPageProps) {
-  const { state } = useStore();
+  const { state, isBootstrapping } = useStore();
   const [cardTarget, setCardTarget] = useState<{ member: Member; committeeId: string } | null>(null);
   const committee = state.committees.find((c) => c.id === committeeId);
 
   useEffect(() => {
     if (!committee) return;
+    document.title = `${committee.name} — চিরকুমার সংঘ বাংলাদেশ`;
     preloadPhotocardAssets();
     for (const assignment of committee.assignments.slice(0, 8)) {
       const m = state.members.find((mem) => mem.id === assignment.memberId);
@@ -93,6 +94,17 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
       }
     }
   }, [committee, state.members]);
+
+  if (!committee && isBootstrapping) {
+    return (
+      <section className="py-24">
+        <div className="max-w-xl mx-auto px-4 text-center space-y-3">
+          <div className="w-8 h-8 border-2 border-blue-700 border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm font-medium text-slate-600">কমিটি লোড হচ্ছে...</p>
+        </div>
+      </section>
+    );
+  }
 
   if (!committee) {
     return (

@@ -155,6 +155,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     deleteStaffAccount,
     refreshModeratorActivities,
     refreshMemberEditRequests,
+    adminUpdateMemberCredentials,
     importBackupJson,
     resetAllData,
     getAuthHeaders,
@@ -187,6 +188,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [mPhotoUrl, setMPhotoUrl] = useState<string | undefined>(undefined);
   const [mPhotoChanged, setMPhotoChanged] = useState(false);
   const [mPhotoVisible, setMPhotoVisible] = useState(true);
+  const [mNewPassword, setMNewPassword] = useState('');
+  const [mSendCredEmail, setMSendCredEmail] = useState(true);
+  const [mCredBusy, setMCredBusy] = useState(false);
   const memberPhotoRef = useRef<HTMLInputElement | null>(null);
 
   // Notice form state
@@ -392,6 +396,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setMPhotoUrl(undefined);
     setMPhotoChanged(false);
     setMPhotoVisible(true);
+    setMNewPassword('');
     setMemberFormOpen(true);
   };
 
@@ -410,6 +415,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     setMPhotoUrl(m.photoUrl);
     setMPhotoChanged(false);
     setMPhotoVisible(m.photoVisible);
+    setMNewPassword('');
     setMemberFormOpen(true);
   };
 
@@ -622,6 +628,90 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
           </label>
         </div>
       </div>
+      {isInlineEdit && editingMemberId && isSuperAdmin ? (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs sm:text-sm font-bold text-emerald-950">
+              সদস্য লগইন পাসওয়ার্ড ও ইমেইল সেট (শুধুমাত্র এডমিন)
+            </p>
+            <span className="text-[11px] text-emerald-800">
+              উপরের ইমেইল ক্ষেত্রের ইমেইলসহ নতুন পাসওয়ার্ড সেট করুন
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={mNewPassword}
+              onChange={(e) => setMNewPassword(e.target.value)}
+              placeholder="নতুন পাসওয়ার্ড লিখুন (কমপক্ষে ৪ অক্ষর)"
+              className="flex-1 min-w-[200px] px-3 py-1.5 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg"
+            />
+            <button
+              type="button"
+              disabled={mCredBusy || !mNewPassword.trim()}
+              onClick={async () => {
+                if (mNewPassword.trim().length < 4) {
+                  showToast('নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে', 'error');
+                  return;
+                }
+                setMCredBusy(true);
+                try {
+                  const res = await adminUpdateMemberCredentials(editingMemberId, {
+                    email: mEmail.trim(),
+                    newPassword: mNewPassword.trim(),
+                    sendEmail: mSendCredEmail,
+                  });
+                  if (res.ok) {
+                    setMNewPassword('');
+                    showToast(
+                      res.emailed
+                        ? 'ইমেইল ও নতুন পাসওয়ার্ড সেট করে সদস্যের ইমেইলে পাঠানো হয়েছে'
+                        : 'ইমেইল ও নতুন পাসওয়ার্ড সেট করা হয়েছে',
+                    );
+                  }
+                } finally {
+                  setMCredBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 min-h-[38px] text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+            >
+              পাসওয়ার্ড সেট করুন
+            </button>
+            <button
+              type="button"
+              disabled={mCredBusy}
+              onClick={async () => {
+                setMCredBusy(true);
+                try {
+                  const res = await adminUpdateMemberCredentials(editingMemberId, {
+                    email: mEmail.trim(),
+                    resetToDefault: true,
+                    sendEmail: mSendCredEmail,
+                  });
+                  if (res.ok) {
+                    setMNewPassword('');
+                    showToast('পাসওয়ার্ড ডিফল্ট (১২৩৪)-এ রিসেট করা হয়েছে');
+                  }
+                } finally {
+                  setMCredBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 min-h-[38px] text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+            >
+              ডিফল্ট (১২৩৪) রিসেট
+            </button>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={mSendCredEmail}
+              onChange={(e) => setMSendCredEmail(e.target.checked)}
+              className="accent-emerald-700"
+            />
+            <span>আপডেট করা পাসওয়ার্ড ও ইমেইল তথ্য সদস্যের ইমেইলেও পাঠান</span>
+          </label>
+        </div>
+      ) : null}
       <div className="flex items-center justify-end gap-2">
         <button
           type="button"

@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  KeyRound,
   Link2,
   Link2Off,
   MessageCircle,
@@ -15,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { FbBridgeStatus, LiveChatMessage, LiveChatThread } from '../types';
+import { FbBridgeStatus, LiveChatMessage, LiveChatThread, Member } from '../types';
 import { toBnDigits } from '../utils/bengali';
 
 function formatShortTimeBn(iso?: string): string {
@@ -31,7 +32,8 @@ function formatShortTimeBn(iso?: string): string {
 }
 
 export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count: number) => void }) {
-  const { currentRole, isCloudSynced, getAuthHeaders, showToast } = useStore();
+  const { state, currentRole, isCloudSynced, getAuthHeaders, adminUpdateMemberCredentials, showToast } =
+    useStore();
   const isSuperAdmin = currentRole !== 'moderator';
 
   const [threads, setThreads] = useState<LiveChatThread[]>([]);
@@ -45,6 +47,17 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
   const [sendingReply, setSendingReply] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [fbBusy, setFbBusy] = useState(false);
+
+  // Super Admin member credential help inside Live Chat
+  const [credOpen, setCredOpen] = useState(false);
+  const [credMemberQuery, setCredMemberQuery] = useState('');
+  const [credMember, setCredMember] = useState<Member | null>(null);
+  const [credEmail, setCredEmail] = useState('');
+  const [credNewPassword, setCredNewPassword] = useState('');
+  const [credResetToDefault, setCredResetToDefault] = useState(false);
+  const [credSendEmail, setCredSendEmail] = useState(true);
+  const [credSaving, setCredSaving] = useState(false);
+  const [credSavedReply, setCredSavedReply] = useState('');
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const autoCheckedSetupRef = useRef(false);
@@ -131,12 +144,75 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
   }, [fetchThreads]);
 
   useEffect(() => {
+    setCredOpen(false);
+    setCredMember(null);
+    setCredEmail('');
+    setCredNewPassword('');
+    setCredResetToDefault(false);
+    setCredSavedReply('');
     if (selectedId) {
       void fetchThreadMessages(selectedId);
     } else {
       setMessages([]);
     }
   }, [selectedId, fetchThreadMessages]);
+
+  const credMatchedMembers = useMemo(() => {
+    const raw = credMemberQuery.trim().toLowerCase();
+    const norm = raw.replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d).toString());
+    if (!norm) return state.members.slice(0, 6);
+    return state.members
+      .filter(
+        (m) =>
+          m.name.toLowerCase().includes(norm) ||
+          m.memberNo.toLowerCase().includes(norm) ||
+          (m.phone || '').toLowerCase().includes(norm) ||
+          (m.email || '').toLowerCase().includes(norm),
+      )
+      .slice(0, 6);
+  }, [credMemberQuery, state.members]);
+
+  const handleSaveMemberCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!credMember) return;
+    if (!credResetToDefault && credNewPassword.trim() && credNewPassword.trim().length < 4) {
+      showToast('নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে', 'error');
+      return;
+    }
+    setCredSaving(true);
+    try {
+      const res = await adminUpdateMemberCredentials(credMember.id, {
+        email: credEmail.trim(),
+        ...(credResetToDefault
+          ? { resetToDefault: true }
+          : credNewPassword.trim()
+            ? { newPassword: credNewPassword.trim() }
+            : {}),
+        sendEmail: credSendEmail,
+      });
+      if (!res.ok) return;
+      const updatedMember = res.member || credMember;
+      setCredMember(updatedMember);
+      const pwUsed = credResetToDefault ? '১২৩৪' : credNewPassword.trim();
+      const parts: string[] = [
+        `আসসালামু আলাইকুম ${updatedMember.name} (${updatedMember.memberNo}), আপনার অ্যাকাউন্ট তথ্য আপডেট করা হয়েছে।`,
+      ];
+      if (credEmail.trim()) parts.push(`ইমেইল: ${credEmail.trim()}`);
+      if (pwUsed) parts.push(`নতুন পাসওয়ার্ড: ${pwUsed}`);
+      parts.push('লগইন করে সদস্য ড্যাশবোর্ড থেকে পাসওয়ার্ড পরিবর্তন করতে পারবেন।');
+      const suggested = parts.join(' ');
+      setCredSavedReply(suggested);
+      setCredNewPassword('');
+      setCredResetToDefault(false);
+      if (res.emailed) {
+        showToast('ইমেইল ও পাসওয়ার্ড আপডেট হয়েছে এবং সদস্যের ইমেইলেও পাঠানো হয়েছে');
+      } else {
+        showToast('ইমেইল ও পাসওয়ার্ড আপডেট হয়েছে');
+      }
+    } finally {
+      setCredSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!isCloudSynced) return;
@@ -710,6 +786,26 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {isSuperAdmin ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCredOpen((v) => !v);
+                                if (!credOpen && !credMemberQuery) {
+                                  const hint = t.visitorPhone || (t.visitorName !== 'ভিজিটর' ? t.visitorName : '');
+                                  setCredMemberQuery(hint);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                                credOpen
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                              }`}
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              <span>ইমেইল ও পাসওয়ার্ড সেট</span>
+                            </button>
+                          ) : null}
                           {isSuperAdmin && t.source === 'messenger' ? (
                             <button
                               type="button"
@@ -746,6 +842,143 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                           </button>
                         </div>
                       </div>
+
+                      {isSuperAdmin && credOpen ? (
+                        <div className="p-3.5 border-b border-emerald-200 bg-emerald-50/60 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-emerald-950">
+                              সদস্যের ইমেইল পরিবর্তন ও নতুন পাসওয়ার্ড সেট করুন
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setCredOpen(false)}
+                              className="text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                            >
+                              বন্ধ করুন
+                            </button>
+                          </div>
+
+                          <div className="relative">
+                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="text"
+                              value={credMemberQuery}
+                              onChange={(e) => setCredMemberQuery(e.target.value)}
+                              placeholder="নাম, সদস্য নম্বর (যেমন CKS-101), ফোন বা ইমেইল দিয়ে খুঁজুন..."
+                              className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {credMatchedMembers.map((m) => {
+                              const picked = credMember?.id === m.id;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setCredMember(m);
+                                    setCredEmail(m.email || '');
+                                    setCredSavedReply('');
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
+                                    picked
+                                      ? 'bg-emerald-700 text-white border-emerald-700'
+                                      : 'bg-white text-slate-800 border-slate-300 hover:border-emerald-500'
+                                  }`}
+                                >
+                                  <span className="font-bold">{m.name}</span>{' '}
+                                  <span className="opacity-80 tabular-nums">({m.memberNo})</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {credMember ? (
+                            <form
+                              onSubmit={handleSaveMemberCredentials}
+                              className="rounded-lg border border-emerald-200 bg-white p-3 space-y-2.5"
+                            >
+                              <div className="text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  নির্বাচিত সদস্য:{' '}
+                                  <strong className="text-slate-900">
+                                    {credMember.name} ({credMember.memberNo})
+                                  </strong>
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  বর্তমান ইমেইল: {credMember.email || 'নেই'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <input
+                                  type="email"
+                                  value={credEmail}
+                                  onChange={(e) => setCredEmail(e.target.value)}
+                                  placeholder="নতুন ইমেইল ঠিকানা"
+                                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  value={credNewPassword}
+                                  disabled={credResetToDefault}
+                                  onChange={(e) => setCredNewPassword(e.target.value)}
+                                  placeholder={
+                                    credResetToDefault
+                                      ? 'ডিফল্ট ১২৩৪ সেট হবে'
+                                      : 'নতুন পাসওয়ার্ড (ঐচ্ছিক, কমপক্ষে ৪ অক্ষর)'
+                                  }
+                                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none disabled:bg-slate-100"
+                                />
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <div className="flex flex-wrap items-center gap-3">
+                                  <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={credResetToDefault}
+                                      onChange={(e) => setCredResetToDefault(e.target.checked)}
+                                      className="accent-emerald-700"
+                                    />
+                                    <span>পাসওয়ার্ড ডিফল্ট (১২৩৪) করুন</span>
+                                  </label>
+                                  <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={credSendEmail}
+                                      onChange={(e) => setCredSendEmail(e.target.checked)}
+                                      className="accent-emerald-700"
+                                    />
+                                    <span>ইমেইলেও জানিয়ে দিন</span>
+                                  </label>
+                                </div>
+                                <button
+                                  type="submit"
+                                  disabled={credSaving}
+                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {credSaving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
+                                </button>
+                              </div>
+
+                              {credSavedReply ? (
+                                <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="text-emerald-800 font-medium">
+                                    তথ্য সেভ হয়েছে! নিচের বাটনে ক্লিক করে চ্যাটে উত্তর বসাতে পারেন।
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setReplyDraft(credSavedReply)}
+                                    className="px-3 py-1 rounded-md bg-blue-700 text-white text-[11px] font-semibold hover:bg-blue-800 cursor-pointer"
+                                  >
+                                    চ্যাটে উত্তর বসাও
+                                  </button>
+                                </div>
+                              ) : null}
+                            </form>
+                          ) : null}
+                        </div>
+                      ) : null}
 
                       {/* Message Feed (scrolls strictly inside this box, never moves page) */}
                       <div

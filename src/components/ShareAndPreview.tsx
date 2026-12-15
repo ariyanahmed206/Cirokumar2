@@ -21,20 +21,49 @@ interface ShareModalProps {
   title: string;
   summary?: string;
   url: string;
+  previewImageUrl?: string;
+  onDownloadImage?: () => void | Promise<void>;
+  onShareImage?: () => void | Promise<void>;
+  imageBusy?: boolean;
 }
 
-export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalProps) {
+export function ShareModal({
+  isOpen,
+  onClose,
+  title,
+  summary,
+  url,
+  previewImageUrl,
+  onDownloadImage,
+  onShareImage,
+  imageBusy = false,
+}: ShareModalProps) {
   const [copied, setCopied] = useState(false);
+  const [copiedPreview, setCopiedPreview] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setCopied(false);
+    setCopiedPreview(false);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, onClose]);
+
+  const previewHostUrl = useMemo(() => {
+    if (typeof window === 'undefined' || !url) return null;
+    try {
+      const parsed = new URL(url);
+      if (parsed.origin !== window.location.origin) {
+        return `${window.location.origin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return null;
+  }, [url]);
 
   if (!isOpen) return null;
 
@@ -47,24 +76,31 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
   const linkedinHref = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`;
   const emailHref = `mailto:?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(`${shareBody}\n\n${url}`)}`;
 
-  const handleCopy = async () => {
+  const copyTextValue = async (value: string, markPreview = false) => {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
+        await navigator.clipboard.writeText(value);
       } else {
         const input = document.createElement('input');
-        input.value = url;
+        input.value = value;
         document.body.appendChild(input);
         input.select();
         document.execCommand('copy');
         document.body.removeChild(input);
       }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2600);
+      if (markPreview) {
+        setCopiedPreview(true);
+        window.setTimeout(() => setCopiedPreview(false), 2600);
+      } else {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2600);
+      }
     } catch {
       // ignore
     }
   };
+
+  const handleCopy = () => copyTextValue(url, false);
 
   const handleNativeShare = async () => {
     if (!canNativeShare) return;
@@ -84,11 +120,11 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-modal-title"
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6 space-y-5 shadow-xl"
+        className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6 space-y-4 shadow-xl my-auto max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -108,6 +144,16 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
           </button>
         </div>
 
+        {previewImageUrl ? (
+          <div className="rounded-xl border border-slate-200 bg-[#0F1424] p-2.5 flex items-center justify-center overflow-hidden">
+            <img
+              src={previewImageUrl}
+              alt={title}
+              className="max-h-52 w-auto rounded-lg object-contain shadow-md"
+            />
+          </div>
+        ) : null}
+
         {/* Clean copyable URL bar */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex items-center gap-2">
           <input
@@ -120,7 +166,7 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
           />
           <button
             type="button"
-            onClick={handleCopy}
+            onClick={() => void handleCopy()}
             className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-semibold rounded-lg transition-colors shrink-0 cursor-pointer ${
               copied
                 ? 'bg-emerald-600 text-white'
@@ -132,9 +178,74 @@ export function ShareModal({ isOpen, onClose, title, summary, url }: ShareModalP
           </button>
         </div>
 
+        {previewHostUrl ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 space-y-2">
+            <p className="text-[11px] font-medium text-amber-900 leading-relaxed">
+              নোট: মূল ডোমেইন ({(() => {
+                try {
+                  return new URL(url).hostname;
+                } catch {
+                  return 'cirokumar.vercel.app';
+                }
+              })()}) আপডেট না হওয়া পর্যন্ত বর্তমান প্রিভিউ লিংকে খুলুন:
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void copyTextValue(previewHostUrl, true)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  copiedPreview
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white text-amber-950 border border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                {copiedPreview ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedPreview ? 'প্রিভিউ লিংক কপি হয়েছে' : 'প্রিভিউ লিংক কপি'}</span>
+              </button>
+              <a
+                href={previewHostUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>নতুন ট্যাবে খুলুন</span>
+              </a>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Image download & native file share when viewing a styled Chithi card */}
+        {onDownloadImage || onShareImage ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {onShareImage ? (
+              <button
+                type="button"
+                disabled={imageBusy}
+                onClick={() => void onShareImage()}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl disabled:opacity-60 cursor-pointer"
+              >
+                <ImageIcon className="w-4 h-4" />
+                <span>{imageBusy ? 'প্রস্তুত হচ্ছে...' : 'চিঠির ছবি শেয়ার করুন'}</span>
+              </button>
+            ) : null}
+            {onDownloadImage ? (
+              <button
+                type="button"
+                disabled={imageBusy}
+                onClick={() => void onDownloadImage()}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 min-h-[42px] text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-200 hover:bg-slate-200 rounded-xl disabled:opacity-60 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>{imageBusy ? 'অপেক্ষা করুন...' : 'ছবি ডাউনলোড (PNG)'}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* Share options grid */}
         <div className="space-y-2.5">
-          {canNativeShare ? (
+          {canNativeShare && !onShareImage ? (
             <button
               type="button"
               onClick={handleNativeShare}

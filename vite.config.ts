@@ -68,7 +68,7 @@ export default defineConfig(() => {
             'assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg',
           ],
           globIgnores: ['**/Screenshot*', '**/image_*.png'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/Share(?:\/|$)/i],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {

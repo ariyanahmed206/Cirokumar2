@@ -1,58 +1,38 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { StoreProvider } from './context/StoreContext';
 import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
+import { MembersPage } from './pages/MembersPage';
+import { MemberDetailPage } from './pages/MemberDetailPage';
+import { BiodataPage } from './pages/BiodataPage';
+import { CommitteesPage, CommitteeDetailPage } from './pages/CommitteesPage';
+import { EventsPage } from './pages/EventsPage';
+import { NoticesPage } from './pages/NoticesPage';
+import { NewsPage } from './pages/NewsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { PollsPage } from './pages/PollsPage';
+import { DonatePage } from './pages/DonatePage';
+import { ContactPage } from './pages/ContactPage';
+import { BloodSearchPage } from './pages/BloodSearchPage';
+import { ConstitutionPage } from './pages/ConstitutionPage';
+import { MemberLoginPage } from './pages/MemberLoginPage';
+import { LetterSharePage } from './pages/LetterSharePage';
+import { WriteLetterPage } from './pages/WriteLetterPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 
-const loadMembersPage = () => import('./pages/MembersPage');
-const loadMemberDetailPage = () => import('./pages/MemberDetailPage');
-const loadBiodataPage = () => import('./pages/BiodataPage');
-const loadCommitteesPage = () => import('./pages/CommitteesPage');
-const loadEventsPage = () => import('./pages/EventsPage');
-const loadNoticesPage = () => import('./pages/NoticesPage');
-const loadNewsPage = () => import('./pages/NewsPage');
-const loadNotificationsPage = () => import('./pages/NotificationsPage');
-const loadPollsPage = () => import('./pages/PollsPage');
-const loadDonatePage = () => import('./pages/DonatePage');
-const loadContactPage = () => import('./pages/ContactPage');
 const loadAdminLoginPage = () => import('./pages/AdminLoginPage');
 const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
-const loadBloodSearchPage = () => import('./pages/BloodSearchPage');
-const loadConstitutionPage = () => import('./pages/ConstitutionPage');
-const loadNotFoundPage = () => import('./pages/NotFoundPage');
+const loadMemberDashboardPage = () => import('./pages/MemberDashboardPage');
 
-const MembersPage = lazy(() => loadMembersPage().then((m) => ({ default: m.MembersPage })));
-const MemberDetailPage = lazy(() =>
-  loadMemberDetailPage().then((m) => ({ default: m.MemberDetailPage })),
-);
-const BiodataPage = lazy(() => loadBiodataPage().then((m) => ({ default: m.BiodataPage })));
-const CommitteesPage = lazy(() =>
-  loadCommitteesPage().then((m) => ({ default: m.CommitteesPage })),
-);
-const CommitteeDetailPage = lazy(() =>
-  loadCommitteesPage().then((m) => ({ default: m.CommitteeDetailPage })),
-);
-const EventsPage = lazy(() => loadEventsPage().then((m) => ({ default: m.EventsPage })));
-const NoticesPage = lazy(() => loadNoticesPage().then((m) => ({ default: m.NoticesPage })));
-const NewsPage = lazy(() => loadNewsPage().then((m) => ({ default: m.NewsPage })));
-const NotificationsPage = lazy(() =>
-  loadNotificationsPage().then((m) => ({ default: m.NotificationsPage })),
-);
-const PollsPage = lazy(() => loadPollsPage().then((m) => ({ default: m.PollsPage })));
-const DonatePage = lazy(() => loadDonatePage().then((m) => ({ default: m.DonatePage })));
-const ContactPage = lazy(() => loadContactPage().then((m) => ({ default: m.ContactPage })));
 const AdminLoginPage = lazy(() =>
   loadAdminLoginPage().then((m) => ({ default: m.AdminLoginPage })),
 );
 const AdminDashboardPage = lazy(() =>
   loadAdminDashboardPage().then((m) => ({ default: m.AdminDashboardPage })),
 );
-const BloodSearchPage = lazy(() =>
-  loadBloodSearchPage().then((m) => ({ default: m.BloodSearchPage })),
+const MemberDashboardPage = lazy(() =>
+  loadMemberDashboardPage().then((m) => ({ default: m.MemberDashboardPage })),
 );
-const ConstitutionPage = lazy(() =>
-  loadConstitutionPage().then((m) => ({ default: m.ConstitutionPage })),
-);
-const NotFoundPage = lazy(() => loadNotFoundPage().then((m) => ({ default: m.NotFoundPage })));
 
 const prefetchedPaths = new Set<string>();
 
@@ -60,29 +40,36 @@ export function preloadRoute(rawPath: string) {
   const path = normalizeCleanPath(rawPath);
   if (path === '/' || prefetchedPaths.has(path)) return;
   prefetchedPaths.add(path);
-  if (path === '/members') void loadMembersPage();
-  else if (path.startsWith('/member/')) void loadMemberDetailPage();
-  else if (path === '/biodata') void loadBiodataPage();
-  else if (path === '/committees' || path.startsWith('/committee/')) void loadCommitteesPage();
-  else if (path === '/events' || path.startsWith('/events/')) void loadEventsPage();
-  else if (path === '/notices' || path.startsWith('/notices/')) void loadNoticesPage();
-  else if (path === '/news' || path.startsWith('/news/')) void loadNewsPage();
-  else if (path === '/polls') void loadPollsPage();
-  else if (path === '/notifications') void loadNotificationsPage();
-  else if (path === '/donate') void loadDonatePage();
-  else if (path === '/contact') void loadContactPage();
-  else if (path === '/blood-search') void loadBloodSearchPage();
-  else if (path === '/constitution') void loadConstitutionPage();
+  if (path === '/member/dashboard' || path === '/member/login') void loadMemberDashboardPage();
   else if (path === '/admin/login') void loadAdminLoginPage();
   else if (path === '/admin') void loadAdminDashboardPage();
 }
 
+function scrollToTopInstant() {
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+}
+
+function ScrollResetOnMount({ children }: { children: ReactNode }) {
+  useLayoutEffect(() => {
+    scrollToTopInstant();
+    const rafId = window.requestAnimationFrame(() => {
+      scrollToTopInstant();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+  return <>{children}</>;
+}
+
 function RouteLoadingFallback() {
+  useLayoutEffect(() => {
+    scrollToTopInstant();
+  }, []);
   return (
-    <div className="min-h-[60vh] flex items-center justify-center bg-slate-50/40">
-      <div className="text-center space-y-2.5">
-        <div className="w-7 h-7 border-2 border-blue-700 border-t-transparent rounded-full animate-spin mx-auto" />
-        <p className="text-xs font-medium text-slate-500">পৃষ্ঠা লোড হচ্ছে...</p>
+    <div className="min-h-[60vh] bg-slate-50/40" aria-busy="true">
+      <div className="h-0.5 w-full bg-slate-100 overflow-hidden">
+        <div className="h-full w-1/3 bg-blue-700 animate-pulse" />
       </div>
     </div>
   );
@@ -122,7 +109,11 @@ function getTitleForPath(path: string): string {
   const brand = 'চিরকুমার সংঘ বাংলাদেশ';
   if (path === '/') return `${brand} — অফিসিয়াল পোর্টাল`;
   if (path === '/members') return `সদস্য প্রোফাইল — ${brand}`;
+  if (path === '/member/login') return `সদস্য লগইন — ${brand}`;
+  if (path === '/member/dashboard') return `সদস্য ড্যাশবোর্ড — ${brand}`;
   if (path.startsWith('/member/')) return `সদস্য প্রোফাইল — ${brand}`;
+  if (path.startsWith('/letter/mltr_')) return `চিঠি ও উত্তর — ${brand}`;
+  if (path.startsWith('/letter/')) return `চিঠি লিখুন — ${brand}`;
   if (path === '/biodata') return `বায়োডাটা জমা দিন — ${brand}`;
   if (path === '/committees' || path.startsWith('/committee/')) return `কমিটি — ${brand}`;
   if (path === '/events' || path.startsWith('/events/')) return `ইভেন্ট ও সভা — ${brand}`;
@@ -144,44 +135,37 @@ function AppRoutes() {
   const historyDepthRef = useRef(0);
 
   useEffect(() => {
-    const warmPrimaryRoutes = () => {
-      [
-        '/members',
-        '/blood-search',
-        '/constitution',
-        '/committees',
-        '/events',
-        '/notices',
-        '/news',
-        '/polls',
-        '/biodata',
-      ].forEach(preloadRoute);
+    const warmPortalChunks = () => {
+      preloadRoute('/member/dashboard');
     };
-    const w = window as unknown as {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(warmPrimaryRoutes, { timeout: 2000 });
-      return () => w.cancelIdleCallback?.(id);
-    }
-    const timer = window.setTimeout(warmPrimaryRoutes, 1200);
+    const timer = window.setTimeout(warmPortalChunks, 250);
     return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
   }, []);
 
   useEffect(() => {
     const onPopState = () => {
       if (historyDepthRef.current > 0) historyDepthRef.current -= 1;
-      setPath(normalizeCleanPath(window.location.pathname || '/'));
-      setSearch(window.location.search || '');
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      startTransition(() => {
+        setPath(normalizeCleanPath(window.location.pathname || '/'));
+        setSearch(window.location.search || '');
+      });
+      scrollToTopInstant();
     };
     const onHashFallback = () => {
       if (window.location.hash && window.location.hash.startsWith('#/')) {
         const clean = normalizeCleanPath(window.location.hash.slice(1));
         window.history.replaceState(null, '', clean);
-        setPath(clean);
-        setSearch('');
+        startTransition(() => {
+          setPath(clean);
+          setSearch('');
+        });
+        scrollToTopInstant();
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -196,6 +180,10 @@ function AppRoutes() {
     document.title = getTitleForPath(path);
   }, [path]);
 
+  useLayoutEffect(() => {
+    scrollToTopInstant();
+  }, [path, search]);
+
   const navigate = useCallback((nextPath: string) => {
     const qIdx = nextPath.indexOf('?');
     const normalizedPath = normalizeCleanPath(nextPath);
@@ -206,12 +194,14 @@ function AppRoutes() {
     if (currentFullUrl !== nextFullUrl) {
       historyDepthRef.current += 1;
       window.history.pushState(null, '', nextFullUrl);
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      scrollToTopInstant();
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-    setPath(normalizedPath);
-    setSearch(nextSearch);
+    startTransition(() => {
+      setPath(normalizedPath);
+      setSearch(nextSearch);
+    });
   }, []);
 
   const goBack = useCallback(() => {
@@ -233,9 +223,18 @@ function AppRoutes() {
   const renderPage = () => {
     if (path === '/') return <HomePage navigate={navigate} />;
     if (path === '/members') return <MembersPage navigate={navigate} locationSearch={search} />;
+    if (path === '/member/login') return <MemberLoginPage navigate={navigate} />;
+    if (path === '/member/dashboard') return <MemberDashboardPage navigate={navigate} />;
     if (path.startsWith('/member/')) {
       const id = decodeURIComponent(path.slice('/member/'.length));
       return <MemberDetailPage memberId={id} navigate={navigate} />;
+    }
+    if (path.startsWith('/letter/')) {
+      const id = decodeURIComponent(path.slice('/letter/'.length));
+      if (id.toLowerCase().startsWith('mltr_')) {
+        return <LetterSharePage letterId={id} navigate={navigate} />;
+      }
+      return <WriteLetterPage memberRef={id} navigate={navigate} />;
     }
     if (path === '/biodata') return <BiodataPage navigate={navigate} />;
     if (path === '/committees') return <CommitteesPage navigate={navigate} />;
@@ -271,7 +270,9 @@ function AppRoutes() {
 
   return (
     <Layout currentPath={path} navigate={navigate} onGoBack={goBack}>
-      <Suspense fallback={<RouteLoadingFallback />}>{renderPage()}</Suspense>
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <ScrollResetOnMount key={`${path}${search}`}>{renderPage()}</ScrollResetOnMount>
+      </Suspense>
     </Layout>
   );
 }

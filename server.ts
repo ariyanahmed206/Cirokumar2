@@ -244,6 +244,187 @@ async function resolveStaffSession(req: Request): Promise<StaffSession | null> {
   return resolved?.session || null;
 }
 
+// --- Member Session Auth Helpers ---
+const MEMBER_SESSION_COOKIE_NAME = 'cksb_member_session';
+const MEMBER_DEFAULT_PASSWORD = '1234';
+
+function normalizeAsciiDigits(raw: unknown): string {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return '';
+  const bnMap: Record<string, string> = {
+    '০': '0',
+    '১': '1',
+    '২': '2',
+    '৩': '3',
+    '৪': '4',
+    '৫': '5',
+    '৬': '6',
+    '৭': '7',
+    '৮': '8',
+    '৯': '9',
+  };
+  return String(raw).replace(/[০-৯]/g, (d) => bnMap[d] || d);
+}
+
+function maskEmailAddress(email: string): string {
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 1) return trimmed;
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx);
+  const head = local.slice(0, 2);
+  const tail = local.length > 4 ? local.slice(-1) : '';
+  return `${head}***${tail}${domain}`;
+}
+
+interface MemberTokenPayload {
+  typ: 'member';
+  sub: string;
+  memberNo: string;
+  ver: number;
+  exp: number;
+}
+
+function signMemberSessionToken(memberId: string, memberNo: string, ver = 1): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      typ: 'member',
+      sub: memberId,
+      memberNo,
+      ver,
+      exp: Date.now() + SESSION_TTL_MS,
+    } satisfies MemberTokenPayload),
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyMemberSessionTokenWithExp(
+  token: string,
+): { memberId: string; memberNo: string; ver: number; exp: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  if (!verifyConstantTime(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8'),
+    ) as Partial<MemberTokenPayload>;
+    if (
+      parsed.typ !== 'member' ||
+      !parsed.sub ||
+      !parsed.memberNo ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+    return {
+      memberId: String(parsed.sub),
+      memberNo: String(parsed.memberNo),
+      ver: typeof parsed.ver === 'number' && Number.isFinite(parsed.ver) ? parsed.ver : 1,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function setMemberSessionCookie(req: Request, res: Response, token: string) {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  if (isSecureRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${MEMBER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=${maxAgeSec}`,
+    );
+    return;
+  }
+  res.setHeader(
+    'Set-Cookie',
+    `${MEMBER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`,
+  );
+}
+
+function clearMemberSessionCookie(req: Request, res: Response) {
+  if (isSecureRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${MEMBER_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=0`,
+    );
+    return;
+  }
+  res.setHeader(
+    'Set-Cookie',
+    `${MEMBER_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+  );
+}
+
+function extractMemberTokenSession(
+  req: Request,
+): { memberId: string; memberNo: string; ver: number; viaCookie: boolean; exp: number } | null {
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith('Bearer ')) {
+    const verified = verifyMemberSessionTokenWithExp(auth.slice(7).trim());
+    if (verified) return { ...verified, viaCookie: false };
+  }
+  const cookieToken = parseCookieValue(req.headers.cookie, MEMBER_SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    const verified = verifyMemberSessionTokenWithExp(cookieToken);
+    if (verified) return { ...verified, viaCookie: true };
+  }
+  return null;
+}
+
+async function resolveMemberSessionWithMeta(req: Request): Promise<{
+  memberRow: Record<string, any>;
+  usingDefaultPassword: boolean;
+  ver: number;
+  viaCookie: boolean;
+  exp: number;
+  extras: StoredSiteExtras;
+} | null> {
+  if (!supabase) return null;
+  const extracted = extractMemberTokenSession(req);
+  if (!extracted) return null;
+  if (
+    extracted.viaCookie &&
+    req.method !== 'GET' &&
+    req.method !== 'HEAD' &&
+    !isSameOriginAllowed(req)
+  ) {
+    return null;
+  }
+  const [memberRes, extras] = await Promise.all([
+    supabase.from('members').select('*').eq('id', extracted.memberId).maybeSingle(),
+    loadSiteExtras(),
+  ]);
+  if (memberRes.error || !memberRes.data) return null;
+  const currentVer = Number(extras.memberAuthVersions?.[extracted.memberId] || 1);
+  if (extracted.ver !== currentVer) return null;
+  const usingDefaultPassword = !extras.memberAuthHashes?.[extracted.memberId];
+  return {
+    memberRow: memberRes.data as Record<string, any>,
+    usingDefaultPassword,
+    ver: currentVer,
+    viaCookie: extracted.viaCookie,
+    exp: extracted.exp,
+    extras,
+  };
+}
+
+async function requireMember(req: Request, res: Response, next: NextFunction) {
+  const session = await resolveMemberSessionWithMeta(req);
+  if (!session) {
+    res.status(401).json({ error: 'সদস্য লগইন করা নেই। অনুগ্রহ করে সদস্য নম্বর দিয়ে লগইন করুন।' });
+    return;
+  }
+  res.locals.memberSession = session;
+  next();
+}
+
 async function requireStaff(req: Request, res: Response, next: NextFunction) {
   const session = await resolveStaffSession(req);
   if (!session) {
@@ -563,6 +744,7 @@ function mapMemberRow(
   isAdmin: boolean,
   compactMedia = false,
   extrasBloodGroups?: Record<string, string>,
+  extrasUsernames?: Record<string, string>,
 ) {
   const photoVisible = Boolean(row.photo_visible);
   const rawPhoto = isAdmin || photoVisible ? row.photo_url || undefined : undefined;
@@ -571,6 +753,7 @@ function mapMemberRow(
     : rawPhoto;
   const bloodGroup =
     cleanBloodGroup(row.blood_group) || cleanBloodGroup(extrasBloodGroups?.[String(row.id)]);
+  const username = extrasUsernames?.[String(row.id)] || undefined;
   return {
     id: row.id,
     memberNo: row.member_no,
@@ -587,6 +770,7 @@ function mapMemberRow(
     photoUrl,
     photoVisible,
     joinedAt: row.joined_at,
+    username,
   };
 }
 
@@ -1070,9 +1254,11 @@ function mapBootstrapMemberRow(
   row: Record<string, any>,
   photoUrl?: string,
   extrasBloodGroups?: Record<string, string>,
+  extrasUsernames?: Record<string, string>,
 ) {
   const bloodGroup =
     cleanBloodGroup(row.blood_group) || cleanBloodGroup(extrasBloodGroups?.[String(row.id)]);
+  const username = extrasUsernames?.[String(row.id)] || undefined;
   return {
     id: row.id,
     memberNo: row.member_no,
@@ -1089,13 +1275,28 @@ function mapBootstrapMemberRow(
     photoUrl,
     photoVisible: Boolean(row.photo_visible),
     joinedAt: row.joined_at,
+    username,
   };
+}
+
+interface MemberPinResetRecord {
+  pinHash: string;
+  expiresAt: number;
+  attempts: number;
+  requestedAt: number;
+  targetEmail?: string;
 }
 
 interface StoredSiteExtras {
   slogans?: string[];
   constitution?: string;
   memberBloodGroups?: Record<string, string>;
+  // Share-only usernames (stored in extras so members table remains unchanged)
+  memberUsernames?: Record<string, string>;
+  // Strictly server-side member auth credentials (never exposed in bootstrap/public APIs)
+  memberAuthHashes?: Record<string, string>;
+  memberAuthVersions?: Record<string, number>;
+  memberPinResets?: Record<string, MemberPinResetRecord>;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -1455,7 +1656,12 @@ async function resolveBootstrapState(
       },
       data: {
         members: (membersRes.data || []).map((r: Record<string, any>) =>
-          mapBootstrapMemberRow(r, memberPhotoMap[String(r.id)], siteExtras.memberBloodGroups),
+          mapBootstrapMemberRow(
+            r,
+            memberPhotoMap[String(r.id)],
+            siteExtras.memberBloodGroups,
+            siteExtras.memberUsernames,
+          ),
         ),
         committees: (committeesRes.data || []).map((c: Record<string, any>) => ({
           id: c.id,
@@ -1957,6 +2163,12 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     return;
   }
 
+  const rawPassword = typeof b.password === 'string' ? normalizeAsciiDigits(b.password).trim() : '';
+  if (rawPassword && (rawPassword.length < 4 || rawPassword.length > 100)) {
+    res.status(400).json({ error: 'লগইন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে' });
+    return;
+  }
+
   const bloodGroup = cleanBloodGroup(b.bloodGroup);
   if (b.bloodGroup !== undefined && String(b.bloodGroup || '').trim() && !bloodGroup) {
     res.status(400).json({ error: 'অনুগ্রহ করে সঠিক রক্তের গ্রুপ নির্বাচন করুন' });
@@ -2009,6 +2221,13 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
 
     if (bloodGroup) {
       await saveMemberBloodGroupExtra(id, bloodGroup);
+    }
+
+    if (rawPassword) {
+      const extras = await loadSiteExtras();
+      const nextHashes = { ...(extras.memberAuthHashes || {}), [id]: hashPasswordScrypt(rawPassword) };
+      const nextVersions = { ...(extras.memberAuthVersions || {}), [id]: 1 };
+      await saveSiteExtras({ memberAuthHashes: nextHashes, memberAuthVersions: nextVersions });
     }
 
     const notifId = makeId('ntf');
@@ -2188,7 +2407,9 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
 
   const extras = await loadSiteExtras();
   invalidateBootstrapCache();
-  res.json({ member: mapMemberRow(data, true, true, extras.memberBloodGroups) });
+  res.json({
+    member: mapMemberRow(data, true, true, extras.memberBloodGroups, extras.memberUsernames),
+  });
 });
 
 app.delete('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
@@ -7023,6 +7244,1430 @@ app.post('/api/admin/bulk-email', requireSupabase, requireStaff, async (req, res
   });
 });
 
+// --- Transactional Email Helper & Member Authentication ---
+
+async function sendTransactionalEmail(opts: {
+  to: string;
+  subject: string;
+  text: string;
+  viewUrl?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const env = getBulkChannelEnv();
+  if (!env.emailConfigured) {
+    return {
+      ok: false,
+      error: 'সার্ভারে ইমেইল সার্ভিস (SMTP/Resend) কনফিগার করা নেই।',
+    };
+  }
+  const textWithFooter = appendOfficialFooter(opts.text, opts.viewUrl);
+  const html = formatBulkEmailHtml(opts.subject, opts.text, opts.viewUrl);
+
+  if (env.emailProvider === 'resend') {
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: env.emailFrom,
+          to: [opts.to],
+          subject: opts.subject,
+          text: textWithFooter,
+          html,
+        }),
+      });
+      if (resp.ok) return { ok: true };
+      const errJson = (await resp.json().catch(() => ({}))) as { message?: string };
+      return { ok: false, error: errJson?.message || `HTTP ${resp.status}` };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || 'নেটওয়ার্ক ত্রুটি') };
+    }
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: env.smtpHost,
+      port: env.smtpPort,
+      secure: env.smtpPort === 465,
+      auth: {
+        user: env.smtpUser,
+        pass: env.smtpPass,
+      },
+    });
+    await transporter.sendMail({
+      from: env.emailFrom || env.smtpUser,
+      to: opts.to,
+      subject: opts.subject,
+      text: textWithFooter,
+      html,
+    });
+    return { ok: true };
+  } catch (e: any) {
+    return { ok: false, error: String(e?.message || 'SMTP ত্রুটি') };
+  }
+}
+
+function generateReadablePassword(length = 8): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += chars[crypto.randomInt(0, chars.length)];
+  }
+  return out;
+}
+
+async function findMemberByMemberNoInput(rawInput: unknown): Promise<Record<string, any> | null> {
+  if (!supabase) return null;
+  const normalized = normalizeAsciiDigits(rawInput)
+    .trim()
+    .replace(/\s*-\s*/g, '-')
+    .replace(/\s+/g, '');
+  if (!normalized || normalized.length > 40) return null;
+
+  const { data: exactRows } = await supabase
+    .from('members')
+    .select('*')
+    .ilike('member_no', normalized)
+    .limit(3);
+  if (exactRows && exactRows.length > 0) {
+    return exactRows[0] as Record<string, any>;
+  }
+
+  if (/^\d{1,6}$/.test(normalized)) {
+    const { data: prefRows } = await supabase
+      .from('members')
+      .select('*')
+      .ilike('member_no', `CKS-${normalized}`)
+      .limit(3);
+    if (prefRows && prefRows.length > 0) {
+      return prefRows[0] as Record<string, any>;
+    }
+  }
+  return null;
+}
+
+function verifyMemberPassword(
+  memberId: string,
+  candidatePassword: string,
+  extras: StoredSiteExtras,
+): { valid: boolean; usingDefaultPassword: boolean } {
+  const storedHash = extras.memberAuthHashes?.[memberId];
+  const normalizedCandidate = normalizeAsciiDigits(candidatePassword).trim();
+  if (!normalizedCandidate) {
+    return { valid: false, usingDefaultPassword: !storedHash };
+  }
+  if (storedHash) {
+    return {
+      valid: verifyPasswordScrypt(normalizedCandidate, storedHash),
+      usingDefaultPassword: false,
+    };
+  }
+  return {
+    valid: verifyConstantTime(normalizedCandidate, MEMBER_DEFAULT_PASSWORD),
+    usingDefaultPassword: true,
+  };
+}
+
+app.get('/api/member-auth/session', async (req, res) => {
+  if (!supabase) {
+    res.json({ configured: false, authenticated: false, member: null, usingDefaultPassword: false });
+    return;
+  }
+  const session = await resolveMemberSessionWithMeta(req);
+  if (!session) {
+    res.json({ configured: true, authenticated: false, member: null, usingDefaultPassword: false });
+    return;
+  }
+  if (session.viaCookie && session.exp - Date.now() < SESSION_TTL_MS * 0.75) {
+    setMemberSessionCookie(
+      req,
+      res,
+      signMemberSessionToken(
+        String(session.memberRow.id),
+        String(session.memberRow.member_no),
+        session.ver,
+      ),
+    );
+  }
+  const token = signMemberSessionToken(
+    String(session.memberRow.id),
+    String(session.memberRow.member_no),
+    session.ver,
+  );
+  res.json({
+    configured: true,
+    authenticated: true,
+    token,
+    member: mapMemberRow(
+      session.memberRow,
+      true,
+      true,
+      session.extras.memberBloodGroups,
+      session.extras.memberUsernames,
+    ),
+    usingDefaultPassword: session.usingDefaultPassword,
+  });
+});
+
+app.post(
+  '/api/member-auth/login',
+  requireSupabase,
+  rateLimit('member_login', 15, 60_000),
+  async (req, res) => {
+    const memberNoInput = cleanText(req.body?.memberNo, 40);
+    const passwordInput = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!memberNoInput || !passwordInput.trim()) {
+      res.status(400).json({ error: 'অনুগ্রহ করে সদস্য নম্বর ও পাসওয়ার্ড লিখুন' });
+      return;
+    }
+
+    const memberRow = await findMemberByMemberNoInput(memberNoInput);
+    if (!memberRow) {
+      res.status(401).json({ error: 'সদস্য নম্বর বা পাসওয়ার্ড সঠিক নয়' });
+      return;
+    }
+
+    const extras = await loadSiteExtras();
+    const memberId = String(memberRow.id);
+    const check = verifyMemberPassword(memberId, passwordInput, extras);
+    if (!check.valid) {
+      res.status(401).json({ error: 'সদস্য নম্বর বা পাসওয়ার্ড সঠিক নয়' });
+      return;
+    }
+
+    const ver = Number(extras.memberAuthVersions?.[memberId] || 1);
+    const token = signMemberSessionToken(memberId, String(memberRow.member_no), ver);
+    setMemberSessionCookie(req, res, token);
+
+    res.json({
+      ok: true,
+      token,
+      member: mapMemberRow(
+        memberRow,
+        true,
+        true,
+        extras.memberBloodGroups,
+        extras.memberUsernames,
+      ),
+      usingDefaultPassword: check.usingDefaultPassword,
+    });
+  },
+);
+
+app.post('/api/member-auth/logout', (req, res) => {
+  clearMemberSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.post(
+  '/api/member-auth/change-password',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_pw_change', 12, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = normalizeAsciiDigits(req.body?.newPassword).trim();
+
+    if (!currentPassword.trim() || !newPassword) {
+      res.status(400).json({ error: 'বর্তমান এবং নতুন পাসওয়ার্ড উভয়ই লিখুন' });
+      return;
+    }
+    if (newPassword.length < 4 || newPassword.length > 100) {
+      res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে' });
+      return;
+    }
+
+    const memberId = String(session.memberRow.id);
+    const check = verifyMemberPassword(memberId, currentPassword, session.extras);
+    if (!check.valid) {
+      res.status(401).json({ error: 'বর্তমান পাসওয়ার্ড সঠিক নয়' });
+      return;
+    }
+
+    const latestExtras = await loadSiteExtras();
+    const nextVer = Number(latestExtras.memberAuthVersions?.[memberId] || 1) + 1;
+    const nextHashes = {
+      ...(latestExtras.memberAuthHashes || {}),
+      [memberId]: hashPasswordScrypt(newPassword),
+    };
+    const nextVersions = { ...(latestExtras.memberAuthVersions || {}), [memberId]: nextVer };
+    const nextResets = { ...(latestExtras.memberPinResets || {}) };
+    delete nextResets[memberId];
+
+    const saved = await saveSiteExtras({
+      memberAuthHashes: nextHashes,
+      memberAuthVersions: nextVersions,
+      memberPinResets: nextResets,
+    });
+    if (!saved) {
+      res.status(500).json({ error: 'পাসওয়ার্ড পরিবর্তন সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    const newToken = signMemberSessionToken(memberId, String(session.memberRow.member_no), nextVer);
+    setMemberSessionCookie(req, res, newToken);
+    res.json({ ok: true, token: newToken, usingDefaultPassword: false });
+  },
+);
+
+app.post(
+  '/api/member-auth/forgot-request',
+  requireSupabase,
+  rateLimit('member_forgot_req', 6, 10 * 60_000),
+  async (req, res) => {
+    const memberNoInput = cleanText(req.body?.memberNo, 40);
+    if (!memberNoInput) {
+      res.status(400).json({ error: 'অনুগ্রহ করে আপনার সদস্য নম্বর লিখুন' });
+      return;
+    }
+
+    const memberRow = await findMemberByMemberNoInput(memberNoInput);
+    if (!memberRow) {
+      res.status(404).json({ error: 'এই সদস্য নম্বরের কোনো সদস্য পাওয়া যায়নি' });
+      return;
+    }
+
+    const email = cleanText(memberRow.email, 160);
+    if (!email || !isValidEmail(email)) {
+      res.status(400).json({
+        noEmail: true,
+        error:
+          'আপনার প্রোফাইলে কোনো সঠিক ইমেইল সংরক্ষিত নেই। অনুগ্রহ করে লাইভ চ্যাটে এডমিনকে মেসেজ দিন — এডমিন ইমেইল যুক্ত করে নতুন পাসওয়ার্ড সেট করে দেবেন।',
+      });
+      return;
+    }
+
+    const env = getBulkChannelEnv();
+    if (!env.emailConfigured) {
+      res.status(503).json({
+        emailUnconfigured: true,
+        error:
+          'সার্ভারে স্বয়ংক্রিয় ইমেইল সার্ভিস এই মুহূর্তে চালু নেই। অনুগ্রহ করে লাইভ চ্যাটে এডমিনকে মেসেজ দিন — এডমিন নতুন পাসওয়ার্ড সেট করে দেবেন।',
+      });
+      return;
+    }
+
+    const memberId = String(memberRow.id);
+    const extras = await loadSiteExtras();
+    const existingReset = extras.memberPinResets?.[memberId];
+    const now = Date.now();
+    if (existingReset && now - existingReset.requestedAt < 45_000) {
+      const waitSec = Math.ceil((45_000 - (now - existingReset.requestedAt)) / 1000);
+      res.status(429).json({
+        error: `অনুগ্রহ করে ${waitSec} সেকেন্ড পর আবার পিন পাঠানোর চেষ্টা করুন।`,
+      });
+      return;
+    }
+
+    const pin = String(crypto.randomInt(100000, 1000000));
+    const emailResult = await sendTransactionalEmail({
+      to: email,
+      subject: `পাসওয়ার্ড রিসেট পিন (${memberRow.member_no}) — চিরকুমার সংঘ বাংলাদেশ`,
+      text: [
+        `আসসালামু আলাইকুম ${memberRow.name},`,
+        '',
+        `আপনার সদস্য অ্যাকাউন্টের (${memberRow.member_no}) পাসওয়ার্ড রিসেট করার জন্য আপনার ৬ সংখ্যার পিন নম্বর হলো:`,
+        '',
+        `পিন: ${pin}`,
+        '',
+        'এই পিনটি ১৫ মিনিট পর্যন্ত কার্যকর থাকবে। ওয়েবসাইটে পিনটি জমা দিলে আপনার এই ইমেইলে একটি নতুন পাসওয়ার্ড পাঠানো হবে।',
+        '',
+        'আপনি যদি এই অনুরোধ না করে থাকেন তবে এই ইমেইলটি উপেক্ষা করুন।',
+      ].join('\n'),
+      viewUrl: `${OFFICIAL_WEBSITE_URL}/member/login`,
+    });
+
+    if (!emailResult.ok) {
+      res.status(502).json({
+        error: `ইমেইল পাঠানো যায়নি: ${emailResult.error || 'দয়া করে লাইভ চ্যাটে এডমিনের সাথে যোগাযোগ করুন।'}`,
+      });
+      return;
+    }
+
+    const nextResets = {
+      ...(extras.memberPinResets || {}),
+      [memberId]: {
+        pinHash: hashPasswordScrypt(pin),
+        expiresAt: now + 15 * 60_000,
+        attempts: 0,
+        requestedAt: now,
+        targetEmail: email,
+      },
+    };
+    const saved = await saveSiteExtras({ memberPinResets: nextResets });
+    if (!saved) {
+      res.status(500).json({ error: 'রিসেট পিন সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      maskedEmail: maskEmailAddress(email),
+      memberNo: memberRow.member_no,
+    });
+  },
+);
+
+app.post(
+  '/api/member-auth/forgot-verify',
+  requireSupabase,
+  rateLimit('member_forgot_verify', 12, 10 * 60_000),
+  async (req, res) => {
+    const memberNoInput = cleanText(req.body?.memberNo, 40);
+    const pinInput = normalizeAsciiDigits(req.body?.pin).trim().replace(/\s+/g, '');
+    if (!memberNoInput || !/^\d{6}$/.test(pinInput)) {
+      res.status(400).json({ error: 'অনুগ্রহ করে সদস্য নম্বর এবং ৬ সংখ্যার সঠিক পিন লিখুন' });
+      return;
+    }
+
+    const memberRow = await findMemberByMemberNoInput(memberNoInput);
+    if (!memberRow) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
+      return;
+    }
+
+    const memberId = String(memberRow.id);
+    const extras = await loadSiteExtras();
+    const record = extras.memberPinResets?.[memberId];
+    if (!record) {
+      res.status(400).json({ error: 'কোনো সক্রিয় পিন পাওয়া যায়নি। প্রথমে নতুন পিন পাঠান।' });
+      return;
+    }
+    if (Date.now() > record.expiresAt) {
+      const nextResets = { ...(extras.memberPinResets || {}) };
+      delete nextResets[memberId];
+      await saveSiteExtras({ memberPinResets: nextResets });
+      res.status(400).json({ error: 'পিনটির মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে নতুন পিন পাঠান।' });
+      return;
+    }
+    if (record.attempts >= 5) {
+      const nextResets = { ...(extras.memberPinResets || {}) };
+      delete nextResets[memberId];
+      await saveSiteExtras({ memberPinResets: nextResets });
+      res.status(429).json({
+        error: 'অনেকবার ভুল পিন দেওয়া হয়েছে। নিরাপত্তা জনিত কারণে অনুগ্রহ করে নতুন পিন পাঠান।',
+      });
+      return;
+    }
+
+    if (!verifyPasswordScrypt(pinInput, record.pinHash)) {
+      const nextAttempts = record.attempts + 1;
+      const nextResets = { ...(extras.memberPinResets || {}) };
+      if (nextAttempts >= 5) {
+        delete nextResets[memberId];
+      } else {
+        nextResets[memberId] = { ...record, attempts: nextAttempts };
+      }
+      await saveSiteExtras({ memberPinResets: nextResets });
+      res.status(400).json({
+        error:
+          nextAttempts >= 5
+            ? '৫ বার ভুল পিন দেওয়া হয়েছে। অনুগ্রহ করে নতুন পিন পাঠান।'
+            : `পিন সঠিক নয়। আরও ${5 - nextAttempts} বার চেষ্টা করতে পারবেন।`,
+      });
+      return;
+    }
+
+    const targetEmail = cleanText(record.targetEmail || memberRow.email, 160);
+    if (!targetEmail || !isValidEmail(targetEmail)) {
+      res.status(400).json({ error: 'সদস্যের ইমেইল সঠিক নয় — লাইভ চ্যাটে এডমিনকে জানান' });
+      return;
+    }
+
+    const newPassword = generateReadablePassword(8);
+    const emailResult = await sendTransactionalEmail({
+      to: targetEmail,
+      subject: `নতুন লগইন পাসওয়ার্ড (${memberRow.member_no}) — চিরকুমার সংঘ বাংলাদেশ`,
+      text: [
+        `আসসালামু আলাইকুম ${memberRow.name},`,
+        '',
+        'আপনার পিন সফলভাবে যাচাই হয়েছে। আপনার সদস্য অ্যাকাউন্টের নতুন লগইন তথ্য নিচে দেওয়া হলো:',
+        '',
+        `সদস্য নম্বর: ${memberRow.member_no}`,
+        `নতুন পাসওয়ার্ড: ${newPassword}`,
+        '',
+        'লগইন করার পর সদস্য ড্যাশবোর্ড থেকে আপনি চাইলে পাসওয়ার্ডটি আবার পরিবর্তন করতে পারবেন।',
+      ].join('\n'),
+      viewUrl: `${OFFICIAL_WEBSITE_URL}/member/login`,
+    });
+
+    if (!emailResult.ok) {
+      res.status(502).json({
+        error: `নতুন পাসওয়ার্ড ইমেইলে পাঠানো যায়নি: ${emailResult.error || 'লাইভ চ্যাটে এডমিনকে জানান'}`,
+      });
+      return;
+    }
+
+    const nextVer = Number(extras.memberAuthVersions?.[memberId] || 1) + 1;
+    const nextHashes = {
+      ...(extras.memberAuthHashes || {}),
+      [memberId]: hashPasswordScrypt(newPassword),
+    };
+    const nextVersions = { ...(extras.memberAuthVersions || {}), [memberId]: nextVer };
+    const nextResets = { ...(extras.memberPinResets || {}) };
+    delete nextResets[memberId];
+
+    const saved = await saveSiteExtras({
+      memberAuthHashes: nextHashes,
+      memberAuthVersions: nextVersions,
+      memberPinResets: nextResets,
+    });
+    if (!saved) {
+      res.status(500).json({ error: 'নতুন পাসওয়ার্ড সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      maskedEmail: maskEmailAddress(targetEmail),
+      memberNo: memberRow.member_no,
+    });
+  },
+);
+
+// Super Admin: Update member email and/or set new password (or reset to default 1234)
+app.post(
+  '/api/admin/members/:id/credentials',
+  requireSupabase,
+  requireSuperAdmin,
+  async (req, res) => {
+    const id = cleanText(req.params.id, 80);
+    const { data: memberRow, error: findErr } = await supabase!
+      .from('members')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (findErr || !memberRow) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
+      return;
+    }
+
+    const b = req.body || {};
+    const hasEmailUpdate = b.email !== undefined;
+    const nextEmail = hasEmailUpdate ? cleanText(b.email, 160) : String(memberRow.email || '');
+    if (hasEmailUpdate && nextEmail && !isValidEmail(nextEmail)) {
+      res.status(400).json({ error: 'অনুগ্রহ করে সঠিক ইমেইল ঠিকানা লিখুন' });
+      return;
+    }
+
+    const resetToDefault = Boolean(b.resetToDefault);
+    const rawNewPassword =
+      typeof b.newPassword === 'string' ? normalizeAsciiDigits(b.newPassword).trim() : '';
+    if (!resetToDefault && rawNewPassword && (rawNewPassword.length < 4 || rawNewPassword.length > 100)) {
+      res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে' });
+      return;
+    }
+    if (!hasEmailUpdate && !resetToDefault && !rawNewPassword) {
+      res.status(400).json({ error: 'ইমেইল বা পাসওয়ার্ড যেকোনো একটি পরিবর্তন লিখুন' });
+      return;
+    }
+
+    let updatedMemberRow: Record<string, any> = memberRow;
+    if (hasEmailUpdate) {
+      const { data: updRow, error: updErr } = await supabase!
+        .from('members')
+        .update({ email: nextEmail || null })
+        .eq('id', id)
+        .select()
+        .single();
+      if (updErr || !updRow) {
+        res.status(500).json({ error: 'সদস্যের ইমেইল আপডেট করা যায়নি' });
+        return;
+      }
+      updatedMemberRow = updRow as Record<string, any>;
+    }
+
+    const extras = await loadSiteExtras();
+    const nextHashes = { ...(extras.memberAuthHashes || {}) };
+    const nextVersions = { ...(extras.memberAuthVersions || {}) };
+    const nextResets = { ...(extras.memberPinResets || {}) };
+
+    if (resetToDefault) {
+      delete nextHashes[id];
+    } else if (rawNewPassword) {
+      nextHashes[id] = hashPasswordScrypt(rawNewPassword);
+    }
+
+    if (resetToDefault || rawNewPassword) {
+      nextVersions[id] = Number(nextVersions[id] || 1) + 1;
+      delete nextResets[id];
+      const saved = await saveSiteExtras({
+        memberAuthHashes: nextHashes,
+        memberAuthVersions: nextVersions,
+        memberPinResets: nextResets,
+      });
+      if (!saved) {
+        res.status(500).json({ error: 'পাসওয়ার্ড পরিবর্তন সংরক্ষণ করা যায়নি' });
+        return;
+      }
+    }
+
+    let emailed = false;
+    let emailError: string | undefined;
+    const sendEmail = Boolean(b.sendEmail);
+    const targetEmail = cleanText(updatedMemberRow.email, 160);
+    if (sendEmail && targetEmail && isValidEmail(targetEmail)) {
+      const passwordNote = resetToDefault
+        ? MEMBER_DEFAULT_PASSWORD
+        : rawNewPassword || '(পূর্বের পাসওয়ার্ড অপরিবর্তিত)';
+      const emailRes = await sendTransactionalEmail({
+        to: targetEmail,
+        subject: `আপনার সদস্য অ্যাকাউন্ট তথ্য আপডেট (${updatedMemberRow.member_no}) — চিরকুমার সংঘ বাংলাদেশ`,
+        text: [
+          `আসসালামু আলাইকুম ${updatedMemberRow.name},`,
+          '',
+          'এডমিন প্যানেল থেকে আপনার সদস্য লগইন তথ্য আপডেট করা হয়েছে:',
+          '',
+          `সদস্য নম্বর: ${updatedMemberRow.member_no}`,
+          `ইমেইল: ${targetEmail}`,
+          `পাসওয়ার্ড: ${passwordNote}`,
+          '',
+          'লগইন করার পর সদস্য ড্যাশবোর্ড থেকে আপনি নিজের পাসওয়ার্ড পরিবর্তন করতে পারবেন।',
+        ].join('\n'),
+        viewUrl: `${OFFICIAL_WEBSITE_URL}/member/login`,
+      });
+      emailed = emailRes.ok;
+      if (!emailRes.ok) emailError = emailRes.error;
+    }
+
+    invalidateBootstrapCache();
+    res.json({
+      ok: true,
+      member: mapMemberRow(
+        updatedMemberRow,
+        true,
+        true,
+        extras.memberBloodGroups,
+        extras.memberUsernames,
+      ),
+      emailed,
+      emailError,
+      usingDefaultPassword: !nextHashes[id],
+    });
+  },
+);
+
+const RESERVED_SHARE_USERNAMES = new Set([
+  'login',
+  'dashboard',
+  'inbox',
+  'letter',
+  'letters',
+  'admin',
+  'share',
+  'members',
+  'api',
+  'null',
+  'undefined',
+]);
+
+function normalizeShareUsername(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^@+/, '').toLowerCase();
+  if (!cleaned) return '';
+  if (cleaned.startsWith('mltr_')) return null;
+  if (!/^[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$/.test(cleaned)) {
+    return null;
+  }
+  if (RESERVED_SHARE_USERNAMES.has(cleaned)) return null;
+  return cleaned;
+}
+
+// Member Share-Only Username Setup (stored in site extras; members table untouched)
+app.post(
+  '/api/member-auth/username',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_username', 15, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const memberId = String(session.memberRow.id);
+    const rawUsername = req.body?.username;
+    const normalized =
+      rawUsername === null || rawUsername === '' ? '' : normalizeShareUsername(rawUsername);
+    if (normalized === null) {
+      res.status(400).json({
+        error:
+          'ইউজারনেম ৩ থেকে ৩২ অক্ষরের ইংরেজি অক্ষর (a-z), সংখ্যা (0-9), ডট (.), হাইফেন (-) বা আন্ডারস্কোর (_) হতে হবে',
+      });
+      return;
+    }
+
+    const latestExtras = await loadSiteExtras();
+    const nextUsernames = { ...(latestExtras.memberUsernames || {}) };
+
+    if (!normalized) {
+      delete nextUsernames[memberId];
+    } else {
+      for (const [otherId, otherName] of Object.entries(nextUsernames)) {
+        if (otherId !== memberId && String(otherName || '').toLowerCase() === normalized) {
+          res.status(409).json({
+            error: 'এই ইউজারনেমটি ইতিমধ্যেই অন্য একজন সদস্য ব্যবহার করছেন',
+          });
+          return;
+        }
+      }
+      const { data: collidingMember } = await supabase!
+        .from('members')
+        .select('id')
+        .ilike('member_no', normalized)
+        .maybeSingle();
+      if (collidingMember && String(collidingMember.id) !== memberId) {
+        res.status(409).json({
+          error: 'এই নামটি অন্য সদস্যের সদস্য নম্বরের সাথে মিলে যায় — ভিন্ন ইউজারনেম লিখুন',
+        });
+        return;
+      }
+      nextUsernames[memberId] = normalized;
+    }
+
+    const saved = await saveSiteExtras({ memberUsernames: nextUsernames });
+    if (!saved) {
+      res.status(500).json({ error: 'ইউজারনেম সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    invalidateBootstrapCache();
+    res.json({
+      ok: true,
+      username: normalized || undefined,
+      member: mapMemberRow(
+        session.memberRow,
+        true,
+        true,
+        latestExtras.memberBloodGroups,
+        nextUsernames,
+      ),
+    });
+  },
+);
+
+// --- Member-to-Member Direct Inbox & Public-to-Member Letters ---
+
+function dmPairKey(memberIdA: string, memberIdB: string): string {
+  return [String(memberIdA), String(memberIdB)].sort().join('__');
+}
+
+interface StoredMemberDm {
+  id: string;
+  threadKey: string;
+  fromMemberId: string;
+  toMemberId: string;
+  text: string;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+const VALID_LETTER_DESIGNS = new Set([
+  'notebook',
+  'taped_parchment',
+  'airmail',
+  'handmade_stone',
+  'midnight_diary',
+]);
+
+function cleanLetterDesignId(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return VALID_LETTER_DESIGNS.has(s) ? s : 'notebook';
+}
+
+interface StoredMemberLetter {
+  id: string;
+  recipientMemberId: string;
+  senderName: string;
+  message: string;
+  designId?: string;
+  cardImageDataUrl?: string | null;
+  replyText?: string | null;
+  repliedAt?: string | null;
+  readByRecipient: boolean;
+  createdAt: string;
+}
+
+async function loadMembersLookupMap(): Promise<{
+  byId: Map<string, Record<string, any>>;
+  usernames: Record<string, string>;
+}> {
+  const [membersRes, extras] = await Promise.all([
+    supabase!
+      .from('members')
+      .select('id, member_no, name, profession, area, photo_visible')
+      .limit(2500),
+    loadSiteExtras(),
+  ]);
+  const byId = new Map<string, Record<string, any>>();
+  for (const r of membersRes.data || []) {
+    byId.set(String(r.id), r);
+  }
+  return { byId, usernames: extras.memberUsernames || {} };
+}
+
+function toInboxPartner(
+  row: Record<string, any> | undefined,
+  fallbackId: string,
+  usernames: Record<string, string>,
+) {
+  if (!row) {
+    return {
+      id: fallbackId,
+      memberNo: fallbackId,
+      name: 'সদস্য',
+      profession: '',
+      area: '',
+      photoUrl: undefined,
+      photoVisible: false,
+      username: usernames[fallbackId] || undefined,
+    };
+  }
+  const photoVisible = Boolean(row.photo_visible);
+  return {
+    id: String(row.id),
+    memberNo: String(row.member_no || ''),
+    name: String(row.name || 'সদস্য'),
+    profession: String(row.profession || ''),
+    area: String(row.area || ''),
+    photoUrl: photoVisible
+      ? `/api/media/member/${encodeURIComponent(String(row.id))}`
+      : undefined,
+    photoVisible,
+    username: usernames[String(row.id)] || undefined,
+  };
+}
+
+app.get('/api/member-messages/threads', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+
+  const [{ data: rows, error }, { byId, usernames }] = await Promise.all([
+    supabase!
+      .from('moderator_activities')
+      .select('id, entity_id, after_data, created_at')
+      .eq('entity_type', 'member_dm_message')
+      .order('created_at', { ascending: false })
+      .limit(2000),
+    loadMembersLookupMap(),
+  ]);
+
+  if (error) {
+    res.status(500).json({ error: 'ইনবক্স লোড করা যায়নি' });
+    return;
+  }
+
+  const threadMap = new Map<
+    string,
+    { partnerId: string; lastMessage: string; lastSenderId: string; lastCreatedAt: string; unreadCount: number }
+  >();
+
+  let totalUnread = 0;
+  for (const r of rows || []) {
+    const d = r?.after_data as StoredMemberDm | undefined;
+    if (!d || (d.fromMemberId !== me && d.toMemberId !== me)) continue;
+    const partnerId = d.fromMemberId === me ? d.toMemberId : d.fromMemberId;
+    if (!partnerId || partnerId === me) continue;
+    const isUnreadForMe = d.toMemberId === me && !d.readAt;
+    if (isUnreadForMe) totalUnread += 1;
+
+    const existing = threadMap.get(partnerId);
+    if (!existing) {
+      threadMap.set(partnerId, {
+        partnerId,
+        lastMessage: String(d.text || ''),
+        lastSenderId: String(d.fromMemberId),
+        lastCreatedAt: String(d.createdAt || r.created_at),
+        unreadCount: isUnreadForMe ? 1 : 0,
+      });
+    } else if (isUnreadForMe) {
+      existing.unreadCount += 1;
+    }
+  }
+
+  const threads = Array.from(threadMap.values())
+    .sort((a, b) => new Date(b.lastCreatedAt).getTime() - new Date(a.lastCreatedAt).getTime())
+    .map((t) => ({
+      partner: toInboxPartner(byId.get(t.partnerId), t.partnerId, usernames),
+      lastMessage: t.lastMessage,
+      lastSenderId: t.lastSenderId,
+      lastCreatedAt: t.lastCreatedAt,
+      unreadCount: t.unreadCount,
+    }));
+
+  res.json({ ok: true, threads, totalUnread });
+});
+
+app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const rawPartner = cleanText(decodeURIComponent(req.params.partnerId || ''), 80);
+  const { data: partnerRow } = await findMemberRowByIdOrNo(
+    rawPartner,
+    'id, member_no, name, profession, area, photo_visible',
+  );
+  if (!partnerRow) {
+    res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
+    return;
+  }
+  const partnerId = String(partnerRow.id);
+  if (partnerId === me) {
+    res.status(400).json({ error: 'নিজেকে মেসেজ পাঠানো যাবে না' });
+    return;
+  }
+
+  const pair = dmPairKey(me, partnerId);
+  const [{ data: rows, error }, extras] = await Promise.all([
+    supabase!
+      .from('moderator_activities')
+      .select('id, after_data, created_at')
+      .eq('entity_type', 'member_dm_message')
+      .eq('entity_id', pair)
+      .order('created_at', { ascending: true })
+      .limit(500),
+    loadSiteExtras(),
+  ]);
+
+  if (error) {
+    res.status(500).json({ error: 'কথোপকথন লোড করা যায়নি' });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const messages: any[] = [];
+  const toMarkRead: Array<{ id: string; nextData: StoredMemberDm }> = [];
+
+  for (const r of rows || []) {
+    const d = r?.after_data as StoredMemberDm | undefined;
+    if (!d) continue;
+    let readAt = d.readAt || null;
+    if (d.toMemberId === me && !readAt) {
+      readAt = nowIso;
+      toMarkRead.push({ id: String(r.id), nextData: { ...d, readAt } });
+    }
+    const isFromMe = d.fromMemberId === me;
+    messages.push({
+      id: String(d.id || r.id),
+      threadKey: pair,
+      fromMemberId: String(d.fromMemberId),
+      fromMemberNo: isFromMe ? String(session.memberRow.member_no) : String(partnerRow.member_no),
+      fromName: isFromMe ? String(session.memberRow.name) : String(partnerRow.name),
+      toMemberId: String(d.toMemberId),
+      toMemberNo: isFromMe ? String(partnerRow.member_no) : String(session.memberRow.member_no),
+      toName: isFromMe ? String(partnerRow.name) : String(session.memberRow.name),
+      text: String(d.text || ''),
+      readAt,
+      createdAt: String(d.createdAt || r.created_at),
+    });
+  }
+
+  if (toMarkRead.length > 0) {
+    await Promise.all(
+      toMarkRead.map((u) =>
+        supabase!.from('moderator_activities').update({ after_data: u.nextData }).eq('id', u.id),
+      ),
+    );
+  }
+
+  messages.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+  res.json({
+    ok: true,
+    partner: toInboxPartner(partnerRow, partnerId, extras.memberUsernames || {}),
+    messages,
+  });
+});
+
+app.post(
+  '/api/member-messages',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_dm_send', 40, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const me = String(session.memberRow.id);
+    const toInput = cleanText(req.body?.toMemberId, 80);
+    const text = cleanText(req.body?.text, 1500);
+    if (!toInput || !text) {
+      res.status(400).json({ error: 'অনুগ্রহ করে প্রাপক ও বার্তা লিখুন' });
+      return;
+    }
+
+    const { data: partnerRow } = await findMemberRowByIdOrNo(
+      toInput,
+      'id, member_no, name',
+    );
+    if (!partnerRow) {
+      res.status(404).json({ error: 'প্রাপক সদস্য পাওয়া যায়নি' });
+      return;
+    }
+    const partnerId = String(partnerRow.id);
+    if (partnerId === me) {
+      res.status(400).json({ error: 'নিজেকে মেসেজ পাঠানো যাবে না' });
+      return;
+    }
+
+    const id = makeId('mdm');
+    const createdAt = new Date().toISOString();
+    const pair = dmPairKey(me, partnerId);
+    const stored: StoredMemberDm = {
+      id,
+      threadKey: pair,
+      fromMemberId: me,
+      toMemberId: partnerId,
+      text,
+      readAt: null,
+      createdAt,
+    };
+
+    const { error } = await supabase!.from('moderator_activities').insert({
+      id,
+      actor_username: me,
+      action: 'create',
+      entity_type: 'member_dm_message',
+      entity_id: pair,
+      summary: `${session.memberRow.name} -> ${partnerRow.name}`.slice(0, 200),
+      after_data: stored,
+      created_at: createdAt,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+
+    if (error) {
+      res.status(500).json({ error: 'মেসেজ পাঠানো যায়নি' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      message: {
+        ...stored,
+        fromMemberNo: String(session.memberRow.member_no),
+        fromName: String(session.memberRow.name),
+        toMemberNo: String(partnerRow.member_no),
+        toName: String(partnerRow.name),
+      },
+    });
+  },
+);
+
+// Public: Resolve recipient profile for /letter/:memberRef composer page
+app.get('/api/public/letter-recipient/:ref', requireSupabase, async (req, res) => {
+  const rawRef = cleanText(decodeURIComponent(req.params.ref || ''), 80);
+  if (!rawRef) {
+    res.status(404).json({ ok: false, error: 'সদস্য পাওয়া যায়নি' });
+    return;
+  }
+  const { data: row } = await findMemberRowByIdOrNo(
+    rawRef,
+    'id, member_no, name, profession, area, photo_visible',
+  );
+  if (!row) {
+    res.status(404).json({ ok: false, error: 'সদস্য পাওয়া যায়নি' });
+    return;
+  }
+  const extras = await loadSiteExtras();
+  const id = String(row.id);
+  const photoVisible = Boolean(row.photo_visible);
+  res.json({
+    ok: true,
+    recipient: {
+      id,
+      memberNo: String(row.member_no || ''),
+      name: String(row.name || 'সদস্য'),
+      profession: String(row.profession || ''),
+      area: String(row.area || ''),
+      photoVisible,
+      photoUrl: photoVisible ? `/api/media/member/${encodeURIComponent(id)}` : undefined,
+      username: extras.memberUsernames?.[id] || undefined,
+    },
+  });
+});
+
+// Public / Visitor: Send a letter ("চিঠি লিখুন") to a specific member
+app.post(
+  '/api/members/:id/letters',
+  requireSupabase,
+  rateLimit('member_letter_send', 15, 60_000),
+  async (req, res) => {
+    const rawTarget = cleanText(decodeURIComponent(req.params.id || ''), 80);
+    const senderName = cleanText(req.body?.senderName, 80);
+    const message = cleanText(req.body?.message, 2000);
+    const designId = cleanLetterDesignId(req.body?.designId);
+    const rawCardImage = isSafeImageDataOrUrl(req.body?.cardImageDataUrl);
+    const cardImageDataUrl =
+      rawCardImage && rawCardImage.startsWith('data:image/') ? rawCardImage : null;
+    if (!senderName || !message) {
+      res.status(400).json({ error: 'অনুগ্রহ করে আপনার নাম ও চিঠি লিখুন' });
+      return;
+    }
+
+    const { data: recipientRow } = await findMemberRowByIdOrNo(
+      rawTarget,
+      'id, member_no, name',
+    );
+    if (!recipientRow) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
+      return;
+    }
+
+    const recipientId = String(recipientRow.id);
+    const id = makeId('mltr');
+    const createdAt = new Date().toISOString();
+    const stored: StoredMemberLetter = {
+      id,
+      recipientMemberId: recipientId,
+      senderName,
+      message,
+      designId,
+      cardImageDataUrl,
+      replyText: null,
+      repliedAt: null,
+      readByRecipient: false,
+      createdAt,
+    };
+
+    const { error } = await supabase!.from('moderator_activities').insert({
+      id,
+      actor_username: senderName.slice(0, 60),
+      action: 'create',
+      entity_type: 'member_letter',
+      entity_id: recipientId,
+      summary: `${senderName} -> ${recipientRow.name}`.slice(0, 200),
+      after_data: stored,
+      created_at: createdAt,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+
+    if (error) {
+      res.status(500).json({ error: 'চিঠি পাঠানো যায়নি' });
+      return;
+    }
+
+    res.json({ ok: true, letterId: id });
+  },
+);
+
+// Logged-in Member: List received letters
+app.get('/api/member-letters', requireSupabase, requireMember, async (_req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const { data: rows, error } = await supabase!
+    .from('moderator_activities')
+    .select('id, after_data, created_at')
+    .eq('entity_type', 'member_letter')
+    .eq('entity_id', me)
+    .order('created_at', { ascending: false })
+    .limit(500);
+
+  if (error) {
+    res.status(500).json({ error: 'চিঠি তালিকা লোড করা যায়নি' });
+    return;
+  }
+
+  const recipientPhotoVisible = Boolean(session.memberRow.photo_visible);
+  const recipientUsername = session.extras.memberUsernames?.[me];
+  const letters = (rows || [])
+    .map((r: any) => {
+      const d = r?.after_data as StoredMemberLetter | undefined;
+      if (!d) return null;
+      const letterId = String(d.id || r.id);
+      return {
+        id: letterId,
+        recipientMemberId: me,
+        recipientMemberNo: String(session.memberRow.member_no || ''),
+        recipientName: String(session.memberRow.name || ''),
+        recipientPhotoUrl: recipientPhotoVisible
+          ? `/api/media/member/${encodeURIComponent(me)}`
+          : undefined,
+        recipientUsername,
+        senderName: String(d.senderName || 'অজ্ঞাত'),
+        message: String(d.message || ''),
+        designId: cleanLetterDesignId(d.designId),
+        cardImageUrl: d.cardImageDataUrl
+          ? `/api/letters/${encodeURIComponent(letterId)}/og-image?v=${shortMediaHash(d.cardImageDataUrl)}`
+          : null,
+        replyText: d.replyText || null,
+        repliedAt: d.repliedAt || null,
+        readByRecipient: Boolean(d.readByRecipient),
+        createdAt: String(d.createdAt || r.created_at),
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const unreadCount = letters.filter((l) => !l.readByRecipient).length;
+  res.json({ ok: true, letters, unreadCount });
+});
+
+// Logged-in Member: Save reply text on a received letter (for social media sharing)
+app.post(
+  '/api/member-letters/:id/reply',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_letter_reply', 30, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const me = String(session.memberRow.id);
+    const letterId = cleanText(req.params.id, 80);
+    const replyText = cleanText(req.body?.replyText, 2000);
+    if (!replyText) {
+      res.status(400).json({ error: 'অনুগ্রহ করে চিঠির উত্তর লিখুন' });
+      return;
+    }
+
+    const { data: row, error: fetchErr } = await supabase!
+      .from('moderator_activities')
+      .select('id, entity_id, after_data, created_at')
+      .eq('id', letterId)
+      .eq('entity_type', 'member_letter')
+      .maybeSingle();
+
+    if (fetchErr || !row || !row.after_data) {
+      res.status(404).json({ error: 'চিঠিটি পাওয়া যায়নি' });
+      return;
+    }
+
+    const current = row.after_data as StoredMemberLetter;
+    if (String(current.recipientMemberId || row.entity_id) !== me) {
+      res.status(403).json({ error: 'এই চিঠিতে উত্তর লেখার অনুমতি নেই' });
+      return;
+    }
+
+    const repliedAt = new Date().toISOString();
+    const updated: StoredMemberLetter = {
+      ...current,
+      replyText,
+      repliedAt,
+      cardImageDataUrl: null,
+      readByRecipient: true,
+    };
+
+    const { error: updErr } = await supabase!
+      .from('moderator_activities')
+      .update({ after_data: updated })
+      .eq('id', letterId);
+
+    if (updErr) {
+      res.status(500).json({ error: 'উত্তর সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      letter: {
+        id: String(updated.id || letterId),
+        recipientMemberId: me,
+        recipientMemberNo: String(session.memberRow.member_no || ''),
+        recipientName: String(session.memberRow.name || ''),
+        recipientPhotoUrl: session.memberRow.photo_visible
+          ? `/api/media/member/${encodeURIComponent(me)}`
+          : undefined,
+        recipientUsername: session.extras.memberUsernames?.[me],
+        senderName: String(updated.senderName || 'অজ্ঞাত'),
+        message: String(updated.message || ''),
+        designId: cleanLetterDesignId(updated.designId),
+        cardImageUrl: null,
+        replyText: updated.replyText || null,
+        repliedAt: updated.repliedAt || null,
+        readByRecipient: true,
+        createdAt: String(updated.createdAt || row.created_at),
+      },
+    });
+  },
+);
+
+// Logged-in Member: Store rendered letter card PNG/JPEG so OG shares display the exact design image
+app.post(
+  '/api/member-letters/:id/card-image',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_letter_card_img', 40, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const me = String(session.memberRow.id);
+    const letterId = cleanText(req.params.id, 80);
+    const rawImg = isSafeImageDataOrUrl(req.body?.imageDataUrl);
+    if (!rawImg || !rawImg.startsWith('data:image/')) {
+      res.status(400).json({ error: 'সঠিক কার্ড ছবি প্রদান করুন' });
+      return;
+    }
+
+    const { data: row } = await supabase!
+      .from('moderator_activities')
+      .select('id, entity_id, after_data')
+      .eq('id', letterId)
+      .eq('entity_type', 'member_letter')
+      .maybeSingle();
+
+    if (!row || !row.after_data) {
+      res.status(404).json({ error: 'চিঠিটি পাওয়া যায়নি' });
+      return;
+    }
+
+    const current = row.after_data as StoredMemberLetter;
+    if (String(current.recipientMemberId || row.entity_id) !== me) {
+      res.status(403).json({ error: 'অনুমতি নেই' });
+      return;
+    }
+
+    const { error: updErr } = await supabase!
+      .from('moderator_activities')
+      .update({ after_data: { ...current, cardImageDataUrl: rawImg } })
+      .eq('id', letterId);
+
+    if (updErr) {
+      res.status(500).json({ error: 'কার্ড ছবি সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      cardImageUrl: `/api/letters/${encodeURIComponent(letterId)}/og-image?v=${shortMediaHash(rawImg)}`,
+    });
+  },
+);
+
+app.post('/api/member-letters/:id/read', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const letterId = cleanText(req.params.id, 80);
+
+  const { data: row } = await supabase!
+    .from('moderator_activities')
+    .select('id, entity_id, after_data')
+    .eq('id', letterId)
+    .eq('entity_type', 'member_letter')
+    .maybeSingle();
+
+  if (!row || !row.after_data) {
+    res.status(404).json({ error: 'চিঠিটি পাওয়া যায়নি' });
+    return;
+  }
+  const current = row.after_data as StoredMemberLetter;
+  if (String(current.recipientMemberId || row.entity_id) !== me) {
+    res.status(403).json({ error: 'অনুমতি নেই' });
+    return;
+  }
+
+  if (!current.readByRecipient) {
+    await supabase!
+      .from('moderator_activities')
+      .update({ after_data: { ...current, readByRecipient: true } })
+      .eq('id', letterId);
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/member-letters/:id', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const letterId = cleanText(req.params.id, 80);
+
+  const { data: row } = await supabase!
+    .from('moderator_activities')
+    .select('id, entity_id, after_data')
+    .eq('id', letterId)
+    .eq('entity_type', 'member_letter')
+    .maybeSingle();
+
+  if (!row || !row.after_data) {
+    res.status(404).json({ error: 'চিঠিটি পাওয়া যায়নি' });
+    return;
+  }
+  const current = row.after_data as StoredMemberLetter;
+  if (String(current.recipientMemberId || row.entity_id) !== me) {
+    res.status(403).json({ error: 'মুছে ফেলার অনুমতি নেই' });
+    return;
+  }
+
+  const { error } = await supabase!.from('moderator_activities').delete().eq('id', letterId);
+  if (error) {
+    res.status(500).json({ error: 'চিঠি মুছে ফেলা যায়নি' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+async function fetchPublicLetterById(letterId: string) {
+  if (!supabase || !letterId) return null;
+  const { data: row, error } = await supabase
+    .from('moderator_activities')
+    .select('id, entity_id, after_data, created_at')
+    .eq('id', letterId)
+    .eq('entity_type', 'member_letter')
+    .maybeSingle();
+
+  if (error || !row || !row.after_data) return null;
+  const stored = row.after_data as StoredMemberLetter;
+  const recipientId = String(stored.recipientMemberId || row.entity_id || '');
+  if (!recipientId) return null;
+
+  const [{ data: memberRow }, extras] = await Promise.all([
+    supabase
+      .from('members')
+      .select('id, member_no, name, photo_visible')
+      .eq('id', recipientId)
+      .maybeSingle(),
+    loadSiteExtras(),
+  ]);
+
+  const photoVisible = Boolean(memberRow?.photo_visible);
+  const resolvedId = String(stored.id || row.id);
+  return {
+    id: resolvedId,
+    recipientMemberId: recipientId,
+    recipientMemberNo: String(memberRow?.member_no || ''),
+    recipientName: String(memberRow?.name || 'সদস্য'),
+    recipientPhotoUrl: photoVisible
+      ? `/api/media/member/${encodeURIComponent(recipientId)}`
+      : undefined,
+    recipientUsername: extras.memberUsernames?.[recipientId] || undefined,
+    senderName: String(stored.senderName || 'অজ্ঞাত'),
+    message: String(stored.message || ''),
+    designId: cleanLetterDesignId(stored.designId),
+    cardImageDataUrl: stored.cardImageDataUrl || null,
+    cardImageUrl: stored.cardImageDataUrl
+      ? `/api/letters/${encodeURIComponent(resolvedId)}/og-image?v=${shortMediaHash(stored.cardImageDataUrl)}`
+      : null,
+    replyText: stored.replyText || null,
+    repliedAt: stored.repliedAt || null,
+    readByRecipient: Boolean(stored.readByRecipient),
+    createdAt: String(stored.createdAt || row.created_at),
+  };
+}
+
+app.get('/api/public/letter/:id', requireSupabase, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const full = await fetchPublicLetterById(id);
+  if (!full) {
+    res.status(404).json({ ok: false, error: 'চিঠিটি পাওয়া যায়নি বা মুছে ফেলা হয়েছে' });
+    return;
+  }
+  const { cardImageDataUrl: _omitRaw, ...letter } = full;
+  res.json({ ok: true, letter });
+});
+
 app.post('/api/admin/bulk-whatsapp', requireSupabase, requireStaff, async (req, res) => {
   const env = getBulkChannelEnv();
   if (!env.whatsappConfigured) {
@@ -7170,23 +8815,159 @@ app.post('/api/admin/bulk-whatsapp', requireSupabase, requireStaff, async (req, 
   res.json({ ok: true, results, summary });
 });
 
-// Public OpenGraph thumbnail endpoints (converts base64 data URIs to HTTP images for Messenger/WhatsApp)
-function sendOgImageValue(req: Request, res: Response, rawImageUrl: string | null | undefined) {
+async function findMemberRowByIdOrNo(
+  idOrNo: string,
+  selectCols: string,
+): Promise<{ data: Record<string, any> | null; error: any }> {
+  if (!supabase) return { data: null, error: null };
+  const cleanLookup = cleanText(idOrNo, 80);
+  if (!cleanLookup) return { data: null, error: null };
+
+  let res: { data: Record<string, any> | null; error: any } = (await supabase
+    .from('members')
+    .select(selectCols)
+    .eq('id', cleanLookup)
+    .maybeSingle()) as unknown as { data: Record<string, any> | null; error: any };
+  if (!res.data && !res.error) {
+    res = (await supabase
+      .from('members')
+      .select(selectCols)
+      .ilike('member_no', cleanLookup)
+      .maybeSingle()) as unknown as { data: Record<string, any> | null; error: any };
+  }
+  if (!res.data && !res.error) {
+    const cleanUsername = cleanLookup.replace(/^@+/, '').toLowerCase();
+    if (cleanUsername) {
+      const extras = await loadSiteExtras();
+      const matchedId = Object.entries(extras.memberUsernames || {}).find(
+        ([, uname]) => String(uname || '').toLowerCase() === cleanUsername,
+      )?.[0];
+      if (matchedId) {
+        res = (await supabase
+          .from('members')
+          .select(selectCols)
+          .eq('id', matchedId)
+          .maybeSingle()) as unknown as { data: Record<string, any> | null; error: any };
+      }
+    }
+  }
+  return res;
+}
+
+app.get('/api/public/member/:id', async (req, res) => {
+  if (!supabase) {
+    res.status(404).json({ ok: false, error: 'Database unavailable' });
+    return;
+  }
+  const id = cleanText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ ok: false, error: 'Invalid member id' });
+    return;
+  }
+  let [{ data, error }, extras] = await Promise.all([
+    findMemberRowByIdOrNo(
+      id,
+      'id, member_no, name, age, profession, area, blood_group, education, phone, email, hobbies, about, photo_url, photo_visible, joined_at',
+    ),
+    loadSiteExtras(),
+  ]);
+  if (error && isMissingSchemaError(error)) {
+    ({ data, error } = await findMemberRowByIdOrNo(
+      id,
+      'id, member_no, name, age, profession, area, education, phone, email, hobbies, about, photo_url, photo_visible, joined_at',
+    ));
+  }
+  if (error || !data) {
+    res.status(404).json({ ok: false, error: 'সদস্য পাওয়া যায়নি' });
+    return;
+  }
+  res.json({
+    ok: true,
+    member: mapMemberRow(data, false, false, extras.memberBloodGroups, extras.memberUsernames),
+  });
+});
+
+function guessImageContentType(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return 'image/jpeg';
+}
+
+function sendLocalImageFile(res: Response, relPath: string): boolean {
+  const cleanRel = relPath.replace(/^\/+/, '').split('?')[0];
+  const candidates = [
+    path.resolve(process.cwd(), cleanRel),
+    path.resolve(process.cwd(), 'public', cleanRel),
+    path.resolve(process.cwd(), 'dist', cleanRel),
+    path.resolve(process.cwd(), 'public', 'pwa-512x512.png'),
+    path.resolve(process.cwd(), 'dist', 'pwa-512x512.png'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+      res.setHeader('Content-Type', guessImageContentType(p));
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(fs.readFileSync(p));
+      return true;
+    }
+  }
+  return false;
+}
+
+// Public OpenGraph thumbnail endpoints (streams real 200 OK image bytes for Messenger/WhatsApp/Facebook)
+async function sendOgImageValue(
+  req: Request,
+  res: Response,
+  rawImageUrl: string | null | undefined,
+  fallbackAssetRelPath = 'src/assets/images/hero_dhaka_brotherhood_1796634923228.jpg',
+) {
   const val = typeof rawImageUrl === 'string' ? rawImageUrl.trim() : '';
-  const dataMatch = val.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+  const dataMatch = val.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
   if (dataMatch) {
-    const buf = Buffer.from(dataMatch[2], 'base64');
+    const buf = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64');
     res.setHeader('Content-Type', dataMatch[1]);
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(buf);
     return;
   }
+
   if (/^https?:\/\//i.test(val)) {
+    try {
+      const upstream = await fetch(val, {
+        signal: AbortSignal.timeout(4500),
+        headers: {
+          Accept: 'image/*,*/*;q=0.8',
+          'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+        },
+      });
+      const ct = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (upstream.ok && ct.startsWith('image/')) {
+        const ab = await upstream.arrayBuffer();
+        if (ab.byteLength > 0 && ab.byteLength <= 8 * 1024 * 1024) {
+          res.setHeader('Content-Type', ct);
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.send(Buffer.from(ab));
+          return;
+        }
+      }
+    } catch {
+      // Fall back to redirect below
+    }
     res.redirect(302, val);
     return;
   }
+
   if (val.startsWith('/')) {
+    if (!val.startsWith('/api/') && sendLocalImageFile(res, val)) {
+      return;
+    }
     res.redirect(302, `${getRequestOrigin(req)}${val}`);
+    return;
+  }
+
+  if (sendLocalImageFile(res, fallbackAssetRelPath)) {
     return;
   }
   res.redirect(302, `${getRequestOrigin(req)}/pwa-512x512.png?v=2`);
@@ -7202,51 +8983,197 @@ function getRequestOrigin(req: Request): string {
   return `${proto}://${host}`;
 }
 
+async function fetchSiteHeroOrLogoImage(): Promise<string | null> {
+  if (!supabase) return null;
+  try {
+    const { data } = await supabase
+      .from('site_settings')
+      .select('hero_images, logo_url')
+      .eq('id', 1)
+      .maybeSingle();
+    const heroes = Array.isArray(data?.hero_images) ? data.hero_images : [];
+    const firstHero = heroes.find((x: unknown) => typeof x === 'string' && x.trim().length > 0);
+    if (typeof firstHero === 'string' && firstHero.trim()) return firstHero.trim();
+    if (typeof data?.logo_url === 'string' && data.logo_url.trim()) return data.logo_url.trim();
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+async function fetchLatestTableImage(table: 'news' | 'notices' | 'events', orderCol = 'date'): Promise<string | null> {
+  if (!supabase) return null;
+  try {
+    let rows: Record<string, any>[] | null = null;
+    const primary = await supabase
+      .from(table)
+      .select('image_url, images')
+      .order(orderCol, { ascending: false })
+      .limit(12);
+    rows = primary.data as Record<string, any>[] | null;
+    if (primary.error && isMissingSchemaError(primary.error)) {
+      const fb = await supabase
+        .from(table)
+        .select('image_url')
+        .order(orderCol, { ascending: false })
+        .limit(12);
+      rows = fb.data as Record<string, any>[] | null;
+    }
+    for (const row of rows || []) {
+      const img = decodeRowImages(row).imageUrl;
+      if (img) return img;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 app.get('/api/news/:id/og-image', async (req, res) => {
   if (!supabase) {
-    sendOgImageValue(req, res, null);
+    await sendOgImageValue(req, res, null);
     return;
   }
   const id = cleanText(req.params.id, 80);
-  const { data } = await supabase.from('news').select('image_url').eq('id', id).maybeSingle();
+  let { data, error } = await supabase.from('news').select('image_url, images').eq('id', id).maybeSingle();
+  if (error && isMissingSchemaError(error)) {
+    ({ data } = await supabase.from('news').select('image_url').eq('id', id).maybeSingle());
+  }
   const media = decodeRowImages(data);
-  sendOgImageValue(req, res, media.imageUrl);
+  const chosen = media.imageUrl || (await fetchSiteHeroOrLogoImage());
+  await sendOgImageValue(req, res, chosen);
 });
 
 app.get('/api/notices/:id/og-image', async (req, res) => {
   if (!supabase) {
-    sendOgImageValue(req, res, null);
+    await sendOgImageValue(req, res, null);
     return;
   }
   const id = cleanText(req.params.id, 80);
-  const { data } = await supabase.from('notices').select('image_url').eq('id', id).maybeSingle();
+  let { data, error } = await supabase.from('notices').select('image_url, images').eq('id', id).maybeSingle();
+  if (error && isMissingSchemaError(error)) {
+    ({ data } = await supabase.from('notices').select('image_url').eq('id', id).maybeSingle());
+  }
   const media = decodeRowImages(data);
-  sendOgImageValue(req, res, media.imageUrl);
+  const chosen = media.imageUrl || (await fetchSiteHeroOrLogoImage());
+  await sendOgImageValue(req, res, chosen);
 });
 
 app.get('/api/events/:id/og-image', async (req, res) => {
   if (!supabase) {
-    sendOgImageValue(req, res, null);
+    await sendOgImageValue(req, res, null, 'src/assets/images/event_monthly_meet_1796634924715.jpg');
     return;
   }
   const id = cleanText(req.params.id, 80);
-  const { data } = await supabase.from('events').select('image_url').eq('id', id).maybeSingle();
+  let { data, error } = await supabase.from('events').select('image_url, images').eq('id', id).maybeSingle();
+  if (error && isMissingSchemaError(error)) {
+    ({ data } = await supabase.from('events').select('image_url').eq('id', id).maybeSingle());
+  }
   const media = decodeRowImages(data);
-  sendOgImageValue(req, res, media.imageUrl);
+  const chosen = media.imageUrl || (await fetchSiteHeroOrLogoImage());
+  await sendOgImageValue(req, res, chosen, 'src/assets/images/event_monthly_meet_1796634924715.jpg');
 });
 
 app.get('/api/members/:id/og-image', async (req, res) => {
   if (!supabase) {
-    sendOgImageValue(req, res, null);
+    await sendOgImageValue(req, res, null, 'src/assets/images/crest_emblem_1796634922950.jpg');
     return;
   }
   const id = cleanText(req.params.id, 80);
-  const { data } = await supabase
-    .from('members')
-    .select('photo_url, photo_visible')
-    .eq('id', id)
-    .maybeSingle();
-  sendOgImageValue(req, res, data?.photo_visible ? data.photo_url : null);
+  const { data } = await findMemberRowByIdOrNo(id, 'photo_url, photo_visible');
+  const chosen =
+    data?.photo_visible && data.photo_url ? data.photo_url : await fetchSiteHeroOrLogoImage();
+  await sendOgImageValue(req, res, chosen, 'src/assets/images/crest_emblem_1796634922950.jpg');
+});
+
+app.get('/api/letters/:id/og-image', async (req, res) => {
+  if (!supabase) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    await sendOgImageValue(req, res, null, 'src/assets/images/crest_emblem_1796634922950.jpg');
+    return;
+  }
+  const id = cleanText(req.params.id, 80);
+  const letter = await fetchPublicLetterById(id);
+  let chosen: string | null = letter?.cardImageDataUrl || null;
+  if (!chosen) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    if (letter?.recipientMemberId) {
+      const { data } = await findMemberRowByIdOrNo(letter.recipientMemberId, 'photo_url, photo_visible');
+      if (data?.photo_visible && data.photo_url) {
+        chosen = data.photo_url;
+      }
+    }
+    if (!chosen) chosen = await fetchSiteHeroOrLogoImage();
+  }
+  await sendOgImageValue(req, res, chosen, 'src/assets/images/crest_emblem_1796634922950.jpg');
+});
+
+app.get('/api/committees/:id/og-image', async (req, res) => {
+  if (!supabase) {
+    await sendOgImageValue(req, res, null, 'src/assets/images/crest_emblem_1796634922950.jpg');
+    return;
+  }
+  const id = cleanText(req.params.id, 80);
+  let chosen: string | null = null;
+  try {
+    const { data: assignments } = await supabase
+      .from('committee_assignments')
+      .select('member_id')
+      .eq('committee_id', id)
+      .limit(10);
+    const memberIds = (assignments || []).map((a) => a.member_id).filter(Boolean);
+    if (memberIds.length > 0) {
+      const { data: members } = await supabase
+        .from('members')
+        .select('id, photo_url, photo_visible')
+        .in('id', memberIds);
+      for (const mId of memberIds) {
+        const m = (members || []).find((x) => x.id === mId);
+        if (m?.photo_visible && m.photo_url) {
+          chosen = m.photo_url;
+          break;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  if (!chosen) chosen = await fetchSiteHeroOrLogoImage();
+  await sendOgImageValue(req, res, chosen, 'src/assets/images/crest_emblem_1796634922950.jpg');
+});
+
+app.get('/api/og-image/page', async (req, res) => {
+  const rawPath = typeof req.query.path === 'string' ? req.query.path.trim().toLowerCase() : '/';
+  let chosen: string | null = null;
+  let fallbackAsset = 'src/assets/images/hero_dhaka_brotherhood_1796634923228.jpg';
+
+  if (rawPath === '/news') {
+    chosen = await fetchLatestTableImage('news');
+  } else if (rawPath === '/notices') {
+    chosen = await fetchLatestTableImage('notices');
+  } else if (rawPath === '/events') {
+    chosen = await fetchLatestTableImage('events');
+    fallbackAsset = 'src/assets/images/event_monthly_meet_1796634924715.jpg';
+  } else if (rawPath === '/members' && supabase) {
+    try {
+      const { data } = await supabase
+        .from('members')
+        .select('photo_url')
+        .eq('photo_visible', true)
+        .not('photo_url', 'is', null)
+        .limit(5);
+      chosen = (data || []).find((r) => typeof r.photo_url === 'string' && r.photo_url.trim())?.photo_url || null;
+    } catch {
+      // ignore
+    }
+  } else if (rawPath === '/committees') {
+    fallbackAsset = 'src/assets/images/crest_emblem_1796634922950.jpg';
+  }
+
+  if (!chosen) {
+    chosen = await fetchSiteHeroOrLogoImage();
+  }
+  await sendOgImageValue(req, res, chosen, fallbackAsset);
 });
 
 function escapeHtmlAttr(value: string): string {
@@ -7272,15 +9199,20 @@ function injectOpenGraphMeta(
   const safeImg = escapeHtmlAttr(meta.imageUrl);
   const safeUrl = escapeHtmlAttr(meta.pageUrl);
   const safeType = escapeHtmlAttr(meta.type || 'article');
+  const secureImgTag = meta.imageUrl.startsWith('https://')
+    ? `\n    <meta property="og:image:secure_url" content="${safeImg}" />`
+    : '';
 
   let out = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
   const extraTags = `
     <meta name="description" content="${safeDesc}" />
+    <meta property="og:locale" content="bn_BD" />
     <meta property="og:title" content="${safeTitle}" />
     <meta property="og:description" content="${safeDesc}" />
     <meta property="og:type" content="${safeType}" />
     <meta property="og:url" content="${safeUrl}" />
-    <meta property="og:image" content="${safeImg}" />
+    <meta property="og:image" content="${safeImg}" />${secureImgTag}
+    <meta property="og:image:alt" content="${safeTitle}" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${safeTitle}" />
     <meta name="twitter:description" content="${safeDesc}" />
@@ -7288,7 +9220,7 @@ function injectOpenGraphMeta(
 
   out = out
     .replace(/<meta[^>]+name=["']description["'][^>]*>\s*/gi, '')
-    .replace(/<meta[^>]+property=["']og:(?:title|description|type|url|image)["'][^>]*>\s*/gi, '')
+    .replace(/<meta[^>]+property=["']og:(?:locale|title|description|type|url|image|image:secure_url|image:alt)["'][^>]*>\s*/gi, '')
     .replace(/<meta[^>]+name=["']twitter:(?:card|title|description|image)["'][^>]*>\s*/gi, '');
 
   return out.replace('</head>', `${extraTags}\n  </head>`);
@@ -7330,20 +9262,17 @@ async function serveDynamicOgSpa(
 async function resolveNewsOgMeta(origin: string, id: string, pageUrl: string) {
   let title = 'নিউজ — চিরকুমার সংঘ বাংলাদেশ';
   let description = 'চিরকুমার সংঘ বাংলাদেশ এর সর্বশেষ সংবাদ ও প্রতিবেদন।';
-  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  const imageUrl = `${origin}/api/news/${encodeURIComponent(id)}/og-image`;
   if (supabase) {
     const { data } = await supabase
       .from('news')
-      .select('title, summary, content, image_url')
+      .select('title, summary, content')
       .eq('id', id)
       .maybeSingle();
     if (data?.title) {
       title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
       description =
         (data.summary || data.content || description).replace(/\s+/g, ' ').slice(0, 200);
-      if (decodeRowImages(data).imageUrl) {
-        imageUrl = `${origin}/api/news/${encodeURIComponent(id)}/og-image`;
-      }
     }
   }
   return { title, description, imageUrl, pageUrl, type: 'article' };
@@ -7352,19 +9281,16 @@ async function resolveNewsOgMeta(origin: string, id: string, pageUrl: string) {
 async function resolveNoticeOgMeta(origin: string, id: string, pageUrl: string) {
   let title = 'নোটিশ — চিরকুমার সংঘ বাংলাদেশ';
   let description = 'চিরকুমার সংঘ বাংলাদেশ এর অফিসিয়াল নোটিশ ও বিজ্ঞপ্তি।';
-  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  const imageUrl = `${origin}/api/notices/${encodeURIComponent(id)}/og-image`;
   if (supabase) {
     const { data } = await supabase
       .from('notices')
-      .select('title, description, image_url')
+      .select('title, description')
       .eq('id', id)
       .maybeSingle();
     if (data?.title) {
       title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
       description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
-      if (decodeRowImages(data).imageUrl) {
-        imageUrl = `${origin}/api/notices/${encodeURIComponent(id)}/og-image`;
-      }
     }
   }
   return { title, description, imageUrl, pageUrl, type: 'article' };
@@ -7373,19 +9299,16 @@ async function resolveNoticeOgMeta(origin: string, id: string, pageUrl: string) 
 async function resolveEventOgMeta(origin: string, id: string, pageUrl: string) {
   let title = 'ইভেন্ট — চিরকুমার সংঘ বাংলাদেশ';
   let description = 'চিরকুমার সংঘ বাংলাদেশ এর আসন্ন ইভেন্ট ও সভা।';
-  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  const imageUrl = `${origin}/api/events/${encodeURIComponent(id)}/og-image`;
   if (supabase) {
     const { data } = await supabase
       .from('events')
-      .select('title, description, image_url')
+      .select('title, description')
       .eq('id', id)
       .maybeSingle();
     if (data?.title) {
       title = `${data.title} — চিরকুমার সংঘ বাংলাদেশ`;
       description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
-      if (decodeRowImages(data).imageUrl) {
-        imageUrl = `${origin}/api/events/${encodeURIComponent(id)}/og-image`;
-      }
     }
   }
   return { title, description, imageUrl, pageUrl, type: 'article' };
@@ -7394,27 +9317,82 @@ async function resolveEventOgMeta(origin: string, id: string, pageUrl: string) {
 async function resolveMemberOgMeta(origin: string, id: string, pageUrl: string) {
   let title = 'সদস্য প্রোফাইল — চিরকুমার সংঘ বাংলাদেশ';
   let description = 'চিরকুমার সংঘ বাংলাদেশ এর নিবন্ধিত সদস্য।';
-  let imageUrl = `${origin}/pwa-512x512.png?v=2`;
+  const imageUrl = `${origin}/api/members/${encodeURIComponent(id)}/og-image`;
   if (supabase) {
-    const { data } = await supabase
-      .from('members')
-      .select('name, member_no, profession, area, photo_url, photo_visible')
-      .eq('id', id)
-      .maybeSingle();
+    const { data } = await findMemberRowByIdOrNo(id, 'name, member_no, profession, area');
     if (data?.name) {
       title = `${data.name} (${data.member_no}) — চিরকুমার সংঘ বাংলাদেশ`;
       description = `${data.profession} · ${data.area} — চিরকুমার সংঘ বাংলাদেশ`;
-      if (data.photo_visible && data.photo_url) {
-        imageUrl = `${origin}/api/members/${encodeURIComponent(id)}/og-image`;
-      }
     }
   }
   return { title, description, imageUrl, pageUrl, type: 'profile' };
 }
 
+async function resolveCommitteeOgMeta(origin: string, id: string, pageUrl: string) {
+  let title = 'কমিটি — চিরকুমার সংঘ বাংলাদেশ';
+  let description = 'চিরকুমার সংঘ বাংলাদেশ এর কার্যনির্বাহী কমিটি ও সদস্য তালিকা।';
+  const imageUrl = `${origin}/api/committees/${encodeURIComponent(id)}/og-image`;
+  if (supabase) {
+    const { data } = await supabase
+      .from('committees')
+      .select('name, term, description')
+      .eq('id', id)
+      .maybeSingle();
+    if (data?.name) {
+      title = `${data.name}${data.term ? ` (${data.term})` : ''} — চিরকুমার সংঘ বাংলাদেশ`;
+      description = (data.description || description).replace(/\s+/g, ' ').slice(0, 200);
+    }
+  }
+  return { title, description, imageUrl, pageUrl, type: 'website' };
+}
+
+async function resolveLetterOgMeta(origin: string, id: string, pageUrl: string) {
+  if (!id.toLowerCase().startsWith('mltr_')) {
+    const { data: memberRow } = await findMemberRowByIdOrNo(
+      id,
+      'id, name, member_no, profession, area',
+    );
+    if (memberRow) {
+      const mId = String(memberRow.id);
+      return {
+        title: `${memberRow.name}-কে চিঠি লিখুন — চিরকুমার সংঘ বাংলাদেশ`,
+        description: `${memberRow.name} (${memberRow.profession} · ${memberRow.area})-কে আপনার মনের কথা বা শুভেচ্ছা চিঠি পাঠান।`,
+        imageUrl: `${origin}/api/members/${encodeURIComponent(mId)}/og-image`,
+        pageUrl: `${OFFICIAL_WEBSITE_URL}/letter/${encodeURIComponent(id)}`,
+        type: 'website',
+      };
+    }
+    return {
+      title: 'সদস্যকে চিঠি লিখুন — চিরকুমার সংঘ বাংলাদেশ',
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর সদস্যকে আপনার মনের কথা বা শুভেচ্ছা চিঠি পাঠান।',
+      imageUrl: `${origin}/api/og-image/page?path=${encodeURIComponent(`/letter/${id}`)}`,
+      pageUrl: `${OFFICIAL_WEBSITE_URL}/letter/${encodeURIComponent(id)}`,
+      type: 'website',
+    };
+  }
+
+  let title = 'সদস্যের চিঠি ও উত্তর — চিরকুমার সংঘ বাংলাদেশ';
+  let description = 'চিরকুমার সংঘ বাংলাদেশ এর সদস্যকে পাঠানো চিঠি ও তাঁর উত্তর পড়ুন।';
+  const letter = await fetchPublicLetterById(id);
+  const versionSuffix = letter?.cardImageDataUrl
+    ? `?v=${shortMediaHash(letter.cardImageDataUrl)}`
+    : '';
+  const imageUrl = `${origin}/api/letters/${encodeURIComponent(id)}/og-image${versionSuffix}`;
+  if (letter) {
+    title = `${letter.recipientName}-কে ${letter.senderName}-এর চিঠি — চিরকুমার সংঘ বাংলাদেশ`;
+    const msgSnippet = letter.message.replace(/\s+/g, ' ').slice(0, 110);
+    const replySnippet = letter.replyText
+      ? ` | উত্তর: ${letter.replyText.replace(/\s+/g, ' ').slice(0, 90)}`
+      : '';
+    description = `${msgSnippet}${replySnippet}`.slice(0, 220);
+  }
+  return { title, description, imageUrl, pageUrl, type: 'article' };
+}
+
 function resolveStaticShareOgMeta(origin: string, subPath: string, pageUrl: string) {
   const brand = 'চিরকুমার সংঘ বাংলাদেশ';
-  const defaultImg = `${origin}/pwa-512x512.png?v=2`;
+  const normalizedSub = subPath || '/';
+  const pageImg = `${origin}/api/og-image/page?path=${encodeURIComponent(normalizedSub)}`;
   const map: Record<string, { title: string; description: string }> = {
     '/': {
       title: `${brand} — অফিসিয়াল পোর্টাল`,
@@ -7464,16 +9442,24 @@ function resolveStaticShareOgMeta(origin: string, subPath: string, pageUrl: stri
       title: `ডোনেট ও সহযোগিতা — ${brand}`,
       description: 'মানবিক ও সামাজিক কার্যক্রমে ডোনেট ও সহযোগিতা করুন।',
     },
-    '/contact': {
+      '/contact': {
       title: `যোগাযোগ — ${brand}`,
       description: 'চিরকুমার সংঘ বাংলাদেশ এর কার্যালয় ও যোগাযোগের ঠিকানা।',
     },
+    '/member/login': {
+      title: `সদস্য লগইন — ${brand}`,
+      description: 'সদস্য নম্বর ও পাসওয়ার্ড দিয়ে আপনার সদস্য অ্যাকাউন্টে লগইন করুন।',
+    },
+    '/member/dashboard': {
+      title: `সদস্য ড্যাশবোর্ড — ${brand}`,
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর সদস্য ড্যাশবোর্ড ও পাসওয়ার্ড ব্যবস্থাপনা।',
+    },
   };
-  const matched = map[subPath] || map['/'];
+  const matched = map[normalizedSub] || map['/'];
   return {
     title: matched.title,
     description: matched.description,
-    imageUrl: defaultImg,
+    imageUrl: pageImg,
     pageUrl,
     type: 'website',
   };
@@ -7491,6 +9477,8 @@ app.get(['/Share', '/Share/*', '/share', '/share/*'], async (req, res, next) => 
     const noticeMatch = subPath.match(/^\/notices\/([^/]+)$/i);
     const eventMatch = subPath.match(/^\/events\/([^/]+)$/i);
     const memberMatch = subPath.match(/^\/member\/([^/]+)$/i);
+    const letterMatch = subPath.match(/^\/letter\/([^/]+)$/i);
+    const committeeMatch = subPath.match(/^\/committee\/([^/]+)$/i);
 
     let meta;
     if (newsMatch) {
@@ -7499,11 +9487,33 @@ app.get(['/Share', '/Share/*', '/share', '/share/*'], async (req, res, next) => 
       meta = await resolveNoticeOgMeta(origin, cleanText(decodeURIComponent(noticeMatch[1]), 80), canonicalShareUrl);
     } else if (eventMatch) {
       meta = await resolveEventOgMeta(origin, cleanText(decodeURIComponent(eventMatch[1]), 80), canonicalShareUrl);
-    } else if (memberMatch) {
+    } else if (letterMatch) {
+      meta = await resolveLetterOgMeta(origin, cleanText(decodeURIComponent(letterMatch[1]), 80), canonicalShareUrl);
+    } else if (
+      memberMatch &&
+      memberMatch[1].toLowerCase() !== 'login' &&
+      memberMatch[1].toLowerCase() !== 'dashboard'
+    ) {
       meta = await resolveMemberOgMeta(origin, cleanText(decodeURIComponent(memberMatch[1]), 80), canonicalShareUrl);
+    } else if (committeeMatch) {
+      meta = await resolveCommitteeOgMeta(origin, cleanText(decodeURIComponent(committeeMatch[1]), 80), canonicalShareUrl);
     } else {
       meta = resolveStaticShareOgMeta(origin, subPath, canonicalShareUrl);
     }
+    await serveDynamicOgSpa(req, res, meta);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/', async (req, res, next) => {
+  try {
+    if (!IS_PROD && !process.env.VERCEL && !activeViteDevServer) {
+      next();
+      return;
+    }
+    const origin = getRequestOrigin(req);
+    const meta = resolveStaticShareOgMeta(origin, '/', `${OFFICIAL_WEBSITE_URL}/Share/`);
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -7514,7 +9524,7 @@ app.get('/news/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveNewsOgMeta(origin, id, `${origin}/news/${encodeURIComponent(id)}`);
+    const meta = await resolveNewsOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/news/${encodeURIComponent(id)}`);
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -7525,7 +9535,7 @@ app.get('/notices/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveNoticeOgMeta(origin, id, `${origin}/notices/${encodeURIComponent(id)}`);
+    const meta = await resolveNoticeOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/notices/${encodeURIComponent(id)}`);
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -7536,7 +9546,18 @@ app.get('/events/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveEventOgMeta(origin, id, `${origin}/events/${encodeURIComponent(id)}`);
+    const meta = await resolveEventOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/events/${encodeURIComponent(id)}`);
+    await serveDynamicOgSpa(req, res, meta);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/letter/:id', async (req, res, next) => {
+  try {
+    const id = cleanText(req.params.id, 80);
+    const origin = getRequestOrigin(req);
+    const meta = await resolveLetterOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/letter/${encodeURIComponent(id)}`);
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -7547,7 +9568,22 @@ app.get('/member/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveMemberOgMeta(origin, id, `${origin}/member/${encodeURIComponent(id)}`);
+    const lowerId = id.toLowerCase();
+    const meta =
+      lowerId === 'login' || lowerId === 'dashboard'
+        ? resolveStaticShareOgMeta(origin, `/member/${lowerId}`, `${OFFICIAL_WEBSITE_URL}/Share/member/${lowerId}`)
+        : await resolveMemberOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/member/${encodeURIComponent(id)}`);
+    await serveDynamicOgSpa(req, res, meta);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/committee/:id', async (req, res, next) => {
+  try {
+    const id = cleanText(req.params.id, 80);
+    const origin = getRequestOrigin(req);
+    const meta = await resolveCommitteeOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/committee/${encodeURIComponent(id)}`);
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -7557,13 +9593,8 @@ app.get('/member/:id', async (req, res, next) => {
 app.get('/polls', async (req, res, next) => {
   try {
     const origin = getRequestOrigin(req);
-    await serveDynamicOgSpa(req, res, {
-      title: 'ভোট ও মতামত — চিরকুমার সংঘ বাংলাদেশ',
-      description: 'সংগঠনের কার্যক্রম, ট্যুর ও গুরুত্বপূর্ণ সিদ্ধান্তে সদস্যদের মতামত ও ভোট।',
-      imageUrl: `${origin}/pwa-512x512.png?v=2`,
-      pageUrl: `${origin}/polls`,
-      type: 'website',
-    });
+    const meta = resolveStaticShareOgMeta(origin, '/polls', `${OFFICIAL_WEBSITE_URL}/Share/polls`);
+    await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
   }
