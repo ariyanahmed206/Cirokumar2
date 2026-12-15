@@ -37,6 +37,7 @@ import { useStore } from '../context/StoreContext';
 import {
   BLOOD_GROUPS,
   MemberDirectMessage,
+  MemberDmRequestStatus,
   MemberInboxPartner,
   MemberInboxThread,
   MemberLetter,
@@ -88,6 +89,8 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     fetchMemberInboxThreads,
     fetchMemberConversation,
     sendMemberDirectMessage,
+    respondMemberDmRequest,
+    startMemberAudioCall,
     fetchMemberLetters,
     replyToMemberLetter,
     saveMemberLetterCardImage,
@@ -149,14 +152,24 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [usernameCopied, setUsernameCopied] = useState(false);
 
-  // Inbox (Member-to-Member DM) state
+  // Inbox (Messenger-style Member-to-Member DM + Message Requests) state
   const [inboxThreads, setInboxThreads] = useState<MemberInboxThread[]>([]);
   const [inboxUnread, setInboxUnread] = useState(0);
+  const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [inboxLoading, setInboxLoading] = useState(false);
   const [inboxSearch, setInboxSearch] = useState('');
+  const [inboxTab, setInboxTab] = useState<'chats' | 'requests'>('chats');
   const [activePartner, setActivePartner] = useState<MemberInboxPartner | null>(null);
   const [conversationMessages, setConversationMessages] = useState<MemberDirectMessage[]>([]);
   const [conversationLoading, setConversationLoading] = useState(false);
+  const [conversationState, setConversationState] = useState<{
+    requestStatus: MemberDmRequestStatus;
+    initiatorId?: string;
+    recipientId?: string;
+    canChat: boolean;
+    canCall: boolean;
+  }>({ requestStatus: 'none', canChat: true, canCall: false });
+  const [requestActionBusy, setRequestActionBusy] = useState(false);
   const [dmText, setDmText] = useState('');
   const [dmSending, setDmSending] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -194,6 +207,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         if (res.ok) {
           setInboxThreads(res.threads);
           setInboxUnread(res.totalUnread);
+          setPendingRequestCount(res.pendingRequestCount);
         }
       } finally {
         if (!silent) setInboxLoading(false);
@@ -234,12 +248,33 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   const openPartnerConversation = useCallback(
     async (partner: MemberInboxPartner, silent = false) => {
       setActivePartner(partner);
-      if (!silent) setConversationLoading(true);
+      if (!silent) {
+        setConversationLoading(true);
+        const existingThread = inboxThreads.find((t) => t.partner.id === partner.id);
+        if (existingThread) {
+          setConversationState({
+            requestStatus: existingThread.requestStatus,
+            initiatorId: existingThread.initiatorId,
+            recipientId: existingThread.recipientId,
+            canChat: existingThread.canChat,
+            canCall: existingThread.canCall,
+          });
+        } else {
+          setConversationState({ requestStatus: 'none', canChat: true, canCall: false });
+        }
+      }
       try {
         const res = await fetchMemberConversation(partner.id);
         if (res.ok) {
           if (res.partner) setActivePartner(res.partner);
           setConversationMessages(res.messages);
+          setConversationState({
+            requestStatus: res.requestStatus || 'none',
+            initiatorId: res.initiatorId,
+            recipientId: res.recipientId,
+            canChat: res.canChat ?? true,
+            canCall: res.canCall ?? false,
+          });
           void loadInboxSummary(true);
         } else if (!silent && res.error) {
           showToast(res.error, 'error');
@@ -248,10 +283,10 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         if (!silent) setConversationLoading(false);
       }
     },
-    [fetchMemberConversation, loadInboxSummary, showToast],
+    [fetchMemberConversation, inboxThreads, loadInboxSummary, showToast],
   );
 
-  // Poll active conversation when Inbox is open
+  // Poll active conversation when Inbox chat screen is open (fallback when WS unavailable)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activePartner) return;
     const timer = window.setInterval(() => {
@@ -260,12 +295,69 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     return () => window.clearInterval(timer);
   }, [activeSection, activePartner, openPartnerConversation]);
 
+  // Real-time WebSocket updates for Inbox messages & Message Request actions
+  useEffect(() => {
+    if (!currentMemberAuth) return;
+    const handleWsEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ event?: string; payload?: Record<string, any> }>).detail;
+      if (!detail?.event) return;
+      if (detail.event === 'dm:message') {
+        void loadInboxSummary(true);
+        const msg = detail.payload?.message as MemberDirectMessage | undefined;
+        const wsPartnerId = String(detail.payload?.partnerId || '');
+        if (activePartner && wsPartnerId === activePartner.id && msg) {
+          setConversationMessages((prev) =>
+            prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+          );
+          if (activeSection === 'inbox' && msg.fromMemberId === activePartner.id) {
+            void openPartnerConversation(activePartner, true);
+          }
+        }
+      } else if (detail.event === 'dm:request-updated') {
+        void loadInboxSummary(true);
+        const wsPartnerId = String(detail.payload?.partnerId || '');
+        const nextStatus = detail.payload?.requestStatus as MemberDmRequestStatus | undefined;
+        if (activePartner && wsPartnerId === activePartner.id && nextStatus) {
+          setConversationState((prev) => ({
+            ...prev,
+            requestStatus: nextStatus,
+            canChat: nextStatus === 'accepted',
+            canCall: nextStatus === 'accepted',
+          }));
+        }
+      }
+    };
+    window.addEventListener('cksb:member-ws', handleWsEvent);
+    return () => window.removeEventListener('cksb:member-ws', handleWsEvent);
+  }, [currentMemberAuth, activeSection, activePartner, loadInboxSummary, openPartnerConversation]);
+
   // Auto-scroll conversation pane to newest message
   useEffect(() => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
   }, [conversationMessages.length, activePartner?.id]);
+
+  // Split Inbox threads into Connected Chats ("চ্যাটসমূহ") vs Message Requests ("মেসেজ রিকোয়েস্ট")
+  const { chatThreads, requestThreads } = useMemo(() => {
+    const chats: MemberInboxThread[] = [];
+    const requests: MemberInboxThread[] = [];
+    for (const t of inboxThreads) {
+      if (t.requestStatus === 'accepted' || t.requestStatus === 'none') {
+        chats.push(t);
+      } else {
+        requests.push(t);
+      }
+    }
+    const meId = currentMemberAuth?.id;
+    requests.sort((a, b) => {
+      const aIncoming = a.requestStatus === 'pending' && a.recipientId === meId ? 0 : 1;
+      const bIncoming = b.requestStatus === 'pending' && b.recipientId === meId ? 0 : 1;
+      if (aIncoming !== bIncoming) return aIncoming - bIncoming;
+      return new Date(b.lastCreatedAt).getTime() - new Date(a.lastCreatedAt).getTime();
+    });
+    return { chatThreads: chats, requestThreads: requests };
+  }, [inboxThreads, currentMemberAuth?.id]);
 
   // Member search inside Inbox
   const inboxSearchResults = useMemo(() => {
@@ -557,10 +649,54 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         return;
       }
       setDmText('');
-      setConversationMessages((prev) => [...prev, res.message!]);
+      setConversationMessages((prev) =>
+        prev.some((m) => m.id === res.message!.id) ? prev : [...prev, res.message!],
+      );
+      if (res.requestStatus) {
+        setConversationState({
+          requestStatus: res.requestStatus,
+          initiatorId: res.initiatorId,
+          recipientId: res.recipientId,
+          canChat: res.canChat ?? true,
+          canCall: res.canCall ?? false,
+        });
+      }
       void loadInboxSummary(true);
     } finally {
       setDmSending(false);
+    }
+  };
+
+  const handleDmRequestAction = async (partnerId: string, action: 'accept' | 'reject') => {
+    if (requestActionBusy) return;
+    setRequestActionBusy(true);
+    try {
+      const res = await respondMemberDmRequest(partnerId, action);
+      if (!res.ok) {
+        showToast(res.error || 'রিকোয়েস্ট আপডেট করা যায়নি', 'error');
+        return;
+      }
+      if (action === 'accept') {
+        if (activePartner?.id === partnerId) {
+          setConversationState((prev) => ({
+            ...prev,
+            requestStatus: 'accepted',
+            canChat: true,
+            canCall: true,
+          }));
+        }
+        setInboxTab('chats');
+        showToast('মেসেজ রিকোয়েস্ট এক্সেপ্ট করা হয়েছে — এখন মেসেজ ও অডিও কল করতে পারবেন!');
+      } else {
+        if (activePartner?.id === partnerId) {
+          setActivePartner(null);
+          setConversationMessages([]);
+        }
+        showToast('মেসেজ রিকোয়েস্ট রিজেক্ট করা হয়েছে');
+      }
+      void loadInboxSummary(true);
+    } finally {
+      setRequestActionBusy(false);
     }
   };
 
@@ -756,14 +892,27 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       id: 'inbox',
       label: 'ইনবক্স',
       subtitle:
-        inboxThreads.length > 0
-          ? `${toBnDigits(inboxThreads.length)} টি কথোপকথন`
-          : 'অন্য সদস্যদের মেসেজ দিন',
+        pendingRequestCount > 0
+          ? `${toBnDigits(pendingRequestCount)} টি নতুন মেসেজ রিকোয়েস্ট`
+          : chatThreads.length > 0
+            ? `${toBnDigits(chatThreads.length)} জন যুক্ত · মেসেজ ও অডিও কল`
+            : 'অন্য সদস্যদের মেসেজ ও অডিও কল',
       icon: MessageSquare,
-      badgeText: inboxUnread > 0 ? `${toBnDigits(inboxUnread)} নতুন` : undefined,
-      highlight: inboxUnread > 0 ? 'blue' : undefined,
+      badgeText:
+        pendingRequestCount > 0 && inboxUnread > 0
+          ? `${toBnDigits(inboxUnread)} নতুন · ${toBnDigits(pendingRequestCount)} রিকোয়েস্ট`
+          : pendingRequestCount > 0
+            ? `${toBnDigits(pendingRequestCount)} রিকোয়েস্ট`
+            : inboxUnread > 0
+              ? `${toBnDigits(inboxUnread)} নতুন`
+              : undefined,
+      highlight: pendingRequestCount > 0 ? 'amber' : inboxUnread > 0 ? 'blue' : undefined,
       onClick: () => {
         setActiveSection('inbox');
+        setActivePartner(null);
+        if (pendingRequestCount > 0 && chatThreads.length === 0) {
+          setInboxTab('requests');
+        }
         void loadInboxSummary();
       },
     },
@@ -1066,11 +1215,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"
-                      onClick={() => setActiveSection(null)}
+                      onClick={() => {
+                        setActiveSection(null);
+                        setActivePartner(null);
+                      }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
                     >
                       <ArrowLeft className="w-4 h-4" />
-                      <span>ফিরে আসুন</span>
+                      <span>ড্যাশবোর্ড</span>
                     </button>
                     <div className="flex items-center gap-2 min-w-0">
                       <ActiveIcon className="w-4 h-4 text-blue-700 shrink-0" />
@@ -1107,136 +1259,174 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
               );
             })()}
 
-            {/* 1. INBOX WORKSPACE */}
+            {/* 1. MESSENGER-STYLE INBOX WORKSPACE */}
             {activeSection === 'inbox' ? (
-              <div className="space-y-4">
-                {/* Top Member Search Bar inside Inbox */}
-                <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-xs">
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={inboxSearch}
-                      onChange={(e) => setInboxSearch(e.target.value)}
-                      placeholder="সদস্য নং (যেমন CKS-101) বা নাম দিয়ে সার্চ করে মেসেজ দিন..."
-                      aria-label="সদস্য সার্চ করুন"
-                      className="w-full pl-10 pr-10 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
-                    />
-                    {inboxSearch ? (
-                      <button
-                        type="button"
-                        onClick={() => setInboxSearch('')}
-                        aria-label="সার্চ মুছুন"
-                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+              !activePartner ? (
+                /* VIEW 1: INBOX MEMBER LIST + MESSAGE REQUESTS */
+                <div className="space-y-4">
+                  {/* Search Member Bar */}
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-xs">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={inboxSearch}
+                        onChange={(e) => setInboxSearch(e.target.value)}
+                        placeholder="সদস্য নং (যেমন CKS-101) বা নাম দিয়ে সার্চ করে মেসেজ দিন..."
+                        aria-label="সদস্য সার্চ করুন"
+                        className="w-full pl-10 pr-10 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                      />
+                      {inboxSearch ? (
+                        <button
+                          type="button"
+                          onClick={() => setInboxSearch('')}
+                          aria-label="সার্চ মুছুন"
+                          className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {inboxSearch.trim() ? (
+                      inboxSearchResults.length === 0 ? (
+                        <p className="text-xs text-slate-500 px-1">
+                          “{inboxSearch}” দিয়ে কোনো সদস্য পাওয়া যায়নি।
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                          {inboxSearchResults.map((candidate) => (
+                            <button
+                              key={candidate.id}
+                              type="button"
+                              onClick={() => {
+                                setInboxSearch('');
+                                void openPartnerConversation({
+                                  id: candidate.id,
+                                  memberNo: candidate.memberNo,
+                                  name: candidate.name,
+                                  profession: candidate.profession,
+                                  area: candidate.area,
+                                  photoUrl: candidate.photoVisible ? candidate.photoUrl : undefined,
+                                  photoVisible: candidate.photoVisible,
+                                  username: candidate.username,
+                                });
+                              }}
+                              className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-blue-50 hover:border-blue-300 text-left transition-colors cursor-pointer"
+                            >
+                              {candidate.photoVisible && candidate.photoUrl ? (
+                                <ResilientImage
+                                  src={candidate.photoUrl}
+                                  alt={candidate.name}
+                                  className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
+                                  {getInitials(candidate.name)}
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-bold text-slate-900 truncate">
+                                  {candidate.name}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                                  {candidate.memberNo} · {candidate.area}
+                                </p>
+                              </div>
+                              <span className="text-[11px] font-semibold text-blue-700 shrink-0">
+                                মেসেজ →
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )
                     ) : null}
                   </div>
 
-                  {inboxSearch.trim() ? (
-                    inboxSearchResults.length === 0 ? (
-                      <p className="text-xs text-slate-500 px-1">
-                        “{inboxSearch}” দিয়ে কোনো সদস্য পাওয়া যায়নি।
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
-                        {inboxSearchResults.map((candidate) => (
-                          <button
-                            key={candidate.id}
-                            type="button"
-                            onClick={() => {
-                              setInboxSearch('');
-                              void openPartnerConversation({
-                                id: candidate.id,
-                                memberNo: candidate.memberNo,
-                                name: candidate.name,
-                                profession: candidate.profession,
-                                area: candidate.area,
-                                photoUrl: candidate.photoVisible ? candidate.photoUrl : undefined,
-                                photoVisible: candidate.photoVisible,
-                                username: candidate.username,
-                              });
-                            }}
-                            className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-blue-50 hover:border-blue-300 text-left transition-colors cursor-pointer"
-                          >
-                            {candidate.photoVisible && candidate.photoUrl ? (
-                              <ResilientImage
-                                src={candidate.photoUrl}
-                                alt={candidate.name}
-                                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-                              />
-                            ) : (
-                              <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
-                                {getInitials(candidate.name)}
-                              </div>
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-bold text-slate-900 truncate">
-                                {candidate.name}
-                              </p>
-                              <p className="text-[11px] text-slate-500 truncate tabular-nums">
-                                {candidate.memberNo} · {candidate.area}
-                              </p>
-                            </div>
-                            <span className="text-[11px] font-semibold text-blue-700 shrink-0">
-                              মেসেজ →
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )
-                  ) : null}
-                </div>
+                  {/* Messenger Conversations & Requests Card */}
+                  <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+                    {/* Messenger Tabs */}
+                    <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50/70">
+                      <button
+                        type="button"
+                        onClick={() => setInboxTab('chats')}
+                        className={`py-3 px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors cursor-pointer ${
+                          inboxTab === 'chats'
+                            ? 'border-blue-700 text-blue-700 bg-white'
+                            : 'border-transparent text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <span>চ্যাটসমূহ</span>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 tabular-nums">
+                          {toBnDigits(chatThreads.length)}
+                        </span>
+                        {inboxUnread > 0 ? (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-700 text-white tabular-nums">
+                            {toBnDigits(inboxUnread)}
+                          </span>
+                        ) : null}
+                      </button>
 
-                {/* 2-Column Inbox Conversations + Chat Pane */}
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-                  {/* Threads List */}
-                  <div className="md:col-span-5 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col shadow-xs min-h-[380px] max-h-[540px]">
-                    <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-800">কথোপকথন তালিকা</span>
-                      <span className="text-[11px] text-slate-500 tabular-nums">
-                        {toBnDigits(inboxThreads.length)} জন
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setInboxTab('requests')}
+                        className={`py-3 px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors cursor-pointer ${
+                          inboxTab === 'requests'
+                            ? 'border-amber-600 text-amber-700 bg-white'
+                            : 'border-transparent text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <span>মেসেজ রিকোয়েস্ট</span>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 tabular-nums">
+                          {toBnDigits(requestThreads.length)}
+                        </span>
+                        {pendingRequestCount > 0 ? (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-600 text-white tabular-nums">
+                            {toBnDigits(pendingRequestCount)} নতুন
+                          </span>
+                        ) : null}
+                      </button>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+                    {/* Active Tab List */}
+                    <div className="divide-y divide-slate-100 min-h-[340px] max-h-[540px] overflow-y-auto">
                       {inboxLoading && inboxThreads.length === 0 ? (
-                        <div className="p-8 text-center text-xs text-slate-500">লোড হচ্ছে...</div>
-                      ) : inboxThreads.length === 0 ? (
-                        <div className="p-8 text-center space-y-2">
-                          <MessageSquare className="w-8 h-8 text-slate-300 mx-auto" />
-                          <p className="text-sm font-semibold text-slate-800">কোনো কথোপকথন নেই</p>
-                          <p className="text-xs text-slate-500 leading-relaxed">
-                            উপরের সার্চ বারে যেকোনো সদস্যের নাম বা সদস্য নম্বর লিখে সার্চ করে প্রথম মেসেজ পাঠান।
-                          </p>
-                        </div>
-                      ) : (
-                        inboxThreads.map((t) => {
-                          const isSelected = activePartner?.id === t.partner.id;
-                          return (
+                        <div className="p-10 text-center text-xs text-slate-500">লোড হচ্ছে...</div>
+                      ) : inboxTab === 'chats' ? (
+                        chatThreads.length === 0 ? (
+                          <div className="p-10 text-center space-y-2">
+                            <MessageSquare className="w-9 h-9 text-slate-300 mx-auto" />
+                            <p className="text-sm font-semibold text-slate-800">
+                              এখনো কোনো যুক্ত কথোপকথন নেই
+                            </p>
+                            <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                              {pendingRequestCount > 0
+                                ? `আপনার ${toBnDigits(pendingRequestCount)} টি নতুন মেসেজ রিকোয়েস্ট আছে — উপরের “মেসেজ রিকোয়েস্ট” ট্যাবে গিয়ে এক্সেপ্ট করুন। অথবা সার্চ বারে অন্য সদস্যকে মেসেজ দিন।`
+                                : 'উপরের সার্চ বারে যেকোনো সদস্যের নাম বা সদস্য নম্বর লিখে সার্চ করে প্রথম মেসেজ পাঠান।'}
+                            </p>
+                          </div>
+                        ) : (
+                          chatThreads.map((t) => (
                             <button
                               key={t.partner.id}
                               type="button"
                               onClick={() => void openPartnerConversation(t.partner)}
-                              className={`w-full px-4 py-3 flex items-start gap-3 text-left transition-colors cursor-pointer ${
-                                isSelected ? 'bg-blue-50/90' : 'hover:bg-slate-50'
-                              }`}
+                              className="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-blue-50/60 transition-colors cursor-pointer"
                             >
                               {t.partner.photoVisible && t.partner.photoUrl ? (
                                 <ResilientImage
                                   src={t.partner.photoUrl}
                                   alt={t.partner.name}
-                                  className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                                  className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
                                 />
                               ) : (
-                                <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
+                                <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-700 font-bold text-sm flex items-center justify-center shrink-0">
                                   {getInitials(t.partner.name)}
                                 </div>
                               )}
                               <div className="min-w-0 flex-1 space-y-0.5">
                                 <div className="flex items-center justify-between gap-2">
-                                  <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                                  <p className="text-sm font-bold text-slate-900 truncate">
                                     {t.partner.name}
                                   </p>
                                   <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
@@ -1244,143 +1434,320 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                   </span>
                                 </div>
                                 <div className="flex items-center justify-between gap-2">
-                                  <p className="text-xs text-slate-600 truncate">
+                                  <p
+                                    className={`text-xs truncate ${
+                                      t.unreadCount > 0
+                                        ? 'font-semibold text-slate-900'
+                                        : 'text-slate-600'
+                                    }`}
+                                  >
                                     {t.lastSenderId === member.id ? 'আপনি: ' : ''}
                                     {t.lastMessage}
                                   </p>
                                   {t.unreadCount > 0 ? (
-                                    <span className="text-[11px] font-bold text-blue-700 tabular-nums shrink-0">
-                                      {toBnDigits(t.unreadCount)} নতুন
+                                    <span className="px-2 py-0.5 rounded-full bg-blue-700 text-white text-[10px] font-bold tabular-nums shrink-0">
+                                      {toBnDigits(t.unreadCount)}
                                     </span>
                                   ) : null}
                                 </div>
                                 <p className="text-[11px] text-slate-400 tabular-nums">
                                   {t.partner.memberNo}
+                                  {t.partner.area ? ` · ${t.partner.area}` : ''}
                                 </p>
                               </div>
                             </button>
+                          ))
+                        )
+                      ) : requestThreads.length === 0 ? (
+                        <div className="p-10 text-center space-y-2">
+                          <MessageCircle className="w-9 h-9 text-slate-300 mx-auto" />
+                          <p className="text-sm font-semibold text-slate-800">
+                            কোনো মেসেজ রিকোয়েস্ট নেই
+                          </p>
+                          <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                            নতুন কোনো সদস্য আপনাকে প্রথম মেসেজ পাঠালে এখানে দেখতে পাবেন — এক্সেপ্ট করলে কথা বলতে ও অডিও কল করতে পারবেন।
+                          </p>
+                        </div>
+                      ) : (
+                        requestThreads.map((t) => {
+                          const isIncomingPending =
+                            t.requestStatus === 'pending' && t.recipientId === member.id;
+                          const isOutgoingPending =
+                            t.requestStatus === 'pending' && t.initiatorId === member.id;
+                          const isRejected = t.requestStatus === 'rejected';
+                          return (
+                            <div
+                              key={t.partner.id}
+                              onClick={() => void openPartnerConversation(t.partner)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  void openPartnerConversation(t.partner);
+                                }
+                              }}
+                              className="w-full px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 hover:bg-amber-50/40 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                                {t.partner.photoVisible && t.partner.photoUrl ? (
+                                  <ResilientImage
+                                    src={t.partner.photoUrl}
+                                    alt={t.partner.name}
+                                    className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-800 font-bold text-sm flex items-center justify-center shrink-0">
+                                    {getInitials(t.partner.name)}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-sm font-bold text-slate-900 truncate">
+                                      {t.partner.name}
+                                    </p>
+                                    {isIncomingPending ? (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                                        নতুন রিকোয়েস্ট
+                                      </span>
+                                    ) : isOutgoingPending ? (
+                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
+                                        অপেক্ষমাণ
+                                      </span>
+                                    ) : isRejected ? (
+                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-700">
+                                        রিজেক্ট করা হয়েছে
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <p className="text-xs text-slate-600 truncate">
+                                    {t.lastSenderId === member.id ? 'আপনি: ' : ''}
+                                    {t.lastMessage}
+                                  </p>
+                                  <p className="text-[11px] text-slate-400 tabular-nums">
+                                    {t.partner.memberNo} · {formatBnTime(t.lastCreatedAt)}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {isIncomingPending ? (
+                                <div
+                                  className="flex items-center gap-2 shrink-0"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={requestActionBusy}
+                                    onClick={() => void handleDmRequestAction(t.partner.id, 'accept')}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-60 cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>এক্সেপ্ট</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={requestActionBusy}
+                                    onClick={() => void handleDmRequestAction(t.partner.id, 'reject')}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg disabled:opacity-60 cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>রিজেক্ট</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-xs font-semibold text-blue-700 shrink-0">
+                                  খুলুন →
+                                </span>
+                              )}
+                            </div>
                           );
                         })
                       )}
                     </div>
                   </div>
+                </div>
+              ) : (
+                /* VIEW 2: FULL-WIDTH MESSENGER CONVERSATION SCREEN WITH TOP BACK BUTTON & AUDIO CALL */
+                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col shadow-xs min-h-[480px] max-h-[640px]">
+                  {/* Messenger Conversation Top Bar */}
+                  <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 bg-slate-50/90 flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePartner(null);
+                          setConversationMessages([]);
+                          setDmText('');
+                        }}
+                        aria-label="ইনবক্স তালিকায় ফিরে যান"
+                        className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-bold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>ব্যাক</span>
+                      </button>
 
-                  {/* Active Chat Window */}
-                  <div className="md:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col shadow-xs min-h-[420px] max-h-[540px]">
-                    {!activePartner ? (
-                      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
-                        <MessageSquare className="w-10 h-10 text-slate-300" />
-                        <p className="text-sm font-bold text-slate-800">
-                          সদস্য নির্বাচন করুন
+                      {activePartner.photoVisible && activePartner.photoUrl ? (
+                        <ResilientImage
+                          src={activePartner.photoUrl}
+                          alt={activePartner.name}
+                          className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
+                          {getInitials(activePartner.name)}
+                        </div>
+                      )}
+
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-900 truncate">
+                          {activePartner.name}
                         </p>
-                        <p className="text-xs text-slate-500 max-w-xs">
-                          বাম পাশের তালিকা থেকে একজন সদস্যকে নির্বাচন করুন অথবা উপরে নাম/সদস্য নম্বর দিয়ে সার্চ করুন।
+                        <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                          {activePartner.memberNo}
+                          {conversationState.requestStatus === 'accepted'
+                            ? ' · যুক্ত আছেন'
+                            : conversationState.requestStatus === 'pending'
+                              ? ' · মেসেজ রিকোয়েস্ট'
+                              : conversationState.requestStatus === 'rejected'
+                                ? ' · রিজেক্ট করা হয়েছে'
+                                : activePartner.area
+                                  ? ` · ${activePartner.area}`
+                                  : ''}
                         </p>
                       </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {conversationState.canCall ? (
+                        <button
+                          type="button"
+                          onClick={() => startMemberAudioCall(activePartner)}
+                          aria-label={`${activePartner.name}-কে অডিও কল দিন`}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs cursor-pointer"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>অডিও কল</span>
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(`/member/${activePartner.username || activePartner.id}`)
+                        }
+                        className="px-2.5 py-2 min-h-[38px] text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                      >
+                        প্রোফাইল
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Chat Messages Feed */}
+                  <div
+                    ref={chatScrollRef}
+                    className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40"
+                  >
+                    {conversationLoading && conversationMessages.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-slate-500">
+                        মেসেজ লোড হচ্ছে...
+                      </div>
+                    ) : conversationMessages.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                        {activePartner.name}-কে আপনার প্রথম মেসেজ পাঠান। তিনি আপনার রিকোয়েস্ট এক্সেপ্ট করলে নিয়মিত চ্যাট ও অডিও কল করতে পারবেন।
+                      </div>
                     ) : (
-                      <>
-                        {/* Chat Partner Header */}
-                        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            {activePartner.photoVisible && activePartner.photoUrl ? (
-                              <ResilientImage
-                                src={activePartner.photoUrl}
-                                alt={activePartner.name}
-                                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-                              />
-                            ) : (
-                              <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
-                                {getInitials(activePartner.name)}
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <p className="text-sm font-bold text-slate-900 truncate">
-                                {activePartner.name}
-                              </p>
-                              <p className="text-[11px] text-slate-500 truncate tabular-nums">
-                                সদস্য নং: {activePartner.memberNo}
-                                {activePartner.area ? ` · ${activePartner.area}` : ''}
-                              </p>
+                      conversationMessages.map((msg) => {
+                        const isMine = msg.fromMemberId === member.id;
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                          >
+                            <div
+                              className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
+                                isMine
+                                  ? 'bg-blue-700 text-white rounded-br-sm'
+                                  : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-2xs'
+                              }`}
+                            >
+                              {msg.text}
                             </div>
+                            <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
+                              {formatBnTime(msg.createdAt)}
+                            </span>
                           </div>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigate(`/member/${activePartner.username || activePartner.id}`)
-                            }
-                            className="px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg shrink-0 cursor-pointer"
-                          >
-                            প্রোফাইল
-                          </button>
-                        </div>
-
-                        {/* Chat Messages */}
-                        <div
-                          ref={chatScrollRef}
-                          className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40"
-                        >
-                          {conversationLoading && conversationMessages.length === 0 ? (
-                            <div className="py-10 text-center text-xs text-slate-500">
-                              মেসেজ লোড হচ্ছে...
-                            </div>
-                          ) : conversationMessages.length === 0 ? (
-                            <div className="py-10 text-center text-xs text-slate-500">
-                              {activePartner.name}-কে আপনার প্রথম মেসেজ পাঠান।
-                            </div>
-                          ) : (
-                            conversationMessages.map((msg) => {
-                              const isMine = msg.fromMemberId === member.id;
-                              return (
-                                <div
-                                  key={msg.id}
-                                  className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                                >
-                                  <div
-                                    className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
-                                      isMine
-                                        ? 'bg-blue-700 text-white rounded-br-sm'
-                                        : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
-                                    }`}
-                                  >
-                                    {msg.text}
-                                  </div>
-                                  <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
-                                    {formatBnTime(msg.createdAt)}
-                                  </span>
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-
-                        {/* Message Composer */}
-                        <form
-                          onSubmit={handleSendDm}
-                          className="p-3 border-t border-slate-200 bg-white flex items-center gap-2"
-                        >
-                          <input
-                            type="text"
-                            maxLength={1500}
-                            value={dmText}
-                            onChange={(e) => setDmText(e.target.value)}
-                            placeholder={`${activePartner.name}-কে মেসেজ লিখুন...`}
-                            className="flex-1 px-3.5 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
-                          />
-                          <button
-                            type="submit"
-                            disabled={dmSending || !dmText.trim()}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50 shrink-0 cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>{dmSending ? '...' : 'পাঠান'}</span>
-                          </button>
-                        </form>
-                      </>
+                        );
+                      })
                     )}
                   </div>
+
+                  {/* Bottom Bar: Accept/Reject Request OR Locked Notice OR Messenger Composer */}
+                  {conversationState.requestStatus === 'pending' &&
+                  conversationState.recipientId === member.id ? (
+                    <div className="p-4 border-t border-amber-200 bg-amber-50/90 space-y-3">
+                      <p className="text-xs sm:text-sm font-semibold text-amber-950 text-center">
+                        {activePartner.name} আপনাকে একটি মেসেজ রিকোয়েস্ট পাঠিয়েছেন। কথোপকথন ও অডিও কল চালু করতে এক্সেপ্ট করুন।
+                      </p>
+                      <div className="flex items-center justify-center gap-3">
+                        <button
+                          type="button"
+                          disabled={requestActionBusy}
+                          onClick={() => void handleDmRequestAction(activePartner.id, 'reject')}
+                          className="flex-1 max-w-[160px] inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] text-xs font-semibold text-red-700 bg-white border border-red-300 hover:bg-red-50 rounded-xl disabled:opacity-60 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                          <span>রিজেক্ট করুন</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={requestActionBusy}
+                          onClick={() => void handleDmRequestAction(activePartner.id, 'accept')}
+                          className="flex-1 max-w-[180px] inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl disabled:opacity-60 cursor-pointer"
+                        >
+                          <Check className="w-4 h-4" />
+                          <span>এক্সেপ্ট করুন</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : conversationState.requestStatus === 'rejected' ? (
+                    <div className="p-4 border-t border-red-200 bg-red-50/80 text-center text-xs sm:text-sm font-medium text-red-800">
+                      এই মেসেজ রিকোয়েস্টটি রিজেক্ট করা হয়েছে — তাই আর কথোপকথন বা অডিও কল করা যাবে না।
+                    </div>
+                  ) : (
+                    <div className="border-t border-slate-200 bg-white">
+                      {conversationState.requestStatus === 'none' ? (
+                        <div className="px-4 py-2 bg-blue-50/70 border-b border-blue-100 text-[11px] text-blue-800">
+                          প্রথম মেসেজটি {activePartner.name}-এর “মেসেজ রিকোয়েস্ট”-এ যাবে; তিনি এক্সেপ্ট করলে অডিও কলও করতে পারবেন।
+                        </div>
+                      ) : conversationState.requestStatus === 'pending' &&
+                        conversationState.initiatorId === member.id ? (
+                        <div className="px-4 py-2 bg-amber-50/70 border-b border-amber-100 text-[11px] text-amber-900">
+                          মেসেজ রিকোয়েস্ট পাঠানো হয়েছে — {activePartner.name} এক্সেপ্ট করলে অডিও কল করতে পারবেন।
+                        </div>
+                      ) : null}
+
+                      <form onSubmit={handleSendDm} className="p-3 flex items-center gap-2">
+                        <input
+                          type="text"
+                          maxLength={1500}
+                          value={dmText}
+                          onChange={(e) => setDmText(e.target.value)}
+                          placeholder={`${activePartner.name}-কে মেসেজ লিখুন...`}
+                          className="flex-1 px-3.5 py-2.5 min-h-[42px] text-sm border border-slate-300 rounded-full focus:border-blue-700 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={dmSending || !dmText.trim()}
+                          className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-full disabled:opacity-50 shrink-0 cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{dmSending ? '...' : 'পাঠান'}</span>
+                        </button>
+                      </form>
+                    </div>
+                  )}
                 </div>
-              </div>
+              )
             ) : null}
 
             {/* 2. LETTERS ("চিঠি ও উত্তর") WORKSPACE */}

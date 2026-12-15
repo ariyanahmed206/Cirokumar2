@@ -5,6 +5,7 @@ import {
   Member,
   MemberCredentialUpdatePayload,
   MemberDirectMessage,
+  MemberDmRequestStatus,
   MemberEditProposal,
   MemberEditRequest,
   MemberInboxPartner,
@@ -193,18 +194,44 @@ interface StoreContextValue {
     ok: boolean;
     threads: MemberInboxThread[];
     totalUnread: number;
+    pendingRequestCount: number;
     error?: string;
   }>;
   fetchMemberConversation: (partnerId: string) => Promise<{
     ok: boolean;
     partner?: MemberInboxPartner;
     messages: MemberDirectMessage[];
+    requestStatus?: MemberDmRequestStatus;
+    initiatorId?: string;
+    recipientId?: string;
+    canChat?: boolean;
+    canCall?: boolean;
     error?: string;
   }>;
   sendMemberDirectMessage: (
     toMemberId: string,
     text: string,
-  ) => Promise<{ ok: boolean; message?: MemberDirectMessage; error?: string }>;
+  ) => Promise<{
+    ok: boolean;
+    message?: MemberDirectMessage;
+    requestStatus?: MemberDmRequestStatus;
+    initiatorId?: string;
+    recipientId?: string;
+    canChat?: boolean;
+    canCall?: boolean;
+    error?: string;
+  }>;
+  respondMemberDmRequest: (
+    partnerId: string,
+    action: 'accept' | 'reject',
+  ) => Promise<{
+    ok: boolean;
+    requestStatus?: MemberDmRequestStatus;
+    canChat?: boolean;
+    canCall?: boolean;
+    error?: string;
+  }>;
+  startMemberAudioCall: (partner: MemberInboxPartner) => void;
   sendPublicMemberLetter: (
     memberId: string,
     senderName: string,
@@ -2340,10 +2367,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     ok: boolean;
     threads: MemberInboxThread[];
     totalUnread: number;
+    pendingRequestCount: number;
     error?: string;
   }> => {
     if (!currentMemberAuth || !isCloudSynced) {
-      return { ok: false, threads: [], totalUnread: 0 };
+      return { ok: false, threads: [], totalUnread: 0, pendingRequestCount: 0 };
     }
     const res = await fetch('/api/member-messages/threads', {
       headers: memberAuthHeaders(),
@@ -2352,12 +2380,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok || !body.ok) {
-      return { ok: false, threads: [], totalUnread: 0, error: body.error || 'ইনবক্স লোড করা যায়নি' };
+      return {
+        ok: false,
+        threads: [],
+        totalUnread: 0,
+        pendingRequestCount: 0,
+        error: body.error || 'ইনবক্স লোড করা যায়নি',
+      };
     }
     return {
       ok: true,
       threads: (body.threads || []) as MemberInboxThread[],
       totalUnread: Number(body.totalUnread || 0),
+      pendingRequestCount: Number(body.pendingRequestCount || 0),
     };
   }, [currentMemberAuth, isCloudSynced, memberAuthHeaders]);
 
@@ -2368,6 +2403,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       ok: boolean;
       partner?: MemberInboxPartner;
       messages: MemberDirectMessage[];
+      requestStatus?: MemberDmRequestStatus;
+      initiatorId?: string;
+      recipientId?: string;
+      canChat?: boolean;
+      canCall?: boolean;
       error?: string;
     }> => {
       if (!currentMemberAuth || !isCloudSynced) {
@@ -2386,6 +2426,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ok: true,
         partner: body.partner as MemberInboxPartner | undefined,
         messages: (body.messages || []) as MemberDirectMessage[],
+        requestStatus: body.requestStatus as MemberDmRequestStatus | undefined,
+        initiatorId: body.initiatorId as string | undefined,
+        recipientId: body.recipientId as string | undefined,
+        canChat: typeof body.canChat === 'boolean' ? body.canChat : true,
+        canCall: typeof body.canCall === 'boolean' ? body.canCall : false,
       };
     },
     [currentMemberAuth, isCloudSynced, memberAuthHeaders],
@@ -2395,7 +2440,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (
       toMemberId: string,
       text: string,
-    ): Promise<{ ok: boolean; message?: MemberDirectMessage; error?: string }> => {
+    ): Promise<{
+      ok: boolean;
+      message?: MemberDirectMessage;
+      requestStatus?: MemberDmRequestStatus;
+      initiatorId?: string;
+      recipientId?: string;
+      canChat?: boolean;
+      canCall?: boolean;
+      error?: string;
+    }> => {
       if (!currentMemberAuth) {
         return { ok: false, error: 'অনুগ্রহ করে প্রথমে সদস্য লগইন করুন' };
       }
@@ -2412,10 +2466,60 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok || !body.ok) {
         return { ok: false, error: body.error || 'মেসেজ পাঠানো যায়নি' };
       }
-      return { ok: true, message: body.message as MemberDirectMessage };
+      return {
+        ok: true,
+        message: body.message as MemberDirectMessage,
+        requestStatus: body.requestStatus as MemberDmRequestStatus | undefined,
+        initiatorId: body.initiatorId as string | undefined,
+        recipientId: body.recipientId as string | undefined,
+        canChat: typeof body.canChat === 'boolean' ? body.canChat : true,
+        canCall: typeof body.canCall === 'boolean' ? body.canCall : false,
+      };
     },
     [currentMemberAuth, isCloudSynced, memberAuthHeaders],
   );
+
+  const respondMemberDmRequest = useCallback(
+    async (
+      partnerId: string,
+      action: 'accept' | 'reject',
+    ): Promise<{
+      ok: boolean;
+      requestStatus?: MemberDmRequestStatus;
+      canChat?: boolean;
+      canCall?: boolean;
+      error?: string;
+    }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, error: 'লগইন বা ক্লাউড সংযোগ নেই' };
+      }
+      const res = await fetch('/api/member-messages/request-action', {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ partnerId, action }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'রিকোয়েস্ট আপডেট করা যায়নি' };
+      }
+      return {
+        ok: true,
+        requestStatus: body.requestStatus as MemberDmRequestStatus | undefined,
+        canChat: Boolean(body.canChat),
+        canCall: Boolean(body.canCall),
+      };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const startMemberAudioCall = useCallback((partner: MemberInboxPartner) => {
+    window.dispatchEvent(
+      new CustomEvent('cksb:start-member-call', {
+        detail: { partner },
+      }),
+    );
+  }, []);
 
   const sendPublicMemberLetter = useCallback(
     async (
@@ -2543,6 +2647,67 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }),
     );
   }, []);
+
+  // Real-time WebSocket connection for logged-in member (DM & Audio Call events)
+  useEffect(() => {
+    if (!currentMemberAuth?.id || !isCloudSynced || typeof WebSocket === 'undefined') return;
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let failCount = 0;
+
+    const connect = () => {
+      if (disposed) return;
+      try {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${window.location.host}/ws/member`);
+        ws.onopen = () => {
+          failCount = 0;
+          if (memberTokenRef.current && ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'auth', token: memberTokenRef.current }));
+          }
+        };
+        ws.onmessage = (evt) => {
+          try {
+            const parsed = JSON.parse(String(evt.data || '')) as {
+              event?: string;
+              payload?: unknown;
+            };
+            if (parsed?.event) {
+              window.dispatchEvent(new CustomEvent('cksb:member-ws', { detail: parsed }));
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+        ws.onclose = () => {
+          if (disposed) return;
+          failCount += 1;
+          // Stop aggressive retries if hosted behind serverless without WS support (HTTP polling handles it)
+          if (failCount <= 4) {
+            const delay = Math.min(15_000, 2000 * failCount);
+            reconnectTimer = window.setTimeout(connect, delay);
+          }
+        };
+        ws.onerror = () => {
+          // handled silently by onclose + HTTP polling fallback
+        };
+      } catch {
+        // ignore unsupported environment
+      }
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [currentMemberAuth?.id, isCloudSynced]);
 
   const changeAdminPassword = useCallback(
     async (currentPassword: string, newPassword: string) => {
@@ -3090,6 +3255,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       fetchMemberInboxThreads,
       fetchMemberConversation,
       sendMemberDirectMessage,
+      respondMemberDmRequest,
+      startMemberAudioCall,
       sendPublicMemberLetter,
       fetchMemberLetters,
       replyToMemberLetter,
@@ -3177,6 +3344,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       fetchMemberInboxThreads,
       fetchMemberConversation,
       sendMemberDirectMessage,
+      respondMemberDmRequest,
+      startMemberAudioCall,
       sendPublicMemberLetter,
       fetchMemberLetters,
       replyToMemberLetter,

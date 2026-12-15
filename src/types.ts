@@ -45,12 +45,42 @@ export interface MemberInboxPartner {
   username?: string;
 }
 
+export type MemberDmRequestStatus = 'none' | 'pending' | 'accepted' | 'rejected';
+
 export interface MemberInboxThread {
   partner: MemberInboxPartner;
   lastMessage: string;
   lastSenderId: string;
   lastCreatedAt: string;
   unreadCount: number;
+  requestStatus: MemberDmRequestStatus;
+  initiatorId?: string;
+  recipientId?: string;
+  canChat: boolean;
+  canCall: boolean;
+}
+
+export type MemberCallStatus = 'ringing' | 'active' | 'rejected' | 'ended';
+
+export interface MemberAudioCallSession {
+  id: string;
+  threadKey: string;
+  callerId: string;
+  callerMemberNo: string;
+  callerName: string;
+  callerPhotoUrl?: string;
+  calleeId: string;
+  calleeMemberNo: string;
+  calleeName: string;
+  calleePhotoUrl?: string;
+  status: MemberCallStatus;
+  offerSdp?: string;
+  answerSdp?: string;
+  callerCandidates: string[];
+  calleeCandidates: string[];
+  createdAt: string;
+  updatedAt: string;
+  endedReason?: string;
 }
 
 export type LetterDesignId =

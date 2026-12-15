@@ -1,12 +1,14 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as webPush from 'web-push';
 import nodemailer from 'nodemailer';
+import { WebSocketServer, type WebSocket } from 'ws';
 import {
   type BootstrapDeltaResponse,
   type CollectionDelta,
@@ -1294,6 +1296,14 @@ interface LiveChatThreadMeta {
   visitorMemberNo?: string;
 }
 
+interface StoredDmThreadState {
+  status: 'pending' | 'accepted' | 'rejected';
+  initiatorId: string;
+  recipientId: string;
+  updatedAt: string;
+  actedBy?: string;
+}
+
 interface StoredSiteExtras {
   slogans?: string[];
   constitution?: string;
@@ -1305,6 +1315,7 @@ interface StoredSiteExtras {
   memberAuthVersions?: Record<string, number>;
   memberPinResets?: Record<string, MemberPinResetRecord>;
   liveChatThreadMeta?: Record<string, LiveChatThreadMeta>;
+  memberDmThreadStates?: Record<string, StoredDmThreadState>;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -4008,7 +4019,7 @@ app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req
     .not(
       'entity_type',
       'in',
-      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra")',
+      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra","member_dm_message","member_audio_call")',
     )
     .order('created_at', { ascending: false })
     .limit(200);
@@ -8124,13 +8135,58 @@ function toInboxPartner(
   };
 }
 
+function resolveEffectiveDmState(
+  saved: StoredDmThreadState | undefined,
+  messages: StoredMemberDm[],
+): StoredDmThreadState | null {
+  if (saved) return saved;
+  if (!messages.length) return null;
+  const sorted = [...messages].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  );
+  const first = sorted[0];
+  const senders = new Set(sorted.map((m) => String(m.fromMemberId)));
+  if (senders.size >= 2) {
+    return {
+      status: 'accepted',
+      initiatorId: String(first.fromMemberId),
+      recipientId: String(first.toMemberId),
+      updatedAt: String(sorted[sorted.length - 1].createdAt),
+    };
+  }
+  return {
+    status: 'pending',
+    initiatorId: String(first.fromMemberId),
+    recipientId: String(first.toMemberId),
+    updatedAt: String(sorted[sorted.length - 1].createdAt),
+  };
+}
+
+// --- Real-Time WebSocket Hub for Logged-In Members (DM & WebRTC Audio Calls) ---
+const memberWsClients = new Map<string, Set<WebSocket>>();
+
+function pushToMemberWs(memberId: string, event: string, payload: unknown): void {
+  const sockets = memberWsClients.get(String(memberId));
+  if (!sockets || sockets.size === 0) return;
+  const serialized = JSON.stringify({ event, payload });
+  for (const ws of sockets) {
+    if (ws.readyState === 1 /* OPEN */) {
+      try {
+        ws.send(serialized);
+      } catch {
+        // ignore closed socket error
+      }
+    }
+  }
+}
+
 app.get('/api/member-messages/threads', requireSupabase, requireMember, async (req, res) => {
   const session = res.locals.memberSession as NonNullable<
     Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
   >;
   const me = String(session.memberRow.id);
 
-  const [{ data: rows, error }, { byId, usernames }] = await Promise.all([
+  const [{ data: rows, error }, { byId, usernames }, extras] = await Promise.all([
     supabase!
       .from('moderator_activities')
       .select('id, entity_id, after_data, created_at')
@@ -8138,6 +8194,7 @@ app.get('/api/member-messages/threads', requireSupabase, requireMember, async (r
       .order('created_at', { ascending: false })
       .limit(2000),
     loadMembersLookupMap(),
+    loadSiteExtras(),
   ]);
 
   if (error) {
@@ -8147,43 +8204,89 @@ app.get('/api/member-messages/threads', requireSupabase, requireMember, async (r
 
   const threadMap = new Map<
     string,
-    { partnerId: string; lastMessage: string; lastSenderId: string; lastCreatedAt: string; unreadCount: number }
+    {
+      partnerId: string;
+      pair: string;
+      lastMessage: string;
+      lastSenderId: string;
+      lastCreatedAt: string;
+      unreadCount: number;
+      msgs: StoredMemberDm[];
+    }
   >();
 
-  let totalUnread = 0;
   for (const r of rows || []) {
     const d = r?.after_data as StoredMemberDm | undefined;
     if (!d || (d.fromMemberId !== me && d.toMemberId !== me)) continue;
     const partnerId = d.fromMemberId === me ? d.toMemberId : d.fromMemberId;
     if (!partnerId || partnerId === me) continue;
+    const pair = dmPairKey(me, partnerId);
     const isUnreadForMe = d.toMemberId === me && !d.readAt;
-    if (isUnreadForMe) totalUnread += 1;
 
     const existing = threadMap.get(partnerId);
     if (!existing) {
       threadMap.set(partnerId, {
         partnerId,
+        pair,
         lastMessage: String(d.text || ''),
         lastSenderId: String(d.fromMemberId),
         lastCreatedAt: String(d.createdAt || r.created_at),
         unreadCount: isUnreadForMe ? 1 : 0,
+        msgs: [d],
       });
-    } else if (isUnreadForMe) {
-      existing.unreadCount += 1;
+    } else {
+      existing.msgs.push(d);
+      if (isUnreadForMe) {
+        existing.unreadCount += 1;
+      }
     }
   }
 
-  const threads = Array.from(threadMap.values())
-    .sort((a, b) => new Date(b.lastCreatedAt).getTime() - new Date(a.lastCreatedAt).getTime())
-    .map((t) => ({
-      partner: toInboxPartner(byId.get(t.partnerId), t.partnerId, usernames),
-      lastMessage: t.lastMessage,
-      lastSenderId: t.lastSenderId,
-      lastCreatedAt: t.lastCreatedAt,
-      unreadCount: t.unreadCount,
-    }));
+  let totalUnread = 0;
+  let pendingRequestCount = 0;
+  const savedStates = extras.memberDmThreadStates || {};
 
-  res.json({ ok: true, threads, totalUnread });
+  const threads = Array.from(threadMap.values())
+    .map((t) => {
+      const effectiveState = resolveEffectiveDmState(savedStates[t.pair], t.msgs);
+      const requestStatus = effectiveState ? effectiveState.status : ('none' as const);
+      const initiatorId = effectiveState?.initiatorId;
+      const recipientId = effectiveState?.recipientId;
+      const isIncomingPending = requestStatus === 'pending' && recipientId === me;
+
+      // Rejected threads should not stay in recipient's inbox/requests list
+      if (requestStatus === 'rejected' && recipientId === me) {
+        return null;
+      }
+
+      if (requestStatus === 'accepted') {
+        totalUnread += t.unreadCount;
+      }
+      if (isIncomingPending) {
+        pendingRequestCount += 1;
+      }
+
+      const canChat =
+        requestStatus === 'accepted' || (requestStatus === 'pending' && initiatorId === me);
+      const canCall = requestStatus === 'accepted';
+
+      return {
+        partner: toInboxPartner(byId.get(t.partnerId), t.partnerId, usernames),
+        lastMessage: t.lastMessage,
+        lastSenderId: t.lastSenderId,
+        lastCreatedAt: t.lastCreatedAt,
+        unreadCount: t.unreadCount,
+        requestStatus,
+        initiatorId,
+        recipientId,
+        canChat,
+        canCall,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => new Date(b.lastCreatedAt).getTime() - new Date(a.lastCreatedAt).getTime());
+
+  res.json({ ok: true, threads, totalUnread, pendingRequestCount });
 });
 
 app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, async (req, res) => {
@@ -8225,11 +8328,13 @@ app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, 
 
   const nowIso = new Date().toISOString();
   const messages: any[] = [];
+  const rawStoredDms: StoredMemberDm[] = [];
   const toMarkRead: Array<{ id: string; nextData: StoredMemberDm }> = [];
 
   for (const r of rows || []) {
     const d = r?.after_data as StoredMemberDm | undefined;
     if (!d) continue;
+    rawStoredDms.push(d);
     let readAt = d.readAt || null;
     if (d.toMemberId === me && !readAt) {
       readAt = nowIso;
@@ -8261,10 +8366,25 @@ app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, 
 
   messages.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
+  const effectiveState = resolveEffectiveDmState(extras.memberDmThreadStates?.[pair], rawStoredDms);
+  const requestStatus = effectiveState ? effectiveState.status : ('none' as const);
+  const initiatorId = effectiveState?.initiatorId;
+  const recipientId = effectiveState?.recipientId;
+  const canChat =
+    requestStatus === 'none' ||
+    requestStatus === 'accepted' ||
+    (requestStatus === 'pending' && initiatorId === me);
+  const canCall = requestStatus === 'accepted';
+
   res.json({
     ok: true,
     partner: toInboxPartner(partnerRow, partnerId, extras.memberUsernames || {}),
     messages,
+    requestStatus,
+    initiatorId,
+    recipientId,
+    canChat,
+    canCall,
   });
 });
 
@@ -8299,9 +8419,60 @@ app.post(
       return;
     }
 
+    const pair = dmPairKey(me, partnerId);
+    const [extras, existingRowsRes] = await Promise.all([
+      loadSiteExtras(),
+      supabase!
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('entity_type', 'member_dm_message')
+        .eq('entity_id', pair)
+        .limit(20),
+    ]);
+    const existingDms = (existingRowsRes.data || [])
+      .map((r: any) => r?.after_data as StoredMemberDm | undefined)
+      .filter((d): d is StoredMemberDm => Boolean(d));
+    let threadState = resolveEffectiveDmState(extras.memberDmThreadStates?.[pair], existingDms);
+
+    if (threadState?.status === 'rejected') {
+      res.status(403).json({
+        error: 'এই মেসেজ রিকোয়েস্টটি প্রত্যাখ্যান করা হয়েছে, তাই আর কথোপকথন করা যাবে না।',
+      });
+      return;
+    }
+
+    if (threadState?.status === 'pending' && threadState.recipientId === me) {
+      res.status(403).json({
+        error: 'কথোপকথন করতে প্রথমে মেসেজ রিকোয়েস্টটি এক্সেপ্ট করুন।',
+      });
+      return;
+    }
+
     const id = makeId('mdm');
     const createdAt = new Date().toISOString();
-    const pair = dmPairKey(me, partnerId);
+
+    if (!threadState) {
+      threadState = {
+        status: 'pending',
+        initiatorId: me,
+        recipientId: partnerId,
+        updatedAt: createdAt,
+      };
+      await saveSiteExtras({
+        memberDmThreadStates: {
+          ...(extras.memberDmThreadStates || {}),
+          [pair]: threadState,
+        },
+      });
+    } else if (!extras.memberDmThreadStates?.[pair]) {
+      await saveSiteExtras({
+        memberDmThreadStates: {
+          ...(extras.memberDmThreadStates || {}),
+          [pair]: threadState,
+        },
+      });
+    }
+
     const stored: StoredMemberDm = {
       id,
       threadKey: pair,
@@ -8329,18 +8500,466 @@ app.post(
       return;
     }
 
+    const responseMsg = {
+      ...stored,
+      fromMemberNo: String(session.memberRow.member_no),
+      fromName: String(session.memberRow.name),
+      toMemberNo: String(partnerRow.member_no),
+      toName: String(partnerRow.name),
+    };
+
+    pushToMemberWs(partnerId, 'dm:message', {
+      partnerId: me,
+      message: responseMsg,
+      requestStatus: threadState.status,
+    });
+    pushToMemberWs(me, 'dm:message', {
+      partnerId,
+      message: responseMsg,
+      requestStatus: threadState.status,
+    });
+
     res.json({
       ok: true,
-      message: {
-        ...stored,
-        fromMemberNo: String(session.memberRow.member_no),
-        fromName: String(session.memberRow.name),
-        toMemberNo: String(partnerRow.member_no),
-        toName: String(partnerRow.name),
-      },
+      message: responseMsg,
+      requestStatus: threadState.status,
+      initiatorId: threadState.initiatorId,
+      recipientId: threadState.recipientId,
+      canChat: true,
+      canCall: threadState.status === 'accepted',
     });
   },
 );
+
+app.post(
+  '/api/member-messages/request-action',
+  requireSupabase,
+  requireMember,
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const me = String(session.memberRow.id);
+    const rawPartner = cleanText(req.body?.partnerId, 80);
+    const action = req.body?.action === 'accept' ? 'accept' : req.body?.action === 'reject' ? 'reject' : '';
+    if (!rawPartner || !action) {
+      res.status(400).json({ error: 'সঠিক তথ্য প্রদান করুন' });
+      return;
+    }
+
+    const { data: partnerRow } = await findMemberRowByIdOrNo(rawPartner, 'id, member_no, name');
+    if (!partnerRow) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
+      return;
+    }
+    const partnerId = String(partnerRow.id);
+    if (partnerId === me) {
+      res.status(400).json({ error: 'অবৈধ অনুরোধ' });
+      return;
+    }
+
+    const pair = dmPairKey(me, partnerId);
+    const [extras, existingRowsRes] = await Promise.all([
+      loadSiteExtras(),
+      supabase!
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('entity_type', 'member_dm_message')
+        .eq('entity_id', pair)
+        .limit(20),
+    ]);
+
+    const existingDms = (existingRowsRes.data || [])
+      .map((r: any) => r?.after_data as StoredMemberDm | undefined)
+      .filter((d): d is StoredMemberDm => Boolean(d));
+    const current = resolveEffectiveDmState(extras.memberDmThreadStates?.[pair], existingDms);
+
+    if (!current) {
+      res.status(404).json({ error: 'কোনো মেসেজ রিকোয়েস্ট পাওয়া যায়নি' });
+      return;
+    }
+    if (current.recipientId !== me) {
+      res.status(403).json({ error: 'শুধুমাত্র প্রাপক সদস্য রিকোয়েস্ট এক্সেপ্ট বা রিজেক্ট করতে পারবেন' });
+      return;
+    }
+    if (current.status === 'rejected') {
+      res.status(400).json({ error: 'এই রিকোয়েস্টটি ইতিমধ্যেই রিজেক্ট করা হয়েছে' });
+      return;
+    }
+
+    const nextStatus = action === 'accept' ? 'accepted' : 'rejected';
+    const nextState: StoredDmThreadState = {
+      ...current,
+      status: nextStatus,
+      actedBy: me,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const saved = await saveSiteExtras({
+      memberDmThreadStates: {
+        ...(extras.memberDmThreadStates || {}),
+        [pair]: nextState,
+      },
+    });
+    if (!saved) {
+      res.status(500).json({ error: 'রিকোয়েস্ট সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    pushToMemberWs(partnerId, 'dm:request-updated', {
+      partnerId: me,
+      requestStatus: nextStatus,
+    });
+    pushToMemberWs(me, 'dm:request-updated', {
+      partnerId,
+      requestStatus: nextStatus,
+    });
+
+    res.json({
+      ok: true,
+      requestStatus: nextStatus,
+      canChat: nextStatus === 'accepted',
+      canCall: nextStatus === 'accepted',
+    });
+  },
+);
+
+// --- Member-to-Member WebRTC Audio Call Signaling (HTTP/Supabase + WebSocket push) ---
+interface StoredAudioCall {
+  id: string;
+  threadKey: string;
+  callerId: string;
+  callerMemberNo: string;
+  callerName: string;
+  callerPhotoUrl?: string;
+  calleeId: string;
+  calleeMemberNo: string;
+  calleeName: string;
+  calleePhotoUrl?: string;
+  status: 'ringing' | 'active' | 'rejected' | 'ended';
+  offerSdp?: string;
+  answerSdp?: string;
+  callerCandidates: string[];
+  calleeCandidates: string[];
+  createdAt: string;
+  updatedAt: string;
+  endedReason?: string;
+}
+
+const audioCallMemCache = new Map<string, StoredAudioCall>();
+const CALL_RING_TIMEOUT_MS = 50_000;
+const CALL_ACTIVE_TTL_MS = 1000 * 60 * 60 * 2;
+
+async function saveAudioCallRecord(call: StoredAudioCall): Promise<boolean> {
+  audioCallMemCache.set(call.id, call);
+  if (!supabase) return true;
+  const { error } = await supabase.from('moderator_activities').upsert({
+    id: call.id,
+    actor_username: call.callerId,
+    action: 'update',
+    entity_type: 'member_audio_call',
+    entity_id: call.id,
+    summary: `Call ${call.callerMemberNo} -> ${call.calleeMemberNo} (${call.status})`.slice(0, 200),
+    after_data: call,
+    created_at: call.createdAt,
+    expires_at: new Date(Date.now() + 1000 * 60 * 15).toISOString(),
+  });
+  return !error;
+}
+
+async function getAudioCallRecord(callId: string): Promise<StoredAudioCall | null> {
+  if (!callId) return null;
+  if (supabase) {
+    const { data } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('entity_type', 'member_audio_call')
+      .eq('entity_id', callId)
+      .maybeSingle();
+    if (data?.after_data && typeof data.after_data === 'object') {
+      const parsed = data.after_data as StoredAudioCall;
+      audioCallMemCache.set(parsed.id, parsed);
+      return parsed;
+    }
+  }
+  return audioCallMemCache.get(callId) || null;
+}
+
+async function listRecentAudioCallsForMember(memberId: string): Promise<StoredAudioCall[]> {
+  const byId = new Map<string, StoredAudioCall>();
+  if (supabase) {
+    const sinceIso = new Date(Date.now() - 1000 * 60 * 5).toISOString();
+    const { data } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('entity_type', 'member_audio_call')
+      .gte('created_at', sinceIso)
+      .order('created_at', { ascending: false })
+      .limit(40);
+    for (const r of data || []) {
+      const c = r?.after_data as StoredAudioCall | undefined;
+      if (c && (c.callerId === memberId || c.calleeId === memberId)) {
+        byId.set(c.id, c);
+        audioCallMemCache.set(c.id, c);
+      }
+    }
+  }
+  for (const c of audioCallMemCache.values()) {
+    if (c.callerId === memberId || c.calleeId === memberId) {
+      if (!byId.has(c.id)) byId.set(c.id, c);
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+  );
+}
+
+app.post(
+  '/api/member-calls/start',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_call_start', 20, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const me = String(session.memberRow.id);
+    const toInput = cleanText(req.body?.toMemberId, 80);
+    const offerSdp =
+      typeof req.body?.offerSdp === 'string' && req.body.offerSdp.length > 10 && req.body.offerSdp.length <= 32768
+        ? req.body.offerSdp
+        : '';
+    if (!toInput || !offerSdp) {
+      res.status(400).json({ error: 'কল সংযোগের তথ্য সঠিক নয়' });
+      return;
+    }
+
+    const { data: partnerRow } = await findMemberRowByIdOrNo(
+      toInput,
+      'id, member_no, name, photo_visible',
+    );
+    if (!partnerRow) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
+      return;
+    }
+    const partnerId = String(partnerRow.id);
+    if (partnerId === me) {
+      res.status(400).json({ error: 'নিজেকে কল করা যাবে না' });
+      return;
+    }
+
+    const pair = dmPairKey(me, partnerId);
+    const [extras, dmRowsRes, partnerCalls] = await Promise.all([
+      loadSiteExtras(),
+      supabase!
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('entity_type', 'member_dm_message')
+        .eq('entity_id', pair)
+        .limit(20),
+      listRecentAudioCallsForMember(partnerId),
+    ]);
+    const existingDms = (dmRowsRes.data || [])
+      .map((r: any) => r?.after_data as StoredMemberDm | undefined)
+      .filter((d): d is StoredMemberDm => Boolean(d));
+    const threadState = resolveEffectiveDmState(extras.memberDmThreadStates?.[pair], existingDms);
+
+    if (!threadState || threadState.status !== 'accepted') {
+      res.status(403).json({
+        error: 'শুধুমাত্র এক্সেপ্ট করা কথোপকথনের সদস্যকেই অডিও কল করা যাবে।',
+      });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const busyCall = partnerCalls.find((c) => {
+      const age = nowMs - new Date(c.updatedAt).getTime();
+      if (c.status === 'ringing' && age < CALL_RING_TIMEOUT_MS) return true;
+      if (c.status === 'active' && age < CALL_ACTIVE_TTL_MS) return true;
+      return false;
+    });
+    if (busyCall) {
+      res.status(409).json({ error: 'সদস্য এখন অন্য একটি কলে ব্যস্ত আছেন' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const call: StoredAudioCall = {
+      id: makeId('mcall'),
+      threadKey: pair,
+      callerId: me,
+      callerMemberNo: String(session.memberRow.member_no || ''),
+      callerName: String(session.memberRow.name || 'সদস্য'),
+      callerPhotoUrl: session.memberRow.photo_visible
+        ? `/api/media/member/${encodeURIComponent(me)}`
+        : undefined,
+      calleeId: partnerId,
+      calleeMemberNo: String(partnerRow.member_no || ''),
+      calleeName: String(partnerRow.name || 'সদস্য'),
+      calleePhotoUrl: partnerRow.photo_visible
+        ? `/api/media/member/${encodeURIComponent(partnerId)}`
+        : undefined,
+      status: 'ringing',
+      offerSdp,
+      callerCandidates: [],
+      calleeCandidates: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const ok = await saveAudioCallRecord(call);
+    if (!ok) {
+      res.status(500).json({ error: 'অডিও কল শুরু করা যায়নি' });
+      return;
+    }
+
+    pushToMemberWs(partnerId, 'call:incoming', { call });
+    res.json({ ok: true, call });
+  },
+);
+
+app.get('/api/member-calls/poll', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const callId = cleanText(req.query.callId, 80);
+
+  const calls = await listRecentAudioCallsForMember(me);
+  const nowMs = Date.now();
+
+  let incomingCall: StoredAudioCall | null = null;
+  let trackedCall: StoredAudioCall | null = null;
+
+  for (const c of calls) {
+    const updatedMs = new Date(c.updatedAt).getTime();
+    if (c.status === 'ringing' && nowMs - updatedMs > CALL_RING_TIMEOUT_MS) {
+      c.status = 'ended';
+      c.endedReason = 'timeout';
+      c.updatedAt = new Date().toISOString();
+      void saveAudioCallRecord(c);
+    }
+    if (!incomingCall && c.calleeId === me && c.status === 'ringing') {
+      incomingCall = c;
+    }
+    if (callId && c.id === callId && (c.callerId === me || c.calleeId === me)) {
+      trackedCall = c;
+    }
+  }
+
+  res.json({ ok: true, incomingCall, trackedCall });
+});
+
+app.post('/api/member-calls/:id/answer', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const callId = cleanText(req.params.id, 80);
+  const answerSdp =
+    typeof req.body?.answerSdp === 'string' && req.body.answerSdp.length > 10 && req.body.answerSdp.length <= 32768
+      ? req.body.answerSdp
+      : '';
+  if (!answerSdp) {
+    res.status(400).json({ error: 'সঠিক অডিও কল উত্তর পাওয়া যায়নি' });
+    return;
+  }
+
+  const call = await getAudioCallRecord(callId);
+  if (!call) {
+    res.status(404).json({ error: 'কলটি পাওয়া যায়নি বা শেষ হয়ে গেছে' });
+    return;
+  }
+  if (call.calleeId !== me) {
+    res.status(403).json({ error: 'অনুমতি নেই' });
+    return;
+  }
+  if (call.status !== 'ringing') {
+    res.status(409).json({ error: 'কলটি আর সক্রিয় নেই' });
+    return;
+  }
+
+  call.status = 'active';
+  call.answerSdp = answerSdp;
+  call.updatedAt = new Date().toISOString();
+  await saveAudioCallRecord(call);
+
+  pushToMemberWs(call.callerId, 'call:answered', { call });
+  res.json({ ok: true, call });
+});
+
+app.post('/api/member-calls/:id/candidate', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const callId = cleanText(req.params.id, 80);
+  const candidateJson =
+    typeof req.body?.candidate === 'string' && req.body.candidate.length > 2 && req.body.candidate.length <= 2048
+      ? req.body.candidate
+      : '';
+  if (!candidateJson) {
+    res.status(400).json({ error: 'অবৈধ নেটওয়ার্ক তথ্য' });
+    return;
+  }
+
+  const call = await getAudioCallRecord(callId);
+  if (!call) {
+    res.status(404).json({ error: 'কল পাওয়া যায়নি' });
+    return;
+  }
+  if (call.callerId !== me && call.calleeId !== me) {
+    res.status(403).json({ error: 'অনুমতি নেই' });
+    return;
+  }
+  if (call.status === 'ended' || call.status === 'rejected') {
+    res.json({ ok: true, call });
+    return;
+  }
+
+  const isCaller = call.callerId === me;
+  const list = isCaller ? call.callerCandidates : call.calleeCandidates;
+  if (list.length < 60 && !list.includes(candidateJson)) {
+    list.push(candidateJson);
+    call.updatedAt = new Date().toISOString();
+    await saveAudioCallRecord(call);
+    const otherId = isCaller ? call.calleeId : call.callerId;
+    pushToMemberWs(otherId, 'call:candidate', {
+      callId: call.id,
+      fromCaller: isCaller,
+      candidate: candidateJson,
+    });
+  }
+
+  res.json({ ok: true });
+});
+
+app.post('/api/member-calls/:id/end', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const callId = cleanText(req.params.id, 80);
+  const call = await getAudioCallRecord(callId);
+  if (!call) {
+    res.json({ ok: true });
+    return;
+  }
+  if (call.callerId !== me && call.calleeId !== me) {
+    res.status(403).json({ error: 'অনুমতি নেই' });
+    return;
+  }
+
+  const action = req.body?.action === 'reject' && call.calleeId === me ? 'rejected' : 'ended';
+  call.status = action;
+  call.endedReason = cleanText(req.body?.reason, 60) || action;
+  call.updatedAt = new Date().toISOString();
+  await saveAudioCallRecord(call);
+
+  const otherId = call.callerId === me ? call.calleeId : call.callerId;
+  pushToMemberWs(otherId, 'call:ended', { call });
+  res.json({ ok: true, call });
+});
 
 // Public: Resolve recipient profile for /letter/:memberRef composer page
 app.get('/api/public/letter-recipient/:ref', requireSupabase, async (req, res) => {
@@ -9815,7 +10434,88 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws/member' });
+
+  wss.on('connection', (ws, req) => {
+    let authedMemberId: string | null = null;
+    let pingTimer: NodeJS.Timeout | null = null;
+
+    const attachMember = async (rawToken: string) => {
+      const verified = verifyMemberSessionTokenWithExp(rawToken);
+      if (!verified) {
+        ws.close(4001, 'Unauthorized');
+        return;
+      }
+      if (supabase) {
+        const extras = await loadSiteExtras();
+        const currentVer = Number(extras.memberAuthVersions?.[verified.memberId] || 1);
+        if (verified.ver !== currentVer) {
+          ws.close(4001, 'Session expired');
+          return;
+        }
+      }
+      authedMemberId = verified.memberId;
+      let set = memberWsClients.get(authedMemberId);
+      if (!set) {
+        set = new Set();
+        memberWsClients.set(authedMemberId, set);
+      }
+      set.add(ws);
+      try {
+        ws.send(JSON.stringify({ event: 'auth:ok', payload: { memberId: authedMemberId } }));
+      } catch {
+        // ignore
+      }
+    };
+
+    // Try cookie auth on upgrade immediately if available
+    const cookieToken = parseCookieValue(req.headers.cookie, MEMBER_SESSION_COOKIE_NAME);
+    if (cookieToken) {
+      void attachMember(cookieToken);
+    }
+
+    const authTimeout = setTimeout(() => {
+      if (!authedMemberId && ws.readyState === 1) {
+        ws.close(4001, 'Auth timeout');
+      }
+    }, 6000);
+
+    pingTimer = setInterval(() => {
+      if (ws.readyState === 1) {
+        try {
+          ws.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }, 25000);
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw)) as { type?: string; token?: string };
+        if (msg?.type === 'auth' && typeof msg.token === 'string' && msg.token.trim()) {
+          void attachMember(msg.token.trim());
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(authTimeout);
+      if (pingTimer) clearInterval(pingTimer);
+      if (authedMemberId) {
+        const set = memberWsClients.get(authedMemberId);
+        if (set) {
+          set.delete(ws);
+          if (set.size === 0) memberWsClients.delete(authedMemberId);
+        }
+      }
+    });
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
     if (supabase && !process.env.VERCEL) {
       void warmMediaManifestCache()
