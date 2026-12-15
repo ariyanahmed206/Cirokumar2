@@ -1287,6 +1287,13 @@ interface MemberPinResetRecord {
   targetEmail?: string;
 }
 
+interface LiveChatThreadMeta {
+  memberId?: string;
+  memberNo?: string;
+  memberName?: string;
+  visitorMemberNo?: string;
+}
+
 interface StoredSiteExtras {
   slogans?: string[];
   constitution?: string;
@@ -1297,6 +1304,7 @@ interface StoredSiteExtras {
   memberAuthHashes?: Record<string, string>;
   memberAuthVersions?: Record<string, number>;
   memberPinResets?: Record<string, MemberPinResetRecord>;
+  liveChatThreadMeta?: Record<string, LiveChatThreadMeta>;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -5820,12 +5828,25 @@ function isValidVisitorToken(token: unknown): token is string {
   return typeof token === 'string' && /^[a-f0-9]{48}$/.test(token);
 }
 
-function toPublicChatThread(t: StoredChatThread) {
+interface ChatThreadPublicExtra {
+  visitorMemberNo?: string;
+  memberId?: string;
+  memberNo?: string;
+  memberName?: string;
+  memberPhotoUrl?: string;
+}
+
+function toPublicChatThread(t: StoredChatThread, extra?: ChatThreadPublicExtra) {
   return {
     id: t.id,
     shortCode: t.shortCode,
-    visitorName: t.visitorName,
+    visitorName: extra?.memberName || t.visitorName,
     visitorPhone: t.visitorPhone,
+    visitorMemberNo: extra?.visitorMemberNo,
+    memberId: extra?.memberId,
+    memberNo: extra?.memberNo,
+    memberName: extra?.memberName,
+    memberPhotoUrl: extra?.memberPhotoUrl,
     source: t.source,
     status: t.status,
     lastMessage: t.lastMessage,
@@ -5835,6 +5856,54 @@ function toPublicChatThread(t: StoredChatThread) {
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
   };
+}
+
+async function resolveAdminChatThreadMetaMap(
+  threads: StoredChatThread[],
+): Promise<Record<string, ChatThreadPublicExtra>> {
+  const extras = await loadSiteExtras();
+  const metaMap = extras.liveChatThreadMeta || {};
+  const memberIds = Array.from(
+    new Set(
+      threads
+        .map((t) => metaMap[t.id]?.memberId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+
+  const memberById = new Map<string, Record<string, any>>();
+  if (supabase && memberIds.length > 0) {
+    const { data } = await supabase
+      .from('members')
+      .select('id, name, member_no, photo_url')
+      .in('id', memberIds);
+    for (const row of data || []) {
+      memberById.set(String((row as any).id), row as Record<string, any>);
+    }
+  }
+
+  const out: Record<string, ChatThreadPublicExtra> = {};
+  for (const t of threads) {
+    const meta = metaMap[t.id];
+    if (!meta) continue;
+    const row = meta.memberId ? memberById.get(meta.memberId) : undefined;
+    const memberId = row ? String(row.id) : meta.memberId;
+    const memberNo = row ? String(row.member_no || meta.memberNo || '') : meta.memberNo;
+    const memberName = row ? String(row.name || meta.memberName || '') : meta.memberName;
+    const rawPhoto = row?.photo_url ? String(row.photo_url) : undefined;
+    const memberPhotoUrl =
+      memberId && rawPhoto
+        ? toMediaRef(rawPhoto, `/api/media/member/${encodeURIComponent(memberId)}`)
+        : undefined;
+    out[t.id] = {
+      visitorMemberNo: meta.visitorMemberNo,
+      memberId,
+      memberNo,
+      memberName,
+      memberPhotoUrl,
+    };
+  }
+  return out;
 }
 
 function mapChatThreadRow(r: any): StoredChatThread {
@@ -6367,7 +6436,10 @@ async function sendFacebookMessengerText(
 // Visitor Chat Session Restore (survives tab close & browser restart via localStorage token)
 app.get('/api/chat/session', requireSupabase, async (req, res) => {
   const token = cleanText(req.query.token, 80);
-  const cfg = await getFbBridgeConfig();
+  const [cfg, memberSession] = await Promise.all([
+    getFbBridgeConfig(),
+    resolveMemberSessionWithMeta(req),
+  ]);
   const fbConnected = Boolean(FB_PAGE_ACCESS_TOKEN && getEffectiveAdminPsid(cfg));
   if (!isValidVisitorToken(token)) {
     res.json({ hasThread: false, thread: null, messages: [], fbConnected });
@@ -6378,16 +6450,40 @@ app.get('/api/chat/session', requireSupabase, async (req, res) => {
     res.json({ hasThread: false, thread: null, messages: [], fbConnected });
     return;
   }
+  const extras = await loadSiteExtras();
+  const threadMeta = extras.liveChatThreadMeta?.[thread.id];
+  const authMemberId = memberSession ? String(memberSession.memberRow.id) : null;
+  if (threadMeta?.memberId && authMemberId !== threadMeta.memberId) {
+    res.json({ hasThread: false, thread: null, messages: [], fbConnected });
+    return;
+  }
   const messages = await chatListMessages(thread.id);
+  const publicExtra: ChatThreadPublicExtra | undefined =
+    threadMeta?.memberId && authMemberId === threadMeta.memberId && memberSession
+      ? {
+          memberId: authMemberId,
+          memberNo: String(memberSession.memberRow.member_no || ''),
+          memberName: String(memberSession.memberRow.name || ''),
+          memberPhotoUrl: memberSession.memberRow.photo_url
+            ? toMediaRef(
+                String(memberSession.memberRow.photo_url),
+                `/api/media/member/${encodeURIComponent(authMemberId)}`,
+              )
+            : undefined,
+        }
+      : threadMeta?.visitorMemberNo
+        ? { visitorMemberNo: threadMeta.visitorMemberNo }
+        : undefined;
+
   res.json({
     hasThread: true,
-    thread: toPublicChatThread(thread),
+    thread: toPublicChatThread(thread, publicExtra),
     messages: messages.map(({ fbMid: _m, ...rest }) => rest),
     fbConnected,
   });
 });
 
-// Visitor Sends Message (creates persistent thread on first message + forwards to Facebook Page)
+// Visitor or Logged-in Member Sends Message (creates persistent thread + forwards to Facebook Page)
 app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 60_000), async (req, res) => {
   const rawMessageText = cleanText(req.body?.text, 1500);
   if (!rawMessageText) {
@@ -6399,18 +6495,38 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
   const incomingPhone = cleanText(req.body?.phone, 30);
   const incomingMemberNo = cleanText(req.body?.memberNo, 40);
 
-  const formattedVisitorName = incomingMemberNo
-    ? incomingName
-      ? `${incomingName} (${incomingMemberNo})`
-      : `সদস্য ${incomingMemberNo}`
-    : incomingName;
-  const text = incomingMemberNo
-    ? `[সদস্য নং: ${incomingMemberNo}]\n${rawMessageText}`.slice(0, 1500)
-    : rawMessageText;
+  const [memberSession, extras] = await Promise.all([
+    resolveMemberSessionWithMeta(req),
+    loadSiteExtras(),
+  ]);
+  const authMemberRow = memberSession?.memberRow || null;
+  const authMemberId = authMemberRow ? String(authMemberRow.id) : null;
+  const authMemberNo = authMemberRow ? String(authMemberRow.member_no || '') : undefined;
+  const authMemberName = authMemberRow ? String(authMemberRow.name || 'সদস্য') : undefined;
 
   let visitorToken = isValidVisitorToken(rawToken) ? rawToken : '';
   let thread = visitorToken ? await chatFindThreadByTokenHash(hashVisitorToken(visitorToken)) : null;
+
+  // Never mix threads across a different member or between a logged-in member thread and a guest
+  if (thread) {
+    const existingMeta = extras.liveChatThreadMeta?.[thread.id];
+    if (existingMeta?.memberId && existingMeta.memberId !== authMemberId) {
+      thread = null;
+    }
+  }
+
   const now = new Date().toISOString();
+  const displayVisitorName = authMemberName
+    ? authMemberName
+    : incomingName
+      ? incomingMemberNo
+        ? `${incomingName} (${incomingMemberNo})`
+        : incomingName
+      : incomingMemberNo
+        ? `সদস্য ${incomingMemberNo}`
+        : '';
+
+  const text = rawMessageText;
 
   if (!thread) {
     visitorToken = crypto.randomBytes(24).toString('hex');
@@ -6419,8 +6535,8 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
       id: makeId('chat'),
       shortCode,
       visitorTokenHash: hashVisitorToken(visitorToken),
-      visitorName: formattedVisitorName || 'অতিথি',
-      visitorPhone: incomingPhone || undefined,
+      visitorName: displayVisitorName || 'অতিথি',
+      visitorPhone: incomingPhone || (authMemberRow?.phone ? String(authMemberRow.phone) : undefined),
       source: 'website',
       status: 'open',
       lastMessage: text.slice(0, 240),
@@ -6432,8 +6548,11 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
       storage: 'primary',
     };
   } else {
-    if (formattedVisitorName && (thread.visitorName === 'অতিথি' || !thread.visitorName || incomingMemberNo)) {
-      thread.visitorName = formattedVisitorName;
+    if (
+      authMemberName ||
+      (displayVisitorName && (thread.visitorName === 'অতিথি' || !thread.visitorName || incomingName || incomingMemberNo))
+    ) {
+      thread.visitorName = displayVisitorName || thread.visitorName;
     }
     if (incomingPhone && !thread.visitorPhone) {
       thread.visitorPhone = incomingPhone;
@@ -6452,11 +6571,34 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
     return;
   }
 
+  const prevThreadMeta = extras.liveChatThreadMeta?.[thread.id] || {};
+  let updatedThreadMeta: LiveChatThreadMeta | undefined;
+  if (authMemberId) {
+    updatedThreadMeta = {
+      memberId: authMemberId,
+      memberNo: authMemberNo,
+      memberName: authMemberName,
+    };
+  } else if (incomingMemberNo || prevThreadMeta.visitorMemberNo) {
+    updatedThreadMeta = {
+      ...prevThreadMeta,
+      visitorMemberNo: incomingMemberNo || prevThreadMeta.visitorMemberNo,
+    };
+  }
+  if (updatedThreadMeta) {
+    await saveSiteExtras({
+      liveChatThreadMeta: {
+        ...(extras.liveChatThreadMeta || {}),
+        [thread.id]: updatedThreadMeta,
+      },
+    });
+  }
+
   const msg: StoredChatMessage = {
     id: makeId('cmsg'),
     threadId: thread.id,
     sender: 'visitor',
-    senderName: thread.visitorName,
+    senderName: authMemberName || thread.visitorName,
     text,
     createdAt: now,
   };
@@ -6476,7 +6618,12 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
         'ফেসবুক পেজ ইনবক্স লিংক করা নেই — এডমিন ড্যাশবোর্ডের লাইভ চ্যাট → ফেসবুক পেজ সেটআপ থেকে লিংক কোড দিয়ে যুক্ত করুন',
     });
   } else {
-    const header = `[ওয়েবসাইট চ্যাট #${thread.shortCode} · ${thread.visitorName}${thread.visitorPhone ? ` · ${thread.visitorPhone}` : ''}]`;
+    const memberBadge = authMemberNo
+      ? ` · সদস্য: ${authMemberNo}`
+      : updatedThreadMeta?.visitorMemberNo
+        ? ` · প্রদত্ত সদস্য নং: ${updatedThreadMeta.visitorMemberNo}`
+        : '';
+    const header = `[ওয়েবসাইট চ্যাট #${thread.shortCode} · ${thread.visitorName}${memberBadge}${thread.visitorPhone ? ` · ${thread.visitorPhone}` : ''}]`;
     const fbRes = await sendFacebookMessengerText(adminPsid, `${header}\n${text}`);
     if (fbRes.ok) {
       fbForwarded = true;
@@ -6489,10 +6636,27 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
     }
   }
 
+  const publicExtra: ChatThreadPublicExtra | undefined =
+    authMemberId && authMemberRow
+      ? {
+          memberId: authMemberId,
+          memberNo: authMemberNo,
+          memberName: authMemberName,
+          memberPhotoUrl: authMemberRow.photo_url
+            ? toMediaRef(
+                String(authMemberRow.photo_url),
+                `/api/media/member/${encodeURIComponent(authMemberId)}`,
+              )
+            : undefined,
+        }
+      : updatedThreadMeta?.visitorMemberNo
+        ? { visitorMemberNo: updatedThreadMeta.visitorMemberNo }
+        : undefined;
+
   res.status(201).json({
     ok: true,
     visitorToken,
-    thread: toPublicChatThread(thread),
+    thread: toPublicChatThread(thread, publicExtra),
     message: {
       id: msg.id,
       threadId: msg.threadId,
@@ -6768,8 +6932,9 @@ app.get('/api/admin/chat/threads', requireSupabase, requireStaff, async (req, re
       cfg = await saveFbBridgeConfig({ pageName: fetchedPageName });
     }
   }
+  const metaByThread = await resolveAdminChatThreadMetaMap(threads);
   res.json({
-    threads: threads.map(toPublicChatThread),
+    threads: threads.map((t) => toPublicChatThread(t, metaByThread[t.id])),
     fbStatus: buildPublicFbStatus(req, cfg),
   });
 });
@@ -6785,9 +6950,12 @@ app.get('/api/admin/chat/threads/:id/messages', requireSupabase, requireStaff, a
     thread.unreadByAdmin = 0;
     await chatSaveThread(thread);
   }
-  const messages = await chatListMessages(thread.id);
+  const [messages, metaByThread] = await Promise.all([
+    chatListMessages(thread.id),
+    resolveAdminChatThreadMetaMap([thread]),
+  ]);
   res.json({
-    thread: toPublicChatThread(thread),
+    thread: toPublicChatThread(thread, metaByThread[thread.id]),
     messages: messages.map(({ fbMid: _m, ...rest }) => rest),
   });
 });
@@ -6846,9 +7014,10 @@ app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, asy
   thread.updatedAt = now;
   await chatSaveThread(thread);
 
+  const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
   res.status(201).json({
     ok: true,
-    thread: toPublicChatThread(thread),
+    thread: toPublicChatThread(thread, metaByThread[thread.id]),
     message: {
       id: msg.id,
       threadId: msg.threadId,
@@ -6872,7 +7041,8 @@ app.put('/api/admin/chat/threads/:id/status', requireSupabase, requireStaff, asy
   thread.status = status;
   thread.updatedAt = new Date().toISOString();
   await chatSaveThread(thread);
-  res.json({ ok: true, thread: toPublicChatThread(thread) });
+  const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
+  res.json({ ok: true, thread: toPublicChatThread(thread, metaByThread[thread.id]) });
 });
 
 app.delete('/api/admin/chat/threads/:id', requireSupabase, requireStaff, async (req, res) => {
@@ -6881,6 +7051,12 @@ app.delete('/api/admin/chat/threads/:id', requireSupabase, requireStaff, async (
   if (!ok) {
     res.status(500).json({ error: 'মুছে ফেলা যায়নি' });
     return;
+  }
+  const extras = await loadSiteExtras();
+  if (extras.liveChatThreadMeta?.[id]) {
+    const nextMeta = { ...extras.liveChatThreadMeta };
+    delete nextMeta[id];
+    await saveSiteExtras({ liveChatThreadMeta: nextMeta });
   }
   res.json({ ok: true });
 });
@@ -7557,52 +7733,64 @@ app.post(
     const extras = await loadSiteExtras();
     const existingReset = extras.memberPinResets?.[memberId];
     const now = Date.now();
-    if (existingReset && now - existingReset.requestedAt < 45_000) {
-      const waitSec = Math.ceil((45_000 - (now - existingReset.requestedAt)) / 1000);
+    if (existingReset && now - existingReset.requestedAt < 60_000) {
+      const waitSec = Math.ceil((60_000 - (now - existingReset.requestedAt)) / 1000);
       res.status(429).json({
-        error: `অনুগ্রহ করে ${waitSec} সেকেন্ড পর আবার পিন পাঠানোর চেষ্টা করুন।`,
+        error: `অনুগ্রহ করে ${waitSec} সেকেন্ড পর আবার নতুন পাসওয়ার্ড পাঠানোর চেষ্টা করুন।`,
       });
       return;
     }
 
-    const pin = String(crypto.randomInt(100000, 1000000));
+    const newPassword = generateReadablePassword(8);
     const emailResult = await sendTransactionalEmail({
       to: email,
-      subject: `পাসওয়ার্ড রিসেট পিন (${memberRow.member_no}) — চিরকুমার সংঘ বাংলাদেশ`,
+      subject: `নতুন লগইন পাসওয়ার্ড (${memberRow.member_no}) — চিরকুমার সংঘ বাংলাদেশ`,
       text: [
         `আসসালামু আলাইকুম ${memberRow.name},`,
         '',
-        `আপনার সদস্য অ্যাকাউন্টের (${memberRow.member_no}) পাসওয়ার্ড রিসেট করার জন্য আপনার ৬ সংখ্যার পিন নম্বর হলো:`,
+        `আপনার সদস্য অ্যাকাউন্টের (${memberRow.member_no}) পাসওয়ার্ড রিসেট করা হয়েছে। আপনার নতুন লগইন তথ্য নিচে দেওয়া হলো:`,
         '',
-        `পিন: ${pin}`,
+        `সদস্য নম্বর: ${memberRow.member_no}`,
+        `নতুন পাসওয়ার্ড: ${newPassword}`,
         '',
-        'এই পিনটি ১৫ মিনিট পর্যন্ত কার্যকর থাকবে। ওয়েবসাইটে পিনটি জমা দিলে আপনার এই ইমেইলে একটি নতুন পাসওয়ার্ড পাঠানো হবে।',
+        'লগইন করার পর সদস্য ড্যাশবোর্ড থেকে আপনি চাইলে পাসওয়ার্ডটি আবার পরিবর্তন করতে পারবেন।',
         '',
-        'আপনি যদি এই অনুরোধ না করে থাকেন তবে এই ইমেইলটি উপেক্ষা করুন।',
+        'আপনি যদি এই অনুরোধ না করে থাকেন তবে দ্রুত লাইভ চ্যাটে এডমিনের সাথে যোগাযোগ করুন।',
       ].join('\n'),
       viewUrl: `${OFFICIAL_WEBSITE_URL}/member/login`,
     });
 
     if (!emailResult.ok) {
       res.status(502).json({
-        error: `ইমেইল পাঠানো যায়নি: ${emailResult.error || 'দয়া করে লাইভ চ্যাটে এডমিনের সাথে যোগাযোগ করুন।'}`,
+        error: `নতুন পাসওয়ার্ড ইমেইলে পাঠানো যায়নি: ${emailResult.error || 'দয়া করে লাইভ চ্যাটে এডমিনের সাথে যোগাযোগ করুন।'}`,
       });
       return;
     }
 
+    const nextVer = Number(extras.memberAuthVersions?.[memberId] || 1) + 1;
+    const nextHashes = {
+      ...(extras.memberAuthHashes || {}),
+      [memberId]: hashPasswordScrypt(newPassword),
+    };
+    const nextVersions = { ...(extras.memberAuthVersions || {}), [memberId]: nextVer };
     const nextResets = {
       ...(extras.memberPinResets || {}),
       [memberId]: {
-        pinHash: hashPasswordScrypt(pin),
-        expiresAt: now + 15 * 60_000,
+        pinHash: '',
+        expiresAt: 0,
         attempts: 0,
         requestedAt: now,
         targetEmail: email,
       },
     };
-    const saved = await saveSiteExtras({ memberPinResets: nextResets });
+
+    const saved = await saveSiteExtras({
+      memberAuthHashes: nextHashes,
+      memberAuthVersions: nextVersions,
+      memberPinResets: nextResets,
+    });
     if (!saved) {
-      res.status(500).json({ error: 'রিসেট পিন সংরক্ষণ করা যায়নি' });
+      res.status(500).json({ error: 'নতুন পাসওয়ার্ড সংরক্ষণ করা যায়নি' });
       return;
     }
 
@@ -7617,116 +7805,9 @@ app.post(
 app.post(
   '/api/member-auth/forgot-verify',
   requireSupabase,
-  rateLimit('member_forgot_verify', 12, 10 * 60_000),
-  async (req, res) => {
-    const memberNoInput = cleanText(req.body?.memberNo, 40);
-    const pinInput = normalizeAsciiDigits(req.body?.pin).trim().replace(/\s+/g, '');
-    if (!memberNoInput || !/^\d{6}$/.test(pinInput)) {
-      res.status(400).json({ error: 'অনুগ্রহ করে সদস্য নম্বর এবং ৬ সংখ্যার সঠিক পিন লিখুন' });
-      return;
-    }
-
-    const memberRow = await findMemberByMemberNoInput(memberNoInput);
-    if (!memberRow) {
-      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
-      return;
-    }
-
-    const memberId = String(memberRow.id);
-    const extras = await loadSiteExtras();
-    const record = extras.memberPinResets?.[memberId];
-    if (!record) {
-      res.status(400).json({ error: 'কোনো সক্রিয় পিন পাওয়া যায়নি। প্রথমে নতুন পিন পাঠান।' });
-      return;
-    }
-    if (Date.now() > record.expiresAt) {
-      const nextResets = { ...(extras.memberPinResets || {}) };
-      delete nextResets[memberId];
-      await saveSiteExtras({ memberPinResets: nextResets });
-      res.status(400).json({ error: 'পিনটির মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে নতুন পিন পাঠান।' });
-      return;
-    }
-    if (record.attempts >= 5) {
-      const nextResets = { ...(extras.memberPinResets || {}) };
-      delete nextResets[memberId];
-      await saveSiteExtras({ memberPinResets: nextResets });
-      res.status(429).json({
-        error: 'অনেকবার ভুল পিন দেওয়া হয়েছে। নিরাপত্তা জনিত কারণে অনুগ্রহ করে নতুন পিন পাঠান।',
-      });
-      return;
-    }
-
-    if (!verifyPasswordScrypt(pinInput, record.pinHash)) {
-      const nextAttempts = record.attempts + 1;
-      const nextResets = { ...(extras.memberPinResets || {}) };
-      if (nextAttempts >= 5) {
-        delete nextResets[memberId];
-      } else {
-        nextResets[memberId] = { ...record, attempts: nextAttempts };
-      }
-      await saveSiteExtras({ memberPinResets: nextResets });
-      res.status(400).json({
-        error:
-          nextAttempts >= 5
-            ? '৫ বার ভুল পিন দেওয়া হয়েছে। অনুগ্রহ করে নতুন পিন পাঠান।'
-            : `পিন সঠিক নয়। আরও ${5 - nextAttempts} বার চেষ্টা করতে পারবেন।`,
-      });
-      return;
-    }
-
-    const targetEmail = cleanText(record.targetEmail || memberRow.email, 160);
-    if (!targetEmail || !isValidEmail(targetEmail)) {
-      res.status(400).json({ error: 'সদস্যের ইমেইল সঠিক নয় — লাইভ চ্যাটে এডমিনকে জানান' });
-      return;
-    }
-
-    const newPassword = generateReadablePassword(8);
-    const emailResult = await sendTransactionalEmail({
-      to: targetEmail,
-      subject: `নতুন লগইন পাসওয়ার্ড (${memberRow.member_no}) — চিরকুমার সংঘ বাংলাদেশ`,
-      text: [
-        `আসসালামু আলাইকুম ${memberRow.name},`,
-        '',
-        'আপনার পিন সফলভাবে যাচাই হয়েছে। আপনার সদস্য অ্যাকাউন্টের নতুন লগইন তথ্য নিচে দেওয়া হলো:',
-        '',
-        `সদস্য নম্বর: ${memberRow.member_no}`,
-        `নতুন পাসওয়ার্ড: ${newPassword}`,
-        '',
-        'লগইন করার পর সদস্য ড্যাশবোর্ড থেকে আপনি চাইলে পাসওয়ার্ডটি আবার পরিবর্তন করতে পারবেন।',
-      ].join('\n'),
-      viewUrl: `${OFFICIAL_WEBSITE_URL}/member/login`,
-    });
-
-    if (!emailResult.ok) {
-      res.status(502).json({
-        error: `নতুন পাসওয়ার্ড ইমেইলে পাঠানো যায়নি: ${emailResult.error || 'লাইভ চ্যাটে এডমিনকে জানান'}`,
-      });
-      return;
-    }
-
-    const nextVer = Number(extras.memberAuthVersions?.[memberId] || 1) + 1;
-    const nextHashes = {
-      ...(extras.memberAuthHashes || {}),
-      [memberId]: hashPasswordScrypt(newPassword),
-    };
-    const nextVersions = { ...(extras.memberAuthVersions || {}), [memberId]: nextVer };
-    const nextResets = { ...(extras.memberPinResets || {}) };
-    delete nextResets[memberId];
-
-    const saved = await saveSiteExtras({
-      memberAuthHashes: nextHashes,
-      memberAuthVersions: nextVersions,
-      memberPinResets: nextResets,
-    });
-    if (!saved) {
-      res.status(500).json({ error: 'নতুন পাসওয়ার্ড সংরক্ষণ করা যায়নি' });
-      return;
-    }
-
-    res.json({
-      ok: true,
-      maskedEmail: maskEmailAddress(targetEmail),
-      memberNo: memberRow.member_no,
+  (_req, res) => {
+    res.status(410).json({
+      error: 'পিন যাচাইয়ের প্রয়োজন নেই — পাসওয়ার্ড রিসেট থেকে সরাসরি ইমেইলে নতুন পাসওয়ার্ড নিন।',
     });
   },
 );

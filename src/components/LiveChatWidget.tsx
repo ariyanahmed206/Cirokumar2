@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, MessageCircle, Send, X } from 'lucide-react';
+import { ExternalLink, MessageCircle, Send, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { LiveChatMessage, LiveChatThread } from '../types';
-import { toBnDigits } from '../utils/bengali';
+import { getInitials, toBnDigits } from '../utils/bengali';
+import { ResilientImage } from './ResilientImage';
 
 const VISITOR_TOKEN_KEY = 'cksb_live_chat_token_v1';
 const CHAT_CACHE_KEY = 'cksb_live_chat_cache_v1';
@@ -53,23 +54,23 @@ function saveCachedChat(next: CachedChatState) {
   }
 }
 
-function loadSavedProfile(): { name: string; phone: string } {
+function loadSavedProfile(): { name: string; memberNo: string } {
   try {
     const raw = localStorage.getItem(CHAT_PROFILE_KEY);
-    if (!raw) return { name: '', phone: '' };
-    const parsed = JSON.parse(raw) as { name?: string; phone?: string };
+    if (!raw) return { name: '', memberNo: '' };
+    const parsed = JSON.parse(raw) as { name?: string; memberNo?: string };
     return {
       name: typeof parsed.name === 'string' ? parsed.name : '',
-      phone: typeof parsed.phone === 'string' ? parsed.phone : '',
+      memberNo: typeof parsed.memberNo === 'string' ? parsed.memberNo : '',
     };
   } catch {
-    return { name: '', phone: '' };
+    return { name: '', memberNo: '' };
   }
 }
 
-function saveProfile(name: string, phone: string) {
+function saveProfile(name: string, memberNo: string) {
   try {
-    localStorage.setItem(CHAT_PROFILE_KEY, JSON.stringify({ name, phone }));
+    localStorage.setItem(CHAT_PROFILE_KEY, JSON.stringify({ name, memberNo }));
   } catch {
     // ignore
   }
@@ -93,7 +94,7 @@ function formatMsgTimeBn(iso: string): string {
 }
 
 export function LiveChatWidget() {
-  const { state, isCloudSynced, showToast } = useStore();
+  const { state, isCloudSynced, currentMemberAuth, getMemberAuthHeaders, showToast } = useStore();
   const initialCacheRef = useRef(loadCachedChat());
   const initialProfileRef = useRef(loadSavedProfile());
 
@@ -105,7 +106,9 @@ export function LiveChatWidget() {
     () => Boolean(initialCacheRef.current.fbConnected),
   );
   const [visitorName, setVisitorName] = useState<string>(() => initialProfileRef.current.name);
-  const [visitorPhone, setVisitorPhone] = useState<string>(() => initialProfileRef.current.phone);
+  const [visitorMemberNo, setVisitorMemberNo] = useState<string>(
+    () => initialProfileRef.current.memberNo,
+  );
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
 
@@ -137,7 +140,10 @@ export function LiveChatWidget() {
       const tok = activeToken ?? token;
       try {
         const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
-        const res = await fetch(`/api/chat/session${qs}`);
+        const res = await fetch(`/api/chat/session${qs}`, {
+          headers: currentMemberAuth ? getMemberAuthHeaders() : undefined,
+          credentials: 'include',
+        });
         if (!res.ok) return;
         const body = (await res.json().catch(() => null)) as {
           hasThread?: boolean;
@@ -160,12 +166,16 @@ export function LiveChatWidget() {
           if (open && body.thread.unreadByVisitor > 0 && tok) {
             void markRead(tok);
           }
+        } else if (tok && body.hasThread === false) {
+          setThread(null);
+          setMessages([]);
+          saveCachedChat({ thread: null, messages: [], fbConnected: nextFbConnected });
         }
       } catch {
         // ignore offline polling failure
       }
     },
-    [isCloudSynced, token, open, markRead],
+    [isCloudSynced, token, open, markRead, currentMemberAuth, getMemberAuthHeaders],
   );
 
   useEffect(() => {
@@ -209,11 +219,13 @@ export function LiveChatWidget() {
 
   useEffect(() => {
     const onOpenLiveChat = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ draft?: string; name?: string; phone?: string }>).detail || {};
+      const detail =
+        (evt as CustomEvent<{ draft?: string; name?: string; phone?: string; memberNo?: string }>)
+          .detail || {};
       setOpen(true);
       if (detail.draft) setDraft(detail.draft);
       if (detail.name && !visitorName) setVisitorName(detail.name);
-      if (detail.phone && !visitorPhone) setVisitorPhone(detail.phone);
+      if (detail.memberNo && !visitorMemberNo) setVisitorMemberNo(detail.memberNo);
       window.setTimeout(() => {
         inputRef.current?.focus();
       }, 100);
@@ -222,7 +234,7 @@ export function LiveChatWidget() {
     return () => {
       window.removeEventListener('cksb:open-live-chat', onOpenLiveChat);
     };
-  }, [visitorName, visitorPhone]);
+  }, [visitorName, visitorMemberNo]);
 
   useEffect(() => {
     if (open) {
@@ -247,16 +259,22 @@ export function LiveChatWidget() {
     }
 
     setSending(true);
-    saveProfile(visitorName.trim(), visitorPhone.trim());
+    if (!currentMemberAuth) {
+      saveProfile(visitorName.trim(), visitorMemberNo.trim());
+    }
 
     try {
+      const headers = currentMemberAuth
+        ? getMemberAuthHeaders()
+        : { 'Content-Type': 'application/json' };
       const res = await fetch('/api/chat/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'include',
         body: JSON.stringify({
           token: token || undefined,
-          name: visitorName.trim() || undefined,
-          phone: visitorPhone.trim() || undefined,
+          name: currentMemberAuth ? undefined : visitorName.trim() || undefined,
+          memberNo: currentMemberAuth ? undefined : visitorMemberNo.trim() || undefined,
           text,
         }),
       });
@@ -347,6 +365,32 @@ export function LiveChatWidget() {
             </div>
           </div>
 
+          {/* Logged-in Member Identity Strip */}
+          {currentMemberAuth ? (
+            <div className="px-3.5 py-2 bg-emerald-50 border-b border-emerald-200 flex items-center gap-2.5 shrink-0">
+              {currentMemberAuth.photoUrl ? (
+                <ResilientImage
+                  src={currentMemberAuth.photoUrl}
+                  alt={currentMemberAuth.name}
+                  className="w-8 h-8 rounded-full object-cover border border-emerald-300 shrink-0"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center border border-emerald-300 shrink-0">
+                  {getInitials(currentMemberAuth.name)}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1">
+                  <span>{currentMemberAuth.name}</span>
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                </p>
+                <p className="text-[11px] text-emerald-800 tabular-nums truncate">
+                  সদস্য নং: {currentMemberAuth.memberNo} · নাম, সদস্য নং ও ছবি এডমিন দেখবেন
+                </p>
+              </div>
+            </div>
+          ) : null}
+
           {/* Messages area */}
           <div className="flex-1 min-h-[240px] max-h-[380px] overflow-y-auto bg-slate-50 px-3.5 py-3 space-y-2.5">
             {messages.length === 0 ? (
@@ -355,26 +399,30 @@ export function LiveChatWidget() {
                   আসসালামু আলাইকুম! চিরকুমার সংঘ বাংলাদেশ-এ স্বাগতম।
                 </p>
                 <p className="leading-relaxed">
-                  যেকোনো প্রশ্ন বা পরামর্শ লিখুন। ট্যাব বা ব্রাউজার বন্ধ করে পরে ফিরে এলেও আপনার আগের কথোপকথন ও উত্তর দেখতে পাবেন।
+                  {currentMemberAuth
+                    ? 'আপনি সদস্য হিসেবে লগইন করা আছেন। নিচে আপনার প্রশ্ন বা বার্তা লিখুন — এডমিন আপনার নাম, সদস্য নং ও ছবি সহ মেসেজ দেখতে পাবেন।'
+                    : 'যেকোনো প্রশ্ন বা পরামর্শ লিখুন। সদস্য না হলেও বা নাম ও সদস্য নং না লিখেও সরাসরি মেসেজ পাঠাতে পারবেন।'}
                 </p>
-                <div className="pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={visitorName}
-                    onChange={(e) => setVisitorName(e.target.value)}
-                    placeholder="আপনার নাম (ঐচ্ছিক)"
-                    maxLength={80}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-600"
-                  />
-                  <input
-                    type="tel"
-                    value={visitorPhone}
-                    onChange={(e) => setVisitorPhone(e.target.value)}
-                    placeholder="মোবাইল নম্বর (ঐচ্ছিক)"
-                    maxLength={30}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-600"
-                  />
-                </div>
+                {!currentMemberAuth ? (
+                  <div className="pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={visitorName}
+                      onChange={(e) => setVisitorName(e.target.value)}
+                      placeholder="আপনার নাম (ঐচ্ছিক)"
+                      maxLength={80}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                    <input
+                      type="text"
+                      value={visitorMemberNo}
+                      onChange={(e) => setVisitorMemberNo(e.target.value)}
+                      placeholder="সদস্য নং (ঐচ্ছিক)"
+                      maxLength={40}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

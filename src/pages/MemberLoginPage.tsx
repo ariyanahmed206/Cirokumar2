@@ -21,7 +21,6 @@ interface MemberLoginPageProps {
 }
 
 type PageMode = 'login' | 'reset';
-type ResetStep = 'request' | 'verify';
 
 export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
   const {
@@ -30,8 +29,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     isCheckingMemberAuth,
     loginMember,
     logoutMember,
-    requestMemberPinReset,
-    verifyMemberPinReset,
+    requestMemberPasswordReset,
     openLiveChat,
     showToast,
   } = useStore();
@@ -44,16 +42,13 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
   const [error, setError] = useState('');
   const [successBanner, setSuccessBanner] = useState('');
 
-  // Forgot password PIN flow
-  const [resetStep, setResetStep] = useState<ResetStep>('request');
+  // Forgot password direct email flow
   const [resetMemberNo, setResetMemberNo] = useState('');
-  const [pin, setPin] = useState('');
-  const [maskedEmail, setMaskedEmail] = useState('');
   const [needsAdminHelp, setNeedsAdminHelp] = useState(false);
 
   useEffect(() => {
     setError('');
-  }, [mode, resetStep]);
+  }, [mode]);
 
   useEffect(() => {
     try {
@@ -153,7 +148,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     }
   };
 
-  const handleRequestPin = async (e: React.FormEvent) => {
+  const handleRequestPasswordReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSuccessBanner('');
@@ -165,42 +160,22 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     }
     setSubmitting(true);
     try {
-      const res = await requestMemberPinReset(targetNo);
+      const res = await requestMemberPasswordReset(targetNo);
       if (!res.ok) {
-        setError(res.error || 'ইমেইলে পিন পাঠানো যায়নি');
+        setError(res.error || 'ইমেইলে নতুন পাসওয়ার্ড পাঠানো যায়নি');
         if (res.noEmail || res.emailUnconfigured) {
           setNeedsAdminHelp(true);
         }
         return;
       }
-      setMaskedEmail(res.maskedEmail || '');
-      if (res.memberNo) setResetMemberNo(res.memberNo);
-      setPin('');
-      setResetStep('verify');
-      showToast('আপনার ইমেইলে ৬ সংখ্যার পিন পাঠানো হয়েছে');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleVerifyPin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSubmitting(true);
-    try {
-      const res = await verifyMemberPinReset(resetMemberNo.trim(), pin.trim());
-      if (!res.ok) {
-        setError(res.error || 'পিন যাচাই করা যায়নি');
-        return;
-      }
       setSuccessBanner(
-        `আপনার নতুন পাসওয়ার্ড ${res.maskedEmail || maskedEmail} ইমেইলে পাঠানো হয়েছে! ইমেইল দেখে নতুন পাসওয়ার্ড দিয়ে লগইন করুন।`,
+        `আপনার নতুন পাসওয়ার্ড ${res.maskedEmail || 'নিবন্ধিত ইমেইলে'} পাঠানো হয়েছে! ইমেইল দেখে নতুন পাসওয়ার্ড দিয়ে লগইন করুন।`,
       );
       if (res.memberNo) setMemberNo(res.memberNo);
+      else setMemberNo(targetNo);
       setPassword('');
-      setResetStep('request');
       setMode('login');
-      showToast('নতুন পাসওয়ার্ড ইমেইলে পাঠানো হয়েছে');
+      showToast('আপনার ইমেইলে নতুন পাসওয়ার্ড পাঠানো হয়েছে');
     } finally {
       setSubmitting(false);
     }
@@ -320,7 +295,6 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                     type="button"
                     onClick={() => {
                       if (memberNo.trim()) setResetMemberNo(memberNo.trim());
-                      setResetStep('request');
                       setMode('reset');
                     }}
                     className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
@@ -369,10 +343,10 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 <span>{submitting ? 'যাচাই হচ্ছে...' : 'লগইন করুন'}</span>
               </button>
             </form>
-          ) : resetStep === 'request' ? (
-            <form onSubmit={handleRequestPin} className="space-y-4">
+          ) : (
+            <form onSubmit={handleRequestPasswordReset} className="space-y-4">
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
-                আপনার সদস্য নম্বর দিলে আপনার নিবন্ধিত ইমেইলে একটি ৬ সংখ্যার পিন পাঠানো হবে। পিন যাচাই করার পর ইমেইলে আপনার নতুন পাসওয়ার্ড যাবে।
+                আপনার সদস্য নম্বর দিলে আপনার নিবন্ধিত ইমেইলে সরাসরি একটি নতুন পাসওয়ার্ড পাঠানো হবে।
               </div>
               <div>
                 <label
@@ -397,58 +371,8 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
               >
                 <Mail className="w-4 h-4" />
-                <span>{submitting ? 'ইমেইলে পিন পাঠানো হচ্ছে...' : 'ইমেইলে পিন পাঠান'}</span>
+                <span>{submitting ? 'ইমেইলে পাসওয়ার্ড পাঠানো হচ্ছে...' : 'ইমেইলে নতুন পাসওয়ার্ড পাঠান'}</span>
               </button>
-            </form>
-          ) : (
-            <form onSubmit={handleVerifyPin} className="space-y-4">
-              <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900 leading-relaxed">
-                আপনার নিবন্ধিত ইমেইল{' '}
-                <span className="font-bold">{maskedEmail || 'প্রদত্ত ঠিকানায়'}</span>-এ একটি ৬
-                সংখ্যার পিন পাঠানো হয়েছে। নিচে পিনটি লিখুন — পিন সঠিক হলে আপনার ইমেইলে নতুন পাসওয়ার্ড পাঠানো হবে।
-              </div>
-              <div>
-                <label
-                  htmlFor="mem-reset-pin"
-                  className="block text-sm font-medium text-slate-800 mb-1.5"
-                >
-                  ৬ সংখ্যার পিন
-                </label>
-                <input
-                  id="mem-reset-pin"
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  maxLength={8}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value)}
-                  placeholder="ইমেইলে প্রাপ্ত ৬ সংখ্যার পিন"
-                  className="w-full px-3.5 py-2.5 min-h-[44px] text-sm tracking-widest font-semibold text-center border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none tabular-nums"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-              >
-                {submitting ? 'যাচাই হচ্ছে...' : 'পিন যাচাই করে নতুন পাসওয়ার্ড নিন'}
-              </button>
-              <div className="flex items-center justify-between text-xs pt-1">
-                <button
-                  type="button"
-                  onClick={() => setResetStep('request')}
-                  className="text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
-                >
-                  আবার পিন পাঠান
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('login')}
-                  className="text-blue-700 font-semibold hover:underline cursor-pointer"
-                >
-                  লগইনে ফিরুন
-                </button>
-              </div>
             </form>
           )}
         </div>

@@ -1,15 +1,23 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ExternalLink, Mail, MessageCircle, Send } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Mail, MessageCircle, Send, UserCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { LiveChatMessage, LiveChatThread } from '../types';
-import { isValidEmail } from '../utils/bengali';
+import { getInitials, isValidEmail } from '../utils/bengali';
+import { ResilientImage } from '../components/ResilientImage';
 
 const VISITOR_TOKEN_KEY = 'cksb_live_chat_token_v1';
 const CHAT_CACHE_KEY = 'cksb_live_chat_cache_v1';
 const CHAT_PROFILE_KEY = 'cksb_live_chat_profile_v1';
 
 export function ContactPage() {
-  const { state, isCloudSynced, submitContactMessage, showToast } = useStore();
+  const {
+    state,
+    isCloudSynced,
+    currentMemberAuth,
+    getMemberAuthHeaders,
+    submitContactMessage,
+    showToast,
+  } = useStore();
   const [activeChannel, setActiveChannel] = useState<'site' | 'email' | null>(null);
 
   // Email Form State
@@ -62,8 +70,8 @@ export function ContactPage() {
     setSiteError('');
     setSiteSent(false);
 
-    if (!siteName.trim() || !siteMessage.trim()) {
-      setSiteError('অনুগ্রহ করে আপনার নাম ও মেসেজ লিখুন');
+    if (!siteMessage.trim()) {
+      setSiteError('অনুগ্রহ করে আপনার মেসেজ লিখুন');
       return;
     }
     if (!isCloudSynced) {
@@ -80,13 +88,17 @@ export function ContactPage() {
         existingToken = '';
       }
 
+      const headers = currentMemberAuth
+        ? getMemberAuthHeaders()
+        : { 'Content-Type': 'application/json' };
       const res = await fetch('/api/chat/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'include',
         body: JSON.stringify({
           token: existingToken || undefined,
-          memberNo: memberNo.trim() || undefined,
-          name: siteName.trim(),
+          memberNo: currentMemberAuth ? undefined : memberNo.trim() || undefined,
+          name: currentMemberAuth ? undefined : siteName.trim() || undefined,
           text: siteMessage.trim(),
         }),
       });
@@ -107,10 +119,12 @@ export function ContactPage() {
         if (body.visitorToken) {
           localStorage.setItem(VISITOR_TOKEN_KEY, body.visitorToken);
         }
-        localStorage.setItem(
-          CHAT_PROFILE_KEY,
-          JSON.stringify({ name: siteName.trim(), phone: '' }),
-        );
+        if (!currentMemberAuth) {
+          localStorage.setItem(
+            CHAT_PROFILE_KEY,
+            JSON.stringify({ name: siteName.trim(), memberNo: memberNo.trim() }),
+          );
+        }
         const rawCache = localStorage.getItem(CHAT_CACHE_KEY);
         const prevCache = rawCache ? (JSON.parse(rawCache) as { messages?: LiveChatMessage[] }) : {};
         const prevMsgs = Array.isArray(prevCache.messages) ? prevCache.messages : [];
@@ -217,34 +231,59 @@ export function ContactPage() {
                   </div>
                 ) : null}
 
-                <div>
-                  <label htmlFor="site-member-no" className="block text-sm font-medium text-slate-800 mb-1.5">
-                    সদস্য নং
-                  </label>
-                  <input
-                    id="site-member-no"
-                    type="text"
-                    value={memberNo}
-                    onChange={(e) => setMemberNo(e.target.value)}
-                    placeholder="যেমন: CKS-১০১ (সদস্য হলে লিখুন)"
-                    className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="site-name" className="block text-sm font-medium text-slate-800 mb-1.5">
-                    নাম *
-                  </label>
-                  <input
-                    id="site-name"
-                    type="text"
-                    required
-                    value={siteName}
-                    onChange={(e) => setSiteName(e.target.value)}
-                    placeholder="আপনার নাম লিখুন"
-                    className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
-                  />
-                </div>
+                {currentMemberAuth ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex items-center gap-3">
+                    {currentMemberAuth.photoUrl ? (
+                      <ResilientImage
+                        src={currentMemberAuth.photoUrl}
+                        alt={currentMemberAuth.name}
+                        className="w-10 h-10 rounded-full object-cover border border-emerald-300 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center border border-emerald-300 shrink-0">
+                        {getInitials(currentMemberAuth.name)}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                        <span className="truncate">{currentMemberAuth.name}</span>
+                        <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                      </p>
+                      <p className="text-xs text-emerald-800 tabular-nums">
+                        সদস্য নং: {currentMemberAuth.memberNo} · মেসেজ পাঠালে এডমিন আপনার নাম, সদস্য নং ও ছবি দেখতে পাবেন
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="site-name" className="block text-sm font-medium text-slate-800 mb-1.5">
+                        নাম (ঐচ্ছিক)
+                      </label>
+                      <input
+                        id="site-name"
+                        type="text"
+                        value={siteName}
+                        onChange={(e) => setSiteName(e.target.value)}
+                        placeholder="আপনার নাম লিখুন (না লিখলেও চলবে)"
+                        className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="site-member-no" className="block text-sm font-medium text-slate-800 mb-1.5">
+                        সদস্য নং (ঐচ্ছিক)
+                      </label>
+                      <input
+                        id="site-member-no"
+                        type="text"
+                        value={memberNo}
+                        onChange={(e) => setMemberNo(e.target.value)}
+                        placeholder="যেমন: CKS-১০১ (সদস্য না হলে ফাঁকা রাখুন)"
+                        className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label htmlFor="site-message" className="block text-sm font-medium text-slate-800 mb-1.5">

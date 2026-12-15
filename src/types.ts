@@ -310,6 +310,11 @@ export interface LiveChatThread {
   shortCode: string;
   visitorName: string;
   visitorPhone?: string;
+  visitorMemberNo?: string;
+  memberId?: string;
+  memberNo?: string;
+  memberName?: string;
+  memberPhotoUrl?: string;
   source?: 'website' | 'messenger';
   status: 'open' | 'closed';
   lastMessage: string;

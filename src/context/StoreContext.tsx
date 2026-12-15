@@ -179,13 +179,9 @@ interface StoreContextValue {
     currentPassword: string,
     newPassword: string,
   ) => Promise<{ ok: boolean; error?: string }>;
-  requestMemberPinReset: (
+  requestMemberPasswordReset: (
     memberNo: string,
   ) => Promise<{ ok: boolean; maskedEmail?: string; memberNo?: string; noEmail?: boolean; emailUnconfigured?: boolean; error?: string }>;
-  verifyMemberPinReset: (
-    memberNo: string,
-    pin: string,
-  ) => Promise<{ ok: boolean; maskedEmail?: string; memberNo?: string; error?: string }>;
   adminUpdateMemberCredentials: (
     memberId: string,
     payload: MemberCredentialUpdatePayload,
@@ -229,7 +225,8 @@ interface StoreContextValue {
   saveMemberLetterCardImage: (letterId: string, imageDataUrl: string) => Promise<boolean>;
   markMemberLetterRead: (letterId: string) => Promise<boolean>;
   deleteMemberLetter: (letterId: string) => Promise<{ ok: boolean; error?: string }>;
-  openLiveChat: (opts?: { draft?: string; name?: string; phone?: string }) => void;
+  getMemberAuthHeaders: () => Record<string, string>;
+  openLiveChat: (opts?: { draft?: string; name?: string; phone?: string; memberNo?: string }) => void;
 
   importBackupJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
   resetAllData: () => void;
@@ -2227,7 +2224,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [currentMemberAuth, isCloudSynced, memberAuthHeaders],
   );
 
-  const requestMemberPinReset = useCallback(
+  const requestMemberPasswordReset = useCallback(
     async (
       memberNo: string,
     ): Promise<{
@@ -2239,7 +2236,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       error?: string;
     }> => {
       if (!isCloudSynced) {
-        return { ok: false, error: 'অফলাইন মোডে ইমেইল পিন পাঠানো যাবে না' };
+        return { ok: false, error: 'অফলাইন মোডে ইমেইলে নতুন পাসওয়ার্ড পাঠানো যাবে না' };
       }
       const res = await fetch('/api/member-auth/forgot-request', {
         method: 'POST',
@@ -2252,34 +2249,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ok: false,
           noEmail: Boolean(body.noEmail),
           emailUnconfigured: Boolean(body.emailUnconfigured),
-          error: body.error || 'পিন পাঠানো যায়নি',
+          error: body.error || 'ইমেইলে নতুন পাসওয়ার্ড পাঠানো যায়নি',
         };
-      }
-      return {
-        ok: true,
-        maskedEmail: body.maskedEmail,
-        memberNo: body.memberNo,
-      };
-    },
-    [isCloudSynced],
-  );
-
-  const verifyMemberPinReset = useCallback(
-    async (
-      memberNo: string,
-      pin: string,
-    ): Promise<{ ok: boolean; maskedEmail?: string; memberNo?: string; error?: string }> => {
-      if (!isCloudSynced) {
-        return { ok: false, error: 'অফলাইন মোডে পিন যাচাই করা যাবে না' };
-      }
-      const res = await fetch('/api/member-auth/forgot-verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memberNo, pin }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || !body.ok) {
-        return { ok: false, error: body.error || 'পিন যাচাই করা যায়নি' };
       }
       return {
         ok: true,
@@ -2565,7 +2536,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [currentMemberAuth, isCloudSynced, memberAuthHeaders],
   );
 
-  const openLiveChat = useCallback((opts?: { draft?: string; name?: string; phone?: string }) => {
+  const openLiveChat = useCallback((opts?: { draft?: string; name?: string; phone?: string; memberNo?: string }) => {
     window.dispatchEvent(
       new CustomEvent('cksb:open-live-chat', {
         detail: opts || {},
@@ -3106,14 +3077,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importBackupJson,
       resetAllData,
       getAuthHeaders: authHeaders,
+      getMemberAuthHeaders: memberAuthHeaders,
       currentMemberAuth,
       memberUsingDefaultPassword,
       isCheckingMemberAuth,
       loginMember,
       logoutMember,
       changeMemberPassword,
-      requestMemberPinReset,
-      verifyMemberPinReset,
+      requestMemberPasswordReset,
       adminUpdateMemberCredentials,
       updateMemberShareUsername,
       fetchMemberInboxThreads,
@@ -3193,14 +3164,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importBackupJson,
       resetAllData,
       authHeaders,
+      memberAuthHeaders,
       currentMemberAuth,
       memberUsingDefaultPassword,
       isCheckingMemberAuth,
       loginMember,
       logoutMember,
       changeMemberPassword,
-      requestMemberPinReset,
-      verifyMemberPinReset,
+      requestMemberPasswordReset,
       adminUpdateMemberCredentials,
       updateMemberShareUsername,
       fetchMemberInboxThreads,

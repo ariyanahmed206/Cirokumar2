@@ -838,6 +838,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       onClick: () =>
         openLiveChat({
           name: member.name,
+          memberNo: member.memberNo,
           phone: member.phone || '',
           draft: `আসসালামু আলাইকুম এডমিন, আমি ${member.name} (${member.memberNo})। আমার ইমেইল বা অ্যাকাউন্ট তথ্য আপডেট করতে সাহায্য প্রয়োজন।`,
         }),

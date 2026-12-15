@@ -13,11 +13,13 @@ import {
   Send,
   Settings,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { FbBridgeStatus, LiveChatMessage, LiveChatThread, Member } from '../types';
-import { toBnDigits } from '../utils/bengali';
+import { getInitials, toBnDigits } from '../utils/bengali';
+import { ResilientImage } from './ResilientImage';
 
 function formatShortTimeBn(iso?: string): string {
   if (!iso) return '';
@@ -239,6 +241,9 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
       (t) =>
         t.visitorName.toLowerCase().includes(q) ||
         t.shortCode.toLowerCase().includes(q) ||
+        (t.memberNo && t.memberNo.toLowerCase().includes(q)) ||
+        (t.memberName && t.memberName.toLowerCase().includes(q)) ||
+        (t.visitorMemberNo && t.visitorMemberNo.toLowerCase().includes(q)) ||
         (t.visitorPhone && t.visitorPhone.toLowerCase().includes(q)) ||
         t.lastMessage.toLowerCase().includes(q),
     );
@@ -720,6 +725,14 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
           ) : (
             filteredThreads.map((t) => {
               const isOpen = t.id === selectedId;
+              const matchedStoreMember = t.memberId
+                ? state.members.find((m) => m.id === t.memberId)
+                : undefined;
+              const displayName = t.memberName || matchedStoreMember?.name || t.visitorName;
+              const displayMemberNo = t.memberNo || matchedStoreMember?.memberNo;
+              const displayPhoto = t.memberPhotoUrl || matchedStoreMember?.photoUrl;
+              const isVerifiedMember = Boolean(t.memberId && displayMemberNo);
+
               return (
                 <div key={t.id} className={isOpen ? 'bg-blue-50/25' : ''}>
                   {/* Sender Name Row */}
@@ -734,30 +747,62 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                           setSelectedId(t.id);
                         }
                       }}
-                      className="flex-1 min-w-0 text-left cursor-pointer"
+                      className="flex-1 min-w-0 text-left cursor-pointer flex items-center gap-3"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-bold text-slate-900 truncate">
-                          <span className="text-blue-700 tabular-nums mr-1.5">
-                            #{toBnDigits(t.shortCode)}
-                          </span>
-                          {t.visitorName}
-                        </p>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {t.unreadByAdmin > 0 ? (
-                            <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums">
-                              {toBnDigits(t.unreadByAdmin)} নতুন
-                            </span>
-                          ) : null}
-                          <span className="text-[11px] text-slate-400 tabular-nums">
-                            {formatShortTimeBn(t.updatedAt)}
-                          </span>
+                      {displayPhoto ? (
+                        <ResilientImage
+                          src={displayPhoto}
+                          alt={displayName}
+                          className="w-10 h-10 rounded-full object-cover border border-blue-200 shrink-0"
+                        />
+                      ) : (
+                        <div
+                          className={`w-10 h-10 rounded-full text-xs font-bold flex items-center justify-center shrink-0 border ${
+                            isVerifiedMember
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {getInitials(displayName)}
                         </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span className="text-xs font-bold text-blue-700 tabular-nums shrink-0">
+                              #{toBnDigits(t.shortCode)}
+                            </span>
+                            <span className="text-sm font-bold text-slate-900 truncate">
+                              {displayName}
+                            </span>
+                            {isVerifiedMember ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md tabular-nums shrink-0">
+                                <UserCheck className="w-3 h-3" />
+                                <span>{displayMemberNo}</span>
+                              </span>
+                            ) : t.visitorMemberNo ? (
+                              <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 rounded-md tabular-nums shrink-0">
+                                সদস্য নং (প্রদত্ত): {t.visitorMemberNo}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {t.unreadByAdmin > 0 ? (
+                              <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums">
+                                {toBnDigits(t.unreadByAdmin)} নতুন
+                              </span>
+                            ) : null}
+                            <span className="text-[11px] text-slate-400 tabular-nums">
+                              {formatShortTimeBn(t.updatedAt)}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট'}
+                          {isVerifiedMember ? ' · লগইনকৃত সদস্য' : ''}
+                          {t.status === 'closed' ? ' · সমাপ্ত' : ''}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট'}
-                        {t.status === 'closed' ? ' · সমাপ্ত' : ''}
-                      </p>
                     </button>
 
                     {isOpen ? (
@@ -777,23 +822,56 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                     <div className="mx-3 mb-3 rounded-xl border border-blue-200 bg-white overflow-hidden shadow-xs">
                       {/* Inbox Controls Bar */}
                       <div className="px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-700 truncate">
-                            মাধ্যম:{' '}
-                            {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
-                            {t.status === 'closed' ? 'সমাপ্ত' : 'চলমান'}
-                            {t.visitorPhone ? ` · ${t.visitorPhone}` : ''}
-                          </p>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {displayPhoto ? (
+                            <ResilientImage
+                              src={displayPhoto}
+                              alt={displayName}
+                              className="w-9 h-9 rounded-full object-cover border border-blue-200 shrink-0"
+                            />
+                          ) : null}
+                          <div className="min-w-0">
+                            {isVerifiedMember ? (
+                              <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                <span>{displayName}</span>
+                                <span className="text-emerald-700 tabular-nums">
+                                  (সদস্য নং: {displayMemberNo})
+                                </span>
+                              </p>
+                            ) : null}
+                            <p className="text-xs font-semibold text-slate-700 truncate">
+                              মাধ্যম:{' '}
+                              {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
+                              {t.status === 'closed' ? 'সমাপ্ত' : 'চলমান'}
+                              {!isVerifiedMember && t.visitorMemberNo
+                                ? ` · প্রদত্ত সদস্য নং: ${t.visitorMemberNo}`
+                                : ''}
+                              {t.visitorPhone ? ` · ${t.visitorPhone}` : ''}
+                            </p>
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           {isSuperAdmin ? (
                             <button
                               type="button"
                               onClick={() => {
-                                setCredOpen((v) => !v);
-                                if (!credOpen && !credMemberQuery) {
-                                  const hint = t.visitorPhone || (t.visitorName !== 'ভিজিটর' ? t.visitorName : '');
-                                  setCredMemberQuery(hint);
+                                const nextOpen = !credOpen;
+                                setCredOpen(nextOpen);
+                                if (nextOpen) {
+                                  if (matchedStoreMember) {
+                                    setCredMember(matchedStoreMember);
+                                    setCredEmail(matchedStoreMember.email || '');
+                                    setCredMemberQuery(matchedStoreMember.memberNo);
+                                  } else if (!credMemberQuery) {
+                                    const hint =
+                                      displayMemberNo ||
+                                      t.visitorMemberNo ||
+                                      t.visitorPhone ||
+                                      (displayName !== 'অতিথি' && displayName !== 'ভিজিটর'
+                                        ? displayName
+                                        : '');
+                                    setCredMemberQuery(hint);
+                                  }
                                 }
                               }}
                               className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
