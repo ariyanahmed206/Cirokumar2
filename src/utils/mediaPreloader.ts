@@ -148,42 +148,40 @@ function warmExternalViaImage(url: string): Promise<void> {
   });
 }
 
-function scheduleIdle(cb: () => void, delayMs = 200): number {
+function scheduleIdle(cb: () => void, delayMs = 1000): number {
   const w = window as unknown as {
     requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => number;
   };
   if (typeof w.requestIdleCallback === 'function') {
-    return w.requestIdleCallback(cb, { timeout: 1200 });
+    return w.requestIdleCallback(cb, { timeout: 2400 });
   }
   return window.setTimeout(cb, delayMs);
 }
 
 /**
- * Aggressively pre-warms photocard static assets, site images, and CORS-clean member
+ * Pre-warms photocard static assets, site images, and CORS-clean member
  * photocard images into CacheStorage & HTTP disk cache during background idle time so
- * every page and photocard opens instantaneously.
+ * every page and photocard opens instantaneously without slowing initial paint.
  */
 export function prewarmSiteMedia(state: StoreState): void {
   if (typeof window === 'undefined') return;
 
-  // Immediately warm photocard chunk, blank template & font in RAM + CacheStorage
-  preloadPhotocardAssets();
-
   const warmed = loadWarmedUrls();
   const pending = collectMediaUrls(state).filter((u) => !warmed.has(u));
-  if (pending.length === 0) return;
 
   const runId = ++activeRunId;
   scheduleIdle(() => {
+    preloadPhotocardAssets();
+    if (pending.length === 0) return;
     void (async () => {
       const cachesByName = new Map<string, Cache | null>();
-      const CONCURRENCY = 5;
+      const CONCURRENCY = 3;
       for (let i = 0; i < pending.length; i += CONCURRENCY) {
         if (runId !== activeRunId) return;
         const batch = pending.slice(i, i + CONCURRENCY);
         await Promise.all(batch.map((url) => warmSingleUrl(url, cachesByName)));
-        await new Promise((r) => window.setTimeout(r, 25));
+        await new Promise((r) => window.setTimeout(r, 35));
       }
     })();
-  }, 250);
+  }, 1000);
 }

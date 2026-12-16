@@ -789,6 +789,24 @@ async function computeNextMemberNo(client: SupabaseClient): Promise<string> {
   return `CKS-${max + 1}`;
 }
 
+function normalizeMemberNoInput(raw: unknown): string {
+  const cleaned = normalizeAsciiDigits(cleanText(raw, 40))
+    .replace(/\s+/g, '')
+    .toUpperCase();
+  if (!cleaned) return '';
+  if (/^\d{1,6}$/.test(cleaned)) {
+    return `CKS-${cleaned}`;
+  }
+  if (/^CKS\d{1,6}$/.test(cleaned)) {
+    return `CKS-${cleaned.slice(3)}`;
+  }
+  return cleaned;
+}
+
+function isValidMemberNoFormat(memberNo: string): boolean {
+  return /^[A-Z0-9][A-Z0-9_-]{1,29}$/.test(memberNo);
+}
+
 // --- Express App ---
 
 const app = express();
@@ -848,8 +866,9 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 0 : 300_000;
-const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 0 : 600_000;
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 300_000;
+const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 30_000 : 600_000;
+const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 8_000 : 120_000;
 const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
@@ -857,6 +876,7 @@ let cacheEpoch = 0;
 let publicBootstrapCache: BootstrapCacheEntry | null = null;
 let mediaManifestCache: MediaManifestCacheEntry | null = null;
 let mediaWarmupPromise: Promise<MediaManifestCacheEntry | null> | null = null;
+let siteExtrasCache: { data: StoredSiteExtras; expiresAt: number } | null = null;
 const binaryMediaCache = new Map<string, BinaryMediaEntry>();
 let binaryCacheBytes = 0;
 
@@ -962,6 +982,7 @@ function invalidateBootstrapCache() {
   publicBootstrapCache = null;
   mediaManifestCache = null;
   mediaWarmupPromise = null;
+  siteExtrasCache = null;
   binaryMediaCache.clear();
   binaryCacheBytes = 0;
 }
@@ -1330,6 +1351,9 @@ interface StoredSiteExtras {
 
 async function loadSiteExtras(): Promise<StoredSiteExtras> {
   if (!supabase) return {};
+  if (siteExtrasCache && siteExtrasCache.expiresAt > Date.now()) {
+    return siteExtrasCache.data;
+  }
   try {
     const { data, error } = await supabase
       .from('moderator_activities')
@@ -1337,7 +1361,12 @@ async function loadSiteExtras(): Promise<StoredSiteExtras> {
       .eq('id', 'sys_site_extras_v1')
       .maybeSingle();
     if (error || !data?.after_data || typeof data.after_data !== 'object') return {};
-    return data.after_data as StoredSiteExtras;
+    const parsed = data.after_data as StoredSiteExtras;
+    siteExtrasCache = {
+      data: parsed,
+      expiresAt: Date.now() + SITE_EXTRAS_CACHE_TTL_MS,
+    };
+    return parsed;
   } catch {
     return {};
   }
@@ -1345,6 +1374,7 @@ async function loadSiteExtras(): Promise<StoredSiteExtras> {
 
 async function saveSiteExtras(patch: Partial<StoredSiteExtras>): Promise<boolean> {
   if (!supabase) return false;
+  siteExtrasCache = null;
   const current = await loadSiteExtras();
   const next: StoredSiteExtras = { ...current, ...patch };
   const { error } = await supabase.from('moderator_activities').upsert({
@@ -1357,6 +1387,12 @@ async function saveSiteExtras(patch: Partial<StoredSiteExtras>): Promise<boolean
     after_data: next,
     expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
   });
+  if (!error) {
+    siteExtrasCache = {
+      data: next,
+      expiresAt: Date.now() + SITE_EXTRAS_CACHE_TTL_MS,
+    };
+  }
   return !error;
 }
 
@@ -2164,14 +2200,52 @@ app.get('/api/media/:type/:id/:idx', requireSupabase, async (req, res) => {
   sendBinaryMedia(res, media.images?.[idx], hasV, cacheKey);
 });
 
+function normalizePhoneForMatch(raw: unknown): string {
+  const digits = normalizeAsciiDigits(raw).replace(/\D/g, '');
+  if (!digits) return '';
+  let normalized = digits;
+  if (normalized.startsWith('880') && normalized.length >= 13) {
+    normalized = `0${normalized.slice(3)}`;
+  } else if (normalized.startsWith('88') && normalized.length >= 12) {
+    normalized = normalized.slice(2);
+  }
+  if (normalized.length === 10 && normalized.startsWith('1')) {
+    normalized = `0${normalized}`;
+  }
+  return normalized;
+}
+
+function normalizeNameForMatch(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/^মো[.:ঃ]?\s+/i, 'মোঃ ')
+    .replace(/[.:]+/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function normalizeTextForMatch(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 // Public: Member registration (Biodata)
 app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), async (req, res) => {
   const b = req.body || {};
   const name = cleanText(b.name, 120);
-  const age = Number(b.age);
+  const age = Number(normalizeAsciiDigits(b.age));
   const profession = cleanText(b.profession, 120);
   const area = cleanText(b.area, 80);
+  const phone = cleanText(b.phone, 40);
   const email = cleanText(b.email, 160);
+  const education = cleanText(b.education, 160);
+  const hobbies = cleanText(b.hobbies, 240);
 
   if (!name || !profession || !area || !Number.isInteger(age) || age < 16 || age > 100) {
     res.status(400).json({ error: 'অনুগ্রহ করে সকল বাধ্যতামূলক ক্ষেত্র সঠিকভাবে পূরণ করুন' });
@@ -2200,7 +2274,162 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
   const joinedAt = todayIso();
 
   try {
-    const memberNo = await computeNextMemberNo(supabase!);
+    // Prevent duplicate member registrations by name, phone, email, or matching profile info
+    const { data: existingRows, error: existingErr } = await supabase!
+      .from('members')
+      .select('id, member_no, name, age, profession, area, education, phone, email, hobbies');
+
+    if (existingErr) {
+      console.error('Duplicate member check query failed:', existingErr.message);
+      res.status(500).json({ error: 'সদস্য যাচাই করতে সমস্যা হয়েছে' });
+      return;
+    }
+
+    const candPhone = normalizePhoneForMatch(phone);
+    const candEmail = email.trim().toLowerCase();
+    const candName = normalizeNameForMatch(name);
+    const candArea = normalizeTextForMatch(area);
+    const candProf = normalizeTextForMatch(profession);
+    const candEdu = normalizeTextForMatch(education);
+    const candHobbies = normalizeTextForMatch(hobbies);
+    const extrasForDup = await loadSiteExtras();
+    const extraBloodMap = extrasForDup.memberBloodGroups || {};
+
+    let bestMatch: {
+      id: string;
+      memberNo: string;
+      name: string;
+      area?: string;
+      matchedFields: string[];
+      score: number;
+    } | null = null;
+
+    for (const row of existingRows || []) {
+      const mPhone = normalizePhoneForMatch(row.phone);
+      const mEmail = typeof row.email === 'string' ? row.email.trim().toLowerCase() : '';
+      const mName = normalizeNameForMatch(row.name);
+      const mArea = normalizeTextForMatch(row.area);
+      const mProf = normalizeTextForMatch(row.profession);
+      const mEdu = normalizeTextForMatch(row.education);
+      const mHobbies = normalizeTextForMatch(row.hobbies);
+      const mBlood = cleanBloodGroup(extraBloodMap[row.id]);
+
+      const matchedFields: string[] = [];
+      let strongMatch = false;
+      let score = 0;
+
+      const phoneMatches =
+        candPhone.length >= 7 &&
+        mPhone.length >= 7 &&
+        (candPhone === mPhone ||
+          (candPhone.length >= 10 && mPhone.length >= 10 && candPhone.slice(-10) === mPhone.slice(-10)));
+      if (phoneMatches) {
+        matchedFields.push('ফোন নম্বর');
+        strongMatch = true;
+        score += 10;
+      }
+
+      if (candEmail && mEmail && candEmail === mEmail) {
+        matchedFields.push('ইমেইল');
+        strongMatch = true;
+        score += 10;
+      }
+
+      if (candName && mName && candName === mName) {
+        matchedFields.push('নাম');
+        strongMatch = true;
+        score += 8;
+      }
+
+      const areaMatches = Boolean(candArea && mArea && candArea === mArea);
+      const profMatches = Boolean(candProf && mProf && candProf === mProf);
+      const ageMatches = row.age === age;
+      const eduMatches = Boolean(candEdu && mEdu && candEdu === mEdu);
+      const hobbyMatches = Boolean(candHobbies && mHobbies && candHobbies === mHobbies);
+      const bloodMatches = Boolean(bloodGroup && mBlood && bloodGroup === mBlood);
+
+      if (!strongMatch && areaMatches && profMatches && ageMatches && (eduMatches || hobbyMatches || bloodMatches)) {
+        strongMatch = true;
+        score += 6;
+      }
+
+      if (!strongMatch) continue;
+
+      if (areaMatches) {
+        matchedFields.push('এলাকা');
+        score += 2;
+      }
+      if (ageMatches) {
+        matchedFields.push('বয়স');
+        score += 1;
+      }
+      if (profMatches) {
+        matchedFields.push('পেশা');
+        score += 1;
+      }
+      if (eduMatches) {
+        matchedFields.push('শিক্ষাগত যোগ্যতা');
+        score += 1;
+      }
+      if (bloodMatches) {
+        matchedFields.push('রক্তের গ্রুপ');
+        score += 1;
+      }
+      if (hobbyMatches) {
+        matchedFields.push('শখ');
+        score += 1;
+      }
+
+      if (!bestMatch || score > bestMatch.score) {
+        bestMatch = {
+          id: row.id,
+          memberNo: row.member_no,
+          name: row.name,
+          area: row.area || undefined,
+          matchedFields,
+          score,
+        };
+      }
+    }
+
+    if (bestMatch) {
+      res.status(409).json({
+        error: `এই তথ্যে (${bestMatch.matchedFields.join(', ')}) ইতিমধ্যে একজন সদস্য (${bestMatch.name} - ${bestMatch.memberNo}) নিবন্ধিত আছেন। নতুন ফর্ম জমা না দিয়ে অনুগ্রহ করে আপনার পুরানো সদস্য প্রোফাইলে লগইন করুন।`,
+        duplicate: true,
+        matchedMember: {
+          id: bestMatch.id,
+          memberNo: bestMatch.memberNo,
+          name: bestMatch.name,
+          area: bestMatch.area,
+          matchedFields: bestMatch.matchedFields,
+        },
+      });
+      return;
+    }
+
+    const staffCaller = await resolveStaffSession(req);
+    let memberNo = '';
+    if (staffCaller && b.memberNo !== undefined && String(b.memberNo || '').trim()) {
+      const requestedNo = normalizeMemberNoInput(b.memberNo);
+      if (!requestedNo || !isValidMemberNoFormat(requestedNo)) {
+        res.status(400).json({ error: 'সঠিক সদস্য নং দিন (যেমন: CKS-105)' });
+        return;
+      }
+      const { data: conflictRows } = await supabase!
+        .from('members')
+        .select('id, name, member_no')
+        .ilike('member_no', requestedNo)
+        .limit(1);
+      if (conflictRows && conflictRows.length > 0) {
+        res.status(409).json({
+          error: `সদস্য নং (${conflictRows[0].member_no}) ইতিমধ্যে '${conflictRows[0].name}'-এর জন্য ব্যবহৃত হচ্ছে`,
+        });
+        return;
+      }
+      memberNo = requestedNo;
+    } else {
+      memberNo = await computeNextMemberNo(supabase!);
+    }
     const baseInsert: Record<string, unknown> = {
       id,
       member_no: memberNo,
@@ -2208,10 +2437,10 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
       age,
       profession,
       area,
-      education: cleanText(b.education, 160) || null,
-      phone: cleanText(b.phone, 40) || null,
+      education: education || null,
+      phone: phone || null,
       email: email || null,
-      hobbies: cleanText(b.hobbies, 240) || null,
+      hobbies: hobbies || null,
       about: cleanText(b.about, 1200) || null,
       photo_url: photoUrl,
       photo_visible: photoVisible,
@@ -2331,9 +2560,34 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   const b = req.body || {};
   const updates: Record<string, any> = {};
 
+  if (b.memberNo !== undefined) {
+    const requestedNo = normalizeMemberNoInput(b.memberNo);
+    if (!requestedNo || !isValidMemberNoFormat(requestedNo)) {
+      res.status(400).json({ error: 'সঠিক সদস্য নং দিন (যেমন: CKS-105)' });
+      return;
+    }
+    const { data: conflictRows, error: conflictErr } = await supabase!
+      .from('members')
+      .select('id, name, member_no')
+      .neq('id', id)
+      .ilike('member_no', requestedNo)
+      .limit(1);
+    if (conflictErr) {
+      res.status(500).json({ error: 'সদস্য নং যাচাই করা যায়নি' });
+      return;
+    }
+    if (conflictRows && conflictRows.length > 0) {
+      res.status(409).json({
+        error: `সদস্য নং (${conflictRows[0].member_no}) ইতিমধ্যে '${conflictRows[0].name}'-এর জন্য ব্যবহৃত হচ্ছে`,
+      });
+      return;
+    }
+    updates.member_no = requestedNo;
+  }
+
   if (b.name !== undefined) updates.name = cleanText(b.name, 120);
   if (b.age !== undefined) {
-    const age = Number(b.age);
+    const age = Number(normalizeAsciiDigits(b.age));
     if (!Number.isInteger(age) || age < 16 || age > 100) {
       res.status(400).json({ error: 'সঠিক বয়স দিন' });
       return;
@@ -2413,12 +2667,23 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
     await saveMemberBloodGroupExtra(id, nextBloodGroup);
   }
 
+  if (beforeRow && data.member_no && beforeRow.member_no !== data.member_no) {
+    await supabase!
+      .from('poll_votes')
+      .update({ member_no: data.member_no })
+      .eq('member_id', id);
+  }
+
   if (beforeRow) {
+    const numberNote =
+      beforeRow.member_no !== data.member_no
+        ? `${beforeRow.member_no} -> ${data.member_no}`
+        : String(data.member_no || beforeRow.member_no || '');
     await recordModeratorActivity(res, {
       action: 'update',
       entityType: 'member',
       entityId: id,
-      summary: `সদস্য '${beforeRow.name}' (${beforeRow.member_no}) সম্পাদনা করেছেন`,
+      summary: `সদস্য '${beforeRow.name}' (${numberNote}) সম্পাদনা করেছেন`,
       beforeData: beforeRow,
       afterData: data,
     });
@@ -7496,6 +7761,24 @@ async function sendTransactionalEmail(opts: {
   }
 }
 
+function sendMemberEventEmailNotification(opts: {
+  recipientEmail: unknown;
+  subject: string;
+  text: string;
+  viewUrl?: string;
+}) {
+  const email = typeof opts.recipientEmail === 'string' ? opts.recipientEmail.trim() : '';
+  if (!email || !isValidEmail(email)) return;
+  const env = getBulkChannelEnv();
+  if (!env.emailConfigured) return;
+  void sendTransactionalEmail({
+    to: email,
+    subject: opts.subject,
+    text: opts.text,
+    viewUrl: opts.viewUrl || `${OFFICIAL_WEBSITE_URL}/member/dashboard`,
+  }).catch(() => undefined);
+}
+
 function generateReadablePassword(length = 8): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
   let out = '';
@@ -8362,6 +8645,11 @@ app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, 
         supabase!.from('moderator_activities').update({ after_data: u.nextData }).eq('id', u.id),
       ),
     );
+    pushToMemberWs(partnerId, 'dm:read', {
+      partnerId: me,
+      messageIds: toMarkRead.map((u) => String(u.nextData.id)),
+      readAt: nowIso,
+    });
   }
 
   messages.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
@@ -8407,7 +8695,7 @@ app.post(
 
     const { data: partnerRow } = await findMemberRowByIdOrNo(
       toInput,
-      'id, member_no, name',
+      'id, member_no, name, email',
     );
     if (!partnerRow) {
       res.status(404).json({ error: 'প্রাপক সদস্য পাওয়া যায়নি' });
@@ -8517,6 +8805,17 @@ app.post(
       partnerId,
       message: responseMsg,
       requestStatus: threadState.status,
+    });
+
+    const isRequestPending = threadState.status === 'pending';
+    const previewSnippet = text.length > 180 ? `${text.slice(0, 180)}...` : text;
+    sendMemberEventEmailNotification({
+      recipientEmail: partnerRow.email,
+      subject: isRequestPending
+        ? `নতুন মেসেজ রিকোয়েস্ট: ${session.memberRow.name} (${session.memberRow.member_no})`
+        : `নতুন মেসেজ: ${session.memberRow.name} (${session.memberRow.member_no})`,
+      text: `প্রিয় ${partnerRow.name},\n\nসদস্য ${session.memberRow.name} (${session.memberRow.member_no}) আপনাকে ${isRequestPending ? 'একটি নতুন মেসেজ রিকোয়েস্ট' : 'একটি নতুন মেসেজ'} পাঠিয়েছেন:\n\n"${previewSnippet}"\n\nউত্তর দিতে ও ইনবক্স দেখতে আপনার সদস্য ড্যাশবোর্ডে প্রবেশ করুন।`,
+      viewUrl: `${OFFICIAL_WEBSITE_URL}/member/dashboard`,
     });
 
     res.json({
@@ -8641,6 +8940,8 @@ interface StoredAudioCall {
   answerSdp?: string;
   callerCandidates: string[];
   calleeCandidates: string[];
+  callerOnHold?: boolean;
+  calleeOnHold?: boolean;
   createdAt: string;
   updatedAt: string;
   endedReason?: string;
@@ -8736,7 +9037,7 @@ app.post(
 
     const { data: partnerRow } = await findMemberRowByIdOrNo(
       toInput,
-      'id, member_no, name, photo_visible',
+      'id, member_no, name, email, photo_visible',
     );
     if (!partnerRow) {
       res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
@@ -8814,6 +9115,14 @@ app.post(
     }
 
     pushToMemberWs(partnerId, 'call:incoming', { call });
+
+    sendMemberEventEmailNotification({
+      recipientEmail: partnerRow.email,
+      subject: `ইনকামিং অডিও কল: ${session.memberRow.name} (${session.memberRow.member_no})`,
+      text: `প্রিয় ${partnerRow.name},\n\nসদস্য ${session.memberRow.name} (${session.memberRow.member_no}) আপনাকে চিরকুমার সংঘ বাংলাদেশ ইনবক্স থেকে অডিও কল দিচ্ছেন।\n\nকলটি রিসিভ করতে অথবা ইনবক্স দেখতে নিচের লিংকে ক্লিক করুন।`,
+      viewUrl: `${OFFICIAL_WEBSITE_URL}/member/dashboard`,
+    });
+
     res.json({ ok: true, call });
   },
 );
@@ -8961,6 +9270,42 @@ app.post('/api/member-calls/:id/end', requireSupabase, requireMember, async (req
   res.json({ ok: true, call });
 });
 
+app.post('/api/member-calls/:id/hold', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const callId = cleanText(req.params.id, 80);
+  const onHold = Boolean(req.body?.onHold);
+
+  const call = await getAudioCallRecord(callId);
+  if (!call) {
+    res.status(404).json({ error: 'কল পাওয়া যায়নি' });
+    return;
+  }
+  if (call.callerId !== me && call.calleeId !== me) {
+    res.status(403).json({ error: 'অনুমতি নেই' });
+    return;
+  }
+  if (call.status === 'ended' || call.status === 'rejected') {
+    res.status(409).json({ error: 'কলটি ইতিমধ্যেই শেষ হয়ে গেছে' });
+    return;
+  }
+
+  const isCaller = call.callerId === me;
+  if (isCaller) {
+    call.callerOnHold = onHold;
+  } else {
+    call.calleeOnHold = onHold;
+  }
+  call.updatedAt = new Date().toISOString();
+  await saveAudioCallRecord(call);
+
+  const otherId = isCaller ? call.calleeId : call.callerId;
+  pushToMemberWs(otherId, 'call:hold', { call });
+  res.json({ ok: true, call });
+});
+
 // Public: Resolve recipient profile for /letter/:memberRef composer page
 app.get('/api/public/letter-recipient/:ref', requireSupabase, async (req, res) => {
   const rawRef = cleanText(decodeURIComponent(req.params.ref || ''), 80);
@@ -9014,7 +9359,7 @@ app.post(
 
     const { data: recipientRow } = await findMemberRowByIdOrNo(
       rawTarget,
-      'id, member_no, name',
+      'id, member_no, name, email',
     );
     if (!recipientRow) {
       res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
@@ -9053,6 +9398,14 @@ app.post(
       res.status(500).json({ error: 'চিঠি পাঠানো যায়নি' });
       return;
     }
+
+    const previewMsg = message.length > 220 ? `${message.slice(0, 220)}...` : message;
+    sendMemberEventEmailNotification({
+      recipientEmail: recipientRow.email,
+      subject: `নতুন চিঠি এসেছে (${senderName}) — চিরকুমার সংঘ বাংলাদেশ`,
+      text: `প্রিয় ${recipientRow.name},\n\n"${senderName}" আপনাকে একটি নতুন চিঠি পাঠিয়েছেন:\n\n"${previewMsg}"\n\nচিঠিটি পড়তে, উত্তর লিখতে এবং কার্ড আকারে শেয়ার করতে আপনার সদস্য ড্যাশবোর্ডে প্রবেশ করুন।`,
+      viewUrl: `${OFFICIAL_WEBSITE_URL}/member/dashboard`,
+    });
 
     res.json({ ok: true, letterId: id });
   },

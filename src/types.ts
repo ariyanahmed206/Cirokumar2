@@ -20,6 +20,18 @@ export interface Member {
   username?: string;
 }
 
+export interface DuplicateMemberMatch {
+  id: string;
+  memberNo: string;
+  name: string;
+  area?: string;
+  matchedFields: string[];
+}
+
+export type RegisterMemberResult =
+  | { ok: true; member: Member }
+  | { ok: false; error: string; duplicate?: DuplicateMemberMatch };
+
 export interface MemberDirectMessage {
   id: string;
   threadKey: string;
@@ -32,6 +44,7 @@ export interface MemberDirectMessage {
   text: string;
   readAt?: string | null;
   createdAt: string;
+  localStatus?: 'sending' | 'failed';
 }
 
 export interface MemberInboxPartner {
@@ -78,6 +91,8 @@ export interface MemberAudioCallSession {
   answerSdp?: string;
   callerCandidates: string[];
   calleeCandidates: string[];
+  callerOnHold?: boolean;
+  calleeOnHold?: boolean;
   createdAt: string;
   updatedAt: string;
   endedReason?: string;

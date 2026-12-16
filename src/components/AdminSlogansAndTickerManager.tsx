@@ -15,6 +15,7 @@ import { useStore } from '../context/StoreContext';
 import { OFFICIAL_SLOGANS } from '../data/seed';
 import { HeadlineTickerSettings } from '../types';
 import { formatBnDate, toBnDigits } from '../utils/bengali';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 const MAX_SLOGANS = 30;
 const MAX_CUSTOM_HEADLINES = 25;
@@ -80,6 +81,7 @@ export function AdminSlogansAndTickerManager({ section = 'all' }: AdminSlogansAn
   const [newHeadline, setNewHeadline] = useState('');
   const [sourceTab, setSourceTab] = useState<'notices' | 'events' | 'news'>('notices');
   const [savingTicker, setSavingTicker] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<'slogans' | 'ticker' | null>(null);
 
   useEffect(() => {
     setTicker(serverTicker);
@@ -299,10 +301,10 @@ export function AdminSlogansAndTickerManager({ section = 'all' }: AdminSlogansAn
           <button
             type="button"
             disabled={savingSlogans || !slogansDirty}
-            onClick={handleSaveSlogans}
+            onClick={() => setConfirmTarget('slogans')}
             className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
           >
-            {savingSlogans ? 'সংরক্ষণ হচ্ছে...' : 'মূলমন্ত্র সংরক্ষণ করুন'}
+            {savingSlogans ? 'সেভ হচ্ছে...' : 'মূলমন্ত্র সংরক্ষণ করুন'}
           </button>
         </div>
       </div>
@@ -553,14 +555,39 @@ export function AdminSlogansAndTickerManager({ section = 'all' }: AdminSlogansAn
           <button
             type="button"
             disabled={savingTicker || !tickerDirty}
-            onClick={handleSaveTicker}
+            onClick={() => setConfirmTarget('ticker')}
             className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
           >
-            {savingTicker ? 'সংরক্ষণ হচ্ছে...' : 'শিরোনাম সংরক্ষণ করুন'}
+            {savingTicker ? 'সেভ হচ্ছে...' : 'শিরোনাম সংরক্ষণ করুন'}
           </button>
         </div>
       </div>
       ) : null}
+
+      <ConfirmActionModal
+        open={confirmTarget !== null}
+        title={
+          confirmTarget === 'slogans'
+            ? 'মূলমন্ত্র সংশোধন নিশ্চিত করুন'
+            : 'নিউজ টিকার সংশোধন নিশ্চিত করুন'
+        }
+        message={
+          confirmTarget === 'slogans'
+            ? 'আপনি কি পরিবর্তিত মূলমন্ত্রগুলো সংরক্ষণ করতে চান?'
+            : 'আপনি কি শিরোনাম (নিউজ টিকার) সেটিংস সংরক্ষণ করতে চান?'
+        }
+        busyLabel="সেভ হচ্ছে..."
+        busy={savingSlogans || savingTicker}
+        onCancel={() => setConfirmTarget(null)}
+        onConfirm={async () => {
+          if (confirmTarget === 'slogans') {
+            await handleSaveSlogans();
+          } else if (confirmTarget === 'ticker') {
+            await handleSaveTicker();
+          }
+          setConfirmTarget(null);
+        }}
+      />
     </>
   );
 }

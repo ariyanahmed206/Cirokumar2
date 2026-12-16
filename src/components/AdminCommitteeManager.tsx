@@ -13,6 +13,7 @@ import { useStore } from '../context/StoreContext';
 import { Committee, Member } from '../types';
 import { getInitials, getTodayIso, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 function numericMemberNo(memberNo: string): number {
   const match = memberNo.match(/(\d+)/);
@@ -80,6 +81,13 @@ export function AdminCommitteeManager() {
   const [memberSearch, setMemberSearch] = useState('');
   const [activePanel, setActivePanel] = useState<ActivePanel>('none');
   const [busy, setBusy] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    tone: 'danger' | 'primary';
+    busyLabel: string;
+    action: () => Promise<void>;
+  } | null>(null);
 
   // Single add state
   const [singleSearch, setSingleSearch] = useState('');
@@ -284,6 +292,17 @@ export function AdminCommitteeManager() {
     setSingleMemberId('');
     setSingleRole('');
     setSingleSearch('');
+  };
+
+  const requestSaveInlineRole = (memberId: string, memberName: string) => {
+    if (!selectedCommittee) return;
+    setPendingConfirm({
+      title: 'কমিটির পদবি সংশোধন নিশ্চিত করুন',
+      message: `আপনি কি '${memberName}'-এর পদবি "${editingRole.trim() || 'সদস্য'}" হিসেবে সেভ করতে চান?`,
+      tone: 'primary',
+      busyLabel: 'সেভ হচ্ছে...',
+      action: () => handleSaveInlineRole(memberId),
+    });
   };
 
   const handleSaveInlineRole = async (memberId: string) => {
@@ -816,7 +835,15 @@ export function AdminCommitteeManager() {
               <button
                 type="button"
                 disabled={busy || removeSelectedIds.length === 0}
-                onClick={handleBulkRemoveSubmit}
+                onClick={() =>
+                  setPendingConfirm({
+                    title: 'কমিটি থেকে সদস্য সরান',
+                    message: `আপনি কি নির্বাচিত ${toBnDigits(removeSelectedIds.length)} জন সদস্যকে কমিটি থেকে মুছে ফেলতে চান?`,
+                    tone: 'danger',
+                    busyLabel: 'মুছে ফেলা হচ্ছে...',
+                    action: handleBulkRemoveSubmit,
+                  })
+                }
                 className="px-3.5 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-45 tabular-nums"
               >
                 {busy ? 'সরানো হচ্ছে...' : `${toBnDigits(removeSelectedIds.length)} জন সরান`}
@@ -921,7 +948,7 @@ export function AdminCommitteeManager() {
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
-                                  handleSaveInlineRole(assignment.memberId);
+                                  requestSaveInlineRole(assignment.memberId, mem?.name || 'সদস্য');
                                 } else if (e.key === 'Escape') {
                                   setEditingMemberId(null);
                                   setEditingRole('');
@@ -933,7 +960,9 @@ export function AdminCommitteeManager() {
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => handleSaveInlineRole(assignment.memberId)}
+                              onClick={() =>
+                                requestSaveInlineRole(assignment.memberId, mem?.name || 'সদস্য')
+                              }
                               aria-label="সংরক্ষণ করুন"
                               className="p-1.5 text-white bg-emerald-600 hover:bg-emerald-700 rounded-md cursor-pointer"
                             >
@@ -973,15 +1002,23 @@ export function AdminCommitteeManager() {
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={async () => {
-                            setBusy(true);
-                            const ok = await removeCommitteeMember(
-                              selectedCommittee.id,
-                              assignment.memberId,
-                            );
-                            setBusy(false);
-                            if (ok) showToast('সদস্য কমিটি থেকে সরানো হয়েছে', 'info');
-                          }}
+                          onClick={() =>
+                            setPendingConfirm({
+                              title: 'সদস্যকে কমিটি থেকে সরান',
+                              message: `আপনি কি '${mem?.name || 'সদস্য'}'-কে "${selectedCommittee.name}" কমিটি থেকে সরাতে চান?`,
+                              tone: 'danger',
+                              busyLabel: 'মুছে ফেলা হচ্ছে...',
+                              action: async () => {
+                                setBusy(true);
+                                const ok = await removeCommitteeMember(
+                                  selectedCommittee.id,
+                                  assignment.memberId,
+                                );
+                                setBusy(false);
+                                if (ok) showToast('সদস্য কমিটি থেকে সরানো হয়েছে', 'info');
+                              },
+                            })
+                          }
                           aria-label={`${mem?.name || 'সদস্য'} কে সরান`}
                           className="p-2 text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
                         >
@@ -995,6 +1032,21 @@ export function AdminCommitteeManager() {
             </div>
           )}
         </div>
+
+        <ConfirmActionModal
+          open={pendingConfirm !== null}
+          title={pendingConfirm?.title || ''}
+          message={pendingConfirm?.message || ''}
+          tone={pendingConfirm?.tone || 'primary'}
+          busyLabel={pendingConfirm?.busyLabel || 'সেভ হচ্ছে...'}
+          busy={busy}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={async () => {
+            if (!pendingConfirm) return;
+            await pendingConfirm.action();
+            setPendingConfirm(null);
+          }}
+        />
       </div>
     );
   }
@@ -1123,40 +1175,43 @@ export function AdminCommitteeManager() {
                   className="flex items-center gap-1.5 shrink-0"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {confirming ? (
-                    <>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleDeleteCommittee(com.id)}
-                        className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer"
-                      >
-                        নিশ্চিত মুছুন
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                      >
-                        না
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(com.id)}
-                      aria-label={`${com.name} মুছুন`}
-                      className="p-2.5 text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingConfirm({
+                        title: 'কমিটি মুছে ফেলুন',
+                        message: `আপনি কি "${com.name}" কমিটি স্থায়ীভাবে মুছে ফেলতে চান?`,
+                        tone: 'danger',
+                        busyLabel: 'মুছে ফেলা হচ্ছে...',
+                        action: () => handleDeleteCommittee(com.id),
+                      })
+                    }
+                    aria-label={`${com.name} মুছুন`}
+                    className="p-2.5 text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
             );
           })}
         </div>
       )}
+
+      <ConfirmActionModal
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        tone={pendingConfirm?.tone || 'primary'}
+        busyLabel={pendingConfirm?.busyLabel || 'সেভ হচ্ছে...'}
+        busy={busy}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={async () => {
+          if (!pendingConfirm) return;
+          await pendingConfirm.action();
+          setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 }

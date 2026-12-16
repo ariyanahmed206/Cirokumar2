@@ -20,6 +20,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
 import { toBnDigits } from '../utils/bengali';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 const NO_WA_STORAGE_KEY = 'cksb_no_whatsapp_members_v1';
 
@@ -95,8 +96,11 @@ export function AdminBulkNoticePanel() {
 
   const [channelStatus, setChannelStatus] = useState<ChannelStatus | null>(null);
   const [search, setSearch] = useState('');
+  const [areaFilter, setAreaFilter] = useState('all');
+  const [showAllSelectedChips, setShowAllSelectedChips] = useState(false);
+  const [confirmSendChannel, setConfirmSendChannel] = useState<'email' | 'wa' | null>(null);
   const [filterMode, setFilterMode] = useState<
-    'all' | 'has_email' | 'has_phone' | 'has_wa' | 'no_wa'
+    'all' | 'selected' | 'has_email' | 'has_phone' | 'has_wa' | 'no_wa'
   >('all');
 
   const [noWhatsappIds, setNoWhatsappIds] = useState<Set<string>>(() => {
@@ -225,24 +229,41 @@ export function AdminBulkNoticePanel() {
     };
   }, [memberContactRows]);
 
+  const uniqueAreas = useMemo(() => {
+    const set = new Set<string>();
+    state.members.forEach((m) => {
+      const a = (m.area || '').trim();
+      if (a) set.add(a);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'bn'));
+  }, [state.members]);
+
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return memberContactRows.filter((row) => {
+      if (filterMode === 'selected' && !selectedIds.has(row.member.id)) return false;
       if (filterMode === 'has_email' && !row.hasEmail) return false;
       if (filterMode === 'has_phone' && !row.hasPhone) return false;
       if (filterMode === 'has_wa' && !row.hasWhatsappLikely) return false;
       if (filterMode === 'no_wa' && !(row.hasPhone && row.isFlaggedNoWa)) return false;
+      if (areaFilter !== 'all' && (row.member.area || '').trim() !== areaFilter) return false;
       if (!q) return true;
       return (
         row.member.name.toLowerCase().includes(q) ||
         row.member.memberNo.toLowerCase().includes(q) ||
         row.member.area.toLowerCase().includes(q) ||
+        (row.member.profession || '').toLowerCase().includes(q) ||
         (row.member.phone || '').toLowerCase().includes(q) ||
         (row.waDigits || '').includes(q) ||
         row.email.toLowerCase().includes(q)
       );
     });
-  }, [memberContactRows, filterMode, search]);
+  }, [memberContactRows, filterMode, areaFilter, search, selectedIds]);
+
+  const selectedMemberRows = useMemo(
+    () => memberContactRows.filter((r) => selectedIds.has(r.member.id)),
+    [memberContactRows, selectedIds],
+  );
 
   const selectedEmailRecipients = useMemo(() => {
     const seen = new Set<string>();
@@ -629,16 +650,340 @@ export function AdminBulkNoticePanel() {
               {toBnDigits(stats.withWa)} জন
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <p className="text-[11px] font-medium text-slate-500">বর্তমানে নির্বাচিত</p>
-            <p className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3">
+            <p className="text-[11px] font-medium text-indigo-700">বর্তমানে নির্বাচিত</p>
+            <p className="text-xl font-bold text-indigo-900 tabular-nums mt-0.5">
               {toBnDigits(selectedIds.size)} জন
             </p>
           </div>
         </div>
       </div>
 
-      {/* Composer Grid: Email & WhatsApp */}
+      {/* Step 1: Prominent Multi-Select Recipient Picker & Search */}
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+        <div className="p-5 border-b border-slate-200 space-y-3.5 bg-slate-50/50">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Users className="w-4 h-4 text-blue-700" />
+                <span>১. প্রাপক সদস্য নির্বাচন ও সার্চ (মাল্টিপল সিলেক্ট)</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                সবাইকে পাঠাতে পারেন অথবা বেছে বেছে সার্চ করে নির্দিষ্ট কয়েকজন সদস্যের চেকবক্সে টিক দিয়ে সিলেক্ট করুন।
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = new Set(selectedIds);
+                  filteredRows.forEach((r) => next.add(r.member.id));
+                  setSelectedIds(next);
+                }}
+                className="px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer"
+              >
+                + ফিল্টার করা সব সিলেক্ট ({toBnDigits(filteredRows.length)})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = new Set<string>();
+                  memberContactRows.forEach((r) => {
+                    if (r.hasEmail) next.add(r.member.id);
+                  });
+                  setSelectedIds(next);
+                }}
+                className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                সব ইমেইল ({toBnDigits(stats.withEmail)})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = new Set<string>();
+                  memberContactRows.forEach((r) => {
+                    if (r.hasWhatsappLikely) next.add(r.member.id);
+                  });
+                  setSelectedIds(next);
+                }}
+                className="px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                সব হোয়াটসঅ্যাপ ({toBnDigits(stats.withWa)})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setFilterMode('all');
+                }}
+                className="px-2.5 py-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
+              >
+                সব সিলেক্ট বাতিল (বেছে নেওয়ার জন্য)
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="নাম, সদস্য নং, এলাকা, মোবাইল বা ইমেইল দিয়ে সদস্য খুঁজুন..."
+                className="w-full pl-9 pr-9 py-2 min-h-[42px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+              {search ? (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="সার্চ মুছুন"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              ) : null}
+            </div>
+            <select
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              aria-label="এলাকা অনুযায়ী ফিল্টার"
+              className="px-3 py-2 min-h-[42px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg sm:max-w-[200px]"
+            >
+              <option value="all">সকল এলাকা</option>
+              {uniqueAreas.map((area) => (
+                <option key={area} value={area}>
+                  {area}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['all', `সবাই (${toBnDigits(stats.total)})`],
+                ['selected', `নির্বাচিত (${toBnDigits(selectedIds.size)})`],
+                ['has_email', `ইমেইল (${toBnDigits(stats.withEmail)})`],
+                ['has_wa', `হোয়াটসঅ্যাপ (${toBnDigits(stats.withWa)})`],
+                ['has_phone', `নম্বর (${toBnDigits(stats.withPhone)})`],
+                ['no_wa', `WA নেই (${toBnDigits(stats.noWa)})`],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setFilterMode(mode)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  filterMode === mode
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {/* Selected Members Chips Preview */}
+          {selectedMemberRows.length > 0 ? (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-blue-950 tabular-nums">
+                  নির্বাচিত প্রাপক: {toBnDigits(selectedMemberRows.length)} জন (ইমেইল:{' '}
+                  {toBnDigits(selectedEmailRecipients.length)} · হোয়াটসঅ্যাপ:{' '}
+                  {toBnDigits(selectedWaRecipients.length)})
+                </span>
+                {selectedMemberRows.length > 12 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllSelectedChips((v) => !v)}
+                    className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    {showAllSelectedChips ? 'সংক্ষিপ্ত করুন' : 'সব নির্বাচিত নাম দেখুন'}
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                {(showAllSelectedChips
+                  ? selectedMemberRows
+                  : selectedMemberRows.slice(0, 12)
+                ).map(({ member }) => (
+                  <span
+                    key={member.id}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-white text-slate-800 border border-blue-200 rounded-md"
+                  >
+                    <span className="truncate max-w-[140px]">
+                      {member.name} ({member.memberNo})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleMemberSelected(member.id)}
+                      aria-label={`${member.name} বাদ দিন`}
+                      className="text-slate-400 hover:text-red-600 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+                {!showAllSelectedChips && selectedMemberRows.length > 12 ? (
+                  <span className="px-2 py-0.5 text-[11px] font-semibold text-blue-800">
+                    + আরও {toBnDigits(selectedMemberRows.length - 12)} জন
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+              এখনো কোনো সদস্য সিলেক্ট করা নেই — নিচের তালিকা থেকে যাদের নোটিশ পাঠাতে চান তাদের নামের পাশে টিক দিন।
+            </div>
+          )}
+        </div>
+
+        {filteredRows.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500">
+            কোনো সদস্য পাওয়া যায়নি।
+          </div>
+        ) : (
+          <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200 sticky top-0 z-10">
+                <tr className="text-[11px] font-semibold text-slate-600">
+                  <th className="py-2.5 pl-4 pr-2 w-10">বাছাই</th>
+                  <th className="py-2.5 px-3">সদস্য</th>
+                  <th className="py-2.5 px-3">নাম্বার</th>
+                  <th className="py-2.5 px-3">ইমেইল</th>
+                  <th className="py-2.5 pl-3 pr-4 text-right">দ্রুত অ্যাকশন</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
+                {filteredRows.map(({ member, email, waDigits, isFlaggedNoWa }) => {
+                  const checked = selectedIds.has(member.id);
+                  const st = waStatuses[member.id];
+                  return (
+                    <tr
+                      key={member.id}
+                      onClick={() => toggleMemberSelected(member.id)}
+                      className={`hover:bg-slate-50/80 cursor-pointer ${checked ? 'bg-blue-50/35' : ''}`}
+                    >
+                      <td className="py-2.5 pl-4 pr-2 align-middle">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleMemberSelected(member.id);
+                          }}
+                          aria-label={`${member.name} নির্বাচন করুন`}
+                          className="text-blue-700 cursor-pointer"
+                        >
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-400" />
+                          )}
+                        </button>
+                      </td>
+                      <td className="py-2.5 px-3 align-middle">
+                        <p className="font-semibold text-slate-900">{member.name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {member.memberNo} · {member.area}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-3 align-middle">
+                        {member.phone ? (
+                          <div className="space-y-1" onClick={(e) => e.stopPropagation()}>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-200 rounded">
+                              <Phone className="w-3 h-3 text-slate-500 shrink-0" />
+                              <span>নাম্বার</span>
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isFlaggedNoWa ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleNoWhatsappFlag(member.id)}
+                                  title="পুনরায় হোয়াটসঅ্যাপ সক্রিয় করুন"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 rounded cursor-pointer"
+                                >
+                                  <Ban className="w-2.5 h-2.5" />
+                                  <span>WA নেই (ফিরান)</span>
+                                </button>
+                              ) : waDigits ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleNoWhatsappFlag(member.id)}
+                                  title="হোয়াটসঅ্যাপ না থাকলে চিহ্নিত করুন"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
+                                >
+                                  <Check className="w-2.5 h-2.5" />
+                                  <span>হোয়াটসঅ্যাপ</span>
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-amber-700">অবৈধ নাম্বার</span>
+                              )}
+
+                              {st === 'sent' ? (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>পাঠানো হয়েছে</span>
+                                </span>
+                              ) : st === 'opened' ? (
+                                <span className="text-[10px] font-medium text-blue-700">
+                                  WA খোলা হয়েছে
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">নেই</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 align-middle">
+                        {email ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded whitespace-nowrap">
+                            <Mail className="w-3 h-3 shrink-0" />
+                            <span>ইমেইল</span>
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">নেই</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 pl-3 pr-4 align-middle text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-1.5">
+                          {waDigits && !isFlaggedNoWa ? (
+                            <a
+                              href={buildWaUrl(waDigits, member)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() =>
+                                setWaStatuses((prev) => ({ ...prev, [member.id]: 'opened' }))
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
+                            >
+                              <MessageSquare className="w-3 h-3" />
+                              <span>WA</span>
+                            </a>
+                          ) : null}
+                          {email ? (
+                            <a
+                              href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(emailSubject.trim() || 'চিরকুমার সংঘ বাংলাদেশ')}&body=${encodeURIComponent(appendOfficialFooter(emailBody, emailViewUrl || undefined))}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                            >
+                              <Mail className="w-3 h-3" />
+                              <span>Mail</span>
+                            </a>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Step 2: Composer Grid: Email & WhatsApp */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         {/* 1. Bulk Email Composer */}
         <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
@@ -785,14 +1130,20 @@ export function AdminBulkNoticePanel() {
                 <button
                   type="button"
                   disabled={sendingEmail || selectedEmailRecipients.length === 0}
-                  onClick={handleSendBulkEmailServer}
+                  onClick={() => {
+                    if (!emailSubject.trim() || !emailBody.trim()) {
+                      showToast('ইমেইলের বিষয় ও বার্তা লিখুন', 'error');
+                      return;
+                    }
+                    setConfirmSendChannel('email');
+                  }}
                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                   <span>
                     {sendingEmail
                       ? 'ইমেইল পাঠানো হচ্ছে...'
-                      : `একসাথে সবাইকে ইমেইল পাঠান (${toBnDigits(selectedEmailRecipients.length)})`}
+                      : `নির্বাচিত সদস্যদের ইমেইল পাঠান (${toBnDigits(selectedEmailRecipients.length)})`}
                   </span>
                 </button>
               ) : null}
@@ -1031,14 +1382,20 @@ export function AdminBulkNoticePanel() {
                 <button
                   type="button"
                   disabled={sendingWa || selectedWaRecipients.length === 0}
-                  onClick={handleSendBulkWhatsAppServer}
+                  onClick={() => {
+                    if (waMode === 'text' && !waMessage.trim()) {
+                      showToast('হোয়াটসঅ্যাপ বার্তা লিখুন', 'error');
+                      return;
+                    }
+                    setConfirmSendChannel('wa');
+                  }}
                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                   <span>
                     {sendingWa && waProgress
                       ? `পাঠানো হচ্ছে (${toBnDigits(waProgress.done)}/${toBnDigits(waProgress.total)})...`
-                      : `সার্ভার থেকে সবাইকে হোয়াটসঅ্যাপ পাঠান (${toBnDigits(selectedWaRecipients.length)})`}
+                      : `সার্ভার থেকে নির্বাচিতদের হোয়াটসঅ্যাপ পাঠান (${toBnDigits(selectedWaRecipients.length)})`}
                   </span>
                 </button>
               </div>
@@ -1178,238 +1535,30 @@ export function AdminBulkNoticePanel() {
         </div>
       </div>
 
-      {/* Member Directory (Numbers & Emails Table) */}
-      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="p-5 border-b border-slate-200 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Users className="w-4 h-4 text-blue-700" />
-              <span>সদস্যদের মোবাইল নম্বর ও ইমেইল তালিকা</span>
-            </h3>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const next = new Set(selectedIds);
-                  filteredRows.forEach((r) => next.add(r.member.id));
-                  setSelectedIds(next);
-                }}
-                className="px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 cursor-pointer"
-              >
-                সব সিলেক্ট
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = new Set<string>();
-                  memberContactRows.forEach((r) => {
-                    if (r.hasEmail) next.add(r.member.id);
-                  });
-                  setSelectedIds(next);
-                }}
-                className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
-              >
-                শুধু ইমেইল ({toBnDigits(stats.withEmail)})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = new Set<string>();
-                  memberContactRows.forEach((r) => {
-                    if (r.hasWhatsappLikely) next.add(r.member.id);
-                  });
-                  setSelectedIds(next);
-                }}
-                className="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
-              >
-                শুধু হোয়াটসঅ্যাপ ({toBnDigits(stats.withWa)})
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedIds(new Set())}
-                className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 cursor-pointer"
-              >
-                সিলেক্ট বাতিল
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="নাম, সদস্য নং, এলাকা, মোবাইল বা ইমেইল দিয়ে খুঁজুন..."
-                className="w-full pl-9 pr-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['all', `সবাই (${toBnDigits(stats.total)})`],
-                  ['has_email', `ইমেইল (${toBnDigits(stats.withEmail)})`],
-                  ['has_wa', `হোয়াটসঅ্যাপ (${toBnDigits(stats.withWa)})`],
-                  ['has_phone', `নম্বর (${toBnDigits(stats.withPhone)})`],
-                  ['no_wa', `WA নেই (${toBnDigits(stats.noWa)})`],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setFilterMode(mode)}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                    filterMode === mode
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {filteredRows.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">
-            কোনো সদস্য পাওয়া যায়নি।
-          </div>
-        ) : (
-          <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
-            <table className="w-full text-left border-collapse">
-              <thead className="bg-slate-50 border-b border-slate-200 sticky top-0 z-10">
-                <tr className="text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 pl-4 pr-2 w-10">বাছাই</th>
-                  <th className="py-2.5 px-3">সদস্য</th>
-                  <th className="py-2.5 px-3">নাম্বার</th>
-                  <th className="py-2.5 px-3">ইমেইল</th>
-                  <th className="py-2.5 pl-3 pr-4 text-right">দ্রুত অ্যাকশন</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
-                {filteredRows.map(({ member, email, waDigits, isFlaggedNoWa }) => {
-                  const checked = selectedIds.has(member.id);
-                  const st = waStatuses[member.id];
-                  return (
-                    <tr
-                      key={member.id}
-                      className={`hover:bg-slate-50/80 ${checked ? 'bg-blue-50/25' : ''}`}
-                    >
-                      <td className="py-2.5 pl-4 pr-2 align-middle">
-                        <button
-                          type="button"
-                          onClick={() => toggleMemberSelected(member.id)}
-                          aria-label={`${member.name} নির্বাচন করুন`}
-                          className="text-blue-700 cursor-pointer"
-                        >
-                          {checked ? (
-                            <CheckSquare className="w-4 h-4" />
-                          ) : (
-                            <Square className="w-4 h-4 text-slate-400" />
-                          )}
-                        </button>
-                      </td>
-                      <td className="py-2.5 px-3 align-middle">
-                        <p className="font-semibold text-slate-900">{member.name}</p>
-                        <p className="text-[11px] text-slate-500">
-                          {member.memberNo} · {member.area}
-                        </p>
-                      </td>
-                      <td className="py-2.5 px-3 align-middle">
-                        {member.phone ? (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-200 rounded">
-                              <Phone className="w-3 h-3 text-slate-500 shrink-0" />
-                              <span>নাম্বার</span>
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {isFlaggedNoWa ? (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleNoWhatsappFlag(member.id)}
-                                  title="পুনরায় হোয়াটসঅ্যাপ সক্রিয় করুন"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 rounded cursor-pointer"
-                                >
-                                  <Ban className="w-2.5 h-2.5" />
-                                  <span>WA নেই (ফিরান)</span>
-                                </button>
-                              ) : waDigits ? (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleNoWhatsappFlag(member.id)}
-                                  title="হোয়াটসঅ্যাপ না থাকলে চিহ্নিত করুন"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
-                                >
-                                  <Check className="w-2.5 h-2.5" />
-                                  <span>হোয়াটসঅ্যাপ</span>
-                                </button>
-                              ) : (
-                                <span className="text-[10px] text-amber-700">অবৈধ নাম্বার</span>
-                              )}
-
-                              {st === 'sent' ? (
-                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  <span>পাঠানো হয়েছে</span>
-                                </span>
-                              ) : st === 'opened' ? (
-                                <span className="text-[10px] font-medium text-blue-700">
-                                  WA খোলা হয়েছে
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                        ) : (
-                          <span className="text-xs text-slate-400">নেই</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 align-middle">
-                        {email ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded whitespace-nowrap">
-                            <Mail className="w-3 h-3 shrink-0" />
-                            <span>ইমেইল</span>
-                          </span>
-                        ) : (
-                          <span className="text-xs text-slate-400">নেই</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 pl-3 pr-4 align-middle text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          {waDigits && !isFlaggedNoWa ? (
-                            <a
-                              href={buildWaUrl(waDigits, member)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={() =>
-                                setWaStatuses((prev) => ({ ...prev, [member.id]: 'opened' }))
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
-                            >
-                              <MessageSquare className="w-3 h-3" />
-                              <span>WA</span>
-                            </a>
-                          ) : null}
-                          {email ? (
-                            <a
-                              href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(emailSubject.trim() || 'চিরকুমার সংঘ বাংলাদেশ')}&body=${encodeURIComponent(appendOfficialFooter(emailBody, emailViewUrl || undefined))}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
-                            >
-                              <Mail className="w-3 h-3" />
-                              <span>Mail</span>
-                            </a>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <ConfirmActionModal
+        open={confirmSendChannel !== null}
+        title={
+          confirmSendChannel === 'email'
+            ? 'বাল্ক ইমেইল পাঠানো নিশ্চিত করুন'
+            : 'বাল্ক হোয়াটসঅ্যাপ পাঠানো নিশ্চিত করুন'
+        }
+        message={
+          confirmSendChannel === 'email'
+            ? `আপনি কি নির্বাচিত ${toBnDigits(selectedEmailRecipients.length)} জন সদস্যের ইমেইলে এই বার্তা পাঠাতে চান?`
+            : `আপনি কি নির্বাচিত ${toBnDigits(selectedWaRecipients.length)} জন সদস্যের হোয়াটসঅ্যাপে এই বার্তা পাঠাতে চান?`
+        }
+        busyLabel="পাঠানো হচ্ছে..."
+        busy={sendingEmail || sendingWa}
+        onCancel={() => setConfirmSendChannel(null)}
+        onConfirm={async () => {
+          if (confirmSendChannel === 'email') {
+            await handleSendBulkEmailServer();
+          } else if (confirmSendChannel === 'wa') {
+            await handleSendBulkWhatsAppServer();
+          }
+          setConfirmSendChannel(null);
+        }}
+      />
     </div>
   );
 }

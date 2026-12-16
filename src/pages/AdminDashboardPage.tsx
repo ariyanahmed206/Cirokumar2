@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -14,6 +14,7 @@ import {
   History,
   Image as ImageIcon,
   Link2,
+  Loader2,
   Lock,
   LogOut,
   MessageCircle,
@@ -48,6 +49,11 @@ import {
   readPdfFile,
   toBnDigits,
 } from '../utils/bengali';
+import {
+  findAvailableGapMemberNos,
+  isValidMemberNoFormat,
+  normalizeMemberNoInput,
+} from '../utils/memberDuplicate';
 import { ResilientImage } from '../components/ResilientImage';
 import { AdminCommitteeManager } from '../components/AdminCommitteeManager';
 import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActivityLog';
@@ -58,6 +64,7 @@ import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
 import { AdminLiveChatPanel } from '../components/AdminLiveChatPanel';
 import { AdminBulkNoticePanel } from '../components/AdminBulkNoticePanel';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
+import { ConfirmActionModal } from '../components/ConfirmActionModal';
 import { ASSETS } from '../data/seed';
 import { DEFAULT_CONSTITUTION_TEXT } from '../data/constitution';
 
@@ -170,11 +177,22 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
   const [tab, setTab] = useState<AdminTab | null>(null);
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    tone?: 'danger' | 'primary';
+    busyLabel?: string;
+    action: () => Promise<void> | void;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [savingSection, setSavingSection] = useState<string | null>(null);
 
   // Member modal/form state
   const [adminMemberQuery, setAdminMemberQuery] = useState('');
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [mMemberNo, setMMemberNo] = useState('');
   const [mName, setMName] = useState('');
   const [mAge, setMAge] = useState('');
   const [mProf, setMProf] = useState('');
@@ -368,6 +386,20 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     };
   }, [currentAdmin, isCloudSynced, getAuthHeaders]);
 
+  const gapMemberNos = useMemo(() => findAvailableGapMemberNos(state.members), [state.members]);
+
+  const normalizedMemberNoPreview = normalizeMemberNoInput(mMemberNo);
+  const memberNoConflict = useMemo(() => {
+    if (!normalizedMemberNoPreview) return null;
+    return (
+      state.members.find(
+        (m) =>
+          m.id !== editingMemberId &&
+          m.memberNo.toUpperCase() === normalizedMemberNoPreview.toUpperCase(),
+      ) || null
+    );
+  }, [state.members, editingMemberId, normalizedMemberNoPreview]);
+
   if (isBootstrapping || isCheckingAuth) {
     return (
       <section className="py-20 bg-slate-50 min-h-[75vh] flex items-center justify-center">
@@ -383,6 +415,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
   const openNewMember = () => {
     setEditingMemberId(null);
+    setMMemberNo('');
     setMName('');
     setMAge('');
     setMProf('');
@@ -402,6 +435,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
   const openEditMember = (m: Member) => {
     setEditingMemberId(m.id);
+    setMMemberNo(m.memberNo);
     setMName(m.name);
     setMAge(String(m.age));
     setMProf(m.profession);
@@ -438,6 +472,17 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     showToast('নতুন ছবি নির্বাচন হয়েছে — সংরক্ষণ করুন');
   };
 
+  const runConfirmedAction = async () => {
+    if (!pendingConfirm) return;
+    setConfirmBusy(true);
+    try {
+      await pendingConfirm.action();
+      setPendingConfirm(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
   const saveMember = async (e: React.FormEvent) => {
     e.preventDefault();
     const ageNum = Number(mAge);
@@ -445,7 +490,27 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('অনুগ্রহ করে সকল বাধ্যতামূলক ক্ষেত্র পূরণ করুন', 'error');
       return;
     }
+
+    const rawMemberNo = mMemberNo.trim();
+    const normalizedNo = normalizeMemberNoInput(rawMemberNo);
+    if (editingMemberId && !normalizedNo) {
+      showToast('সদস্য নং ফাঁকা রাখা যাবে না (যেমন: CKS-105)', 'error');
+      return;
+    }
+    if (rawMemberNo && !isValidMemberNoFormat(normalizedNo)) {
+      showToast('সঠিক সদস্য নং দিন (যেমন: CKS-105)', 'error');
+      return;
+    }
+    if (normalizedNo && memberNoConflict) {
+      showToast(
+        `সদস্য নং (${memberNoConflict.memberNo}) ইতিমধ্যে '${memberNoConflict.name}'-এর জন্য ব্যবহৃত হচ্ছে`,
+        'error',
+      );
+      return;
+    }
+
     const payload = {
+      ...(normalizedNo ? { memberNo: normalizedNo } : {}),
       name: mName.trim(),
       age: ageNum,
       profession: mProf.trim(),
@@ -460,20 +525,43 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       ...(mPhotoChanged ? { photoUrl: mPhotoUrl || '' } : {}),
     };
     if (editingMemberId) {
-      const ok = await updateMember(editingMemberId, payload);
-      if (!ok) return;
-      showToast('সদস্য আপডেট করা হয়েছে');
-    } else {
+      const targetId = editingMemberId;
+      const oldMember = state.members.find((m) => m.id === targetId);
+      const numberChangedNote =
+        oldMember && normalizedNo && oldMember.memberNo !== normalizedNo
+          ? ` (সদস্য নং: ${oldMember.memberNo} -> ${normalizedNo})`
+          : '';
+      setPendingConfirm({
+        title: 'সদস্যের তথ্য সংশোধন',
+        message: `আপনি কি '${payload.name}'-এর সংশোধিত তথ্য${numberChangedNote} সেভ করতে চান?`,
+        confirmLabel: 'হ্যাঁ, সেভ করুন',
+        tone: 'primary',
+        busyLabel: 'সেভ হচ্ছে...',
+        action: async () => {
+          const ok = await updateMember(targetId, payload);
+          if (!ok) return;
+          showToast('সদস্য আপডেট করা হয়েছে');
+          setMemberFormOpen(false);
+          setEditingMemberId(null);
+          setMPhotoChanged(false);
+        },
+      });
+      return;
+    }
+    setSavingSection('member_create');
+    try {
       const created = await addMember({
         ...payload,
         photoUrl: mPhotoUrl || undefined,
       });
       if (!created) return;
       showToast('সদস্য যোগ করা হয়েছে');
+      setMemberFormOpen(false);
+      setEditingMemberId(null);
+      setMPhotoChanged(false);
+    } finally {
+      setSavingSection(null);
     }
-    setMemberFormOpen(false);
-    setEditingMemberId(null);
-    setMPhotoChanged(false);
   };
 
   const renderMemberForm = (isInlineEdit: boolean) => (
@@ -491,6 +579,53 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
         </h3>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="admin-member-no" className="text-xs font-semibold text-slate-800">
+              {isInlineEdit ? 'সদস্য নং (পরিবর্তনযোগ্য) *' : 'সদস্য নং (ঐচ্ছিক — ফাঁকা রাখলে স্বয়ংক্রিয় হবে)'}
+            </label>
+            <span className="text-[11px] text-slate-500">
+              উদাহরণ: CKS-105 (শুধু ১০৫ লিখলেও CKS-105 হবে)
+            </span>
+          </div>
+          <input
+            id="admin-member-no"
+            type="text"
+            required={isInlineEdit}
+            value={mMemberNo}
+            onChange={(e) => setMMemberNo(e.target.value)}
+            placeholder={isInlineEdit ? 'যেমন: CKS-105' : 'স্বয়ংক্রিয় অথবা খালি থাকা নম্বর দিন (যেমন: CKS-105)'}
+            className={`w-full px-3 py-2 min-h-[40px] text-sm bg-white border rounded-lg font-mono tabular-nums ${
+              memberNoConflict ? 'border-red-400 focus:outline-none' : 'border-slate-300'
+            }`}
+          />
+          {memberNoConflict ? (
+            <p className="text-xs font-medium text-red-700">
+              সদস্য নং ({memberNoConflict.memberNo}) ইতিমধ্যে &ldquo;{memberNoConflict.name}&rdquo;-এর জন্য ব্যবহৃত হচ্ছে।
+            </p>
+          ) : null}
+          {gapMemberNos.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] font-medium text-slate-600">
+                ডিলিট হওয়া খালি নম্বর (ক্লিক করে বসান):
+              </span>
+              {gapMemberNos.map((gapNo) => (
+                <button
+                  key={gapNo}
+                  type="button"
+                  onClick={() => setMMemberNo(gapNo)}
+                  className={`px-2 py-1 text-[11px] font-semibold font-mono rounded-md border cursor-pointer transition-colors ${
+                    normalizedMemberNoPreview === gapNo
+                      ? 'bg-blue-700 text-white border-blue-700'
+                      : 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                  }`}
+                >
+                  {gapNo}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
         <input
           type="text"
           required
@@ -649,52 +784,77 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             <button
               type="button"
               disabled={mCredBusy || !mNewPassword.trim()}
-              onClick={async () => {
+              onClick={() => {
                 if (mNewPassword.trim().length < 4) {
                   showToast('নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে', 'error');
                   return;
                 }
-                setMCredBusy(true);
-                try {
-                  const res = await adminUpdateMemberCredentials(editingMemberId, {
-                    email: mEmail.trim(),
-                    newPassword: mNewPassword.trim(),
-                    sendEmail: mSendCredEmail,
-                  });
-                  if (res.ok) {
-                    setMNewPassword('');
-                    showToast(
-                      res.emailed
-                        ? 'ইমেইল ও নতুন পাসওয়ার্ড সেট করে সদস্যের ইমেইলে পাঠানো হয়েছে'
-                        : 'ইমেইল ও নতুন পাসওয়ার্ড সেট করা হয়েছে',
-                    );
-                  }
-                } finally {
-                  setMCredBusy(false);
-                }
+                const targetId = editingMemberId;
+                const nextPass = mNewPassword.trim();
+                const nextEmail = mEmail.trim();
+                const shouldSend = mSendCredEmail;
+                setPendingConfirm({
+                  title: 'লগইন পাসওয়ার্ড পরিবর্তন',
+                  message: `আপনি কি '${mName}'-এর নতুন পাসওয়ার্ড ও ইমেইল সেট করতে চান?`,
+                  confirmLabel: 'হ্যাঁ, সেভ করুন',
+                  tone: 'primary',
+                  busyLabel: 'সেভ হচ্ছে...',
+                  action: async () => {
+                    setMCredBusy(true);
+                    try {
+                      const res = await adminUpdateMemberCredentials(targetId, {
+                        email: nextEmail,
+                        newPassword: nextPass,
+                        sendEmail: shouldSend,
+                      });
+                      if (res.ok) {
+                        setMNewPassword('');
+                        showToast(
+                          res.emailed
+                            ? 'ইমেইল ও নতুন পাসওয়ার্ড সেট করে সদস্যের ইমেইলে পাঠানো হয়েছে'
+                            : 'ইমেইল ও নতুন পাসওয়ার্ড সেট করা হয়েছে',
+                        );
+                      }
+                    } finally {
+                      setMCredBusy(false);
+                    }
+                  },
+                });
               }}
               className="px-3 py-1.5 min-h-[38px] text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
             >
-              পাসওয়ার্ড সেট করুন
+              {mCredBusy ? 'সেভ হচ্ছে...' : 'পাসওয়ার্ড সেট করুন'}
             </button>
             <button
               type="button"
               disabled={mCredBusy}
-              onClick={async () => {
-                setMCredBusy(true);
-                try {
-                  const res = await adminUpdateMemberCredentials(editingMemberId, {
-                    email: mEmail.trim(),
-                    resetToDefault: true,
-                    sendEmail: mSendCredEmail,
-                  });
-                  if (res.ok) {
-                    setMNewPassword('');
-                    showToast('পাসওয়ার্ড ডিফল্ট (১২৩৪)-এ রিসেট করা হয়েছে');
-                  }
-                } finally {
-                  setMCredBusy(false);
-                }
+              onClick={() => {
+                const targetId = editingMemberId;
+                const nextEmail = mEmail.trim();
+                const shouldSend = mSendCredEmail;
+                setPendingConfirm({
+                  title: 'ডিফল্ট পাসওয়ার্ড রিসেট',
+                  message: `আপনি কি '${mName}'-এর পাসওয়ার্ড ডিফল্ট (১২৩৪)-এ রিসেট করতে চান?`,
+                  confirmLabel: 'হ্যাঁ, রিসেট করুন',
+                  tone: 'primary',
+                  busyLabel: 'সেভ হচ্ছে...',
+                  action: async () => {
+                    setMCredBusy(true);
+                    try {
+                      const res = await adminUpdateMemberCredentials(targetId, {
+                        email: nextEmail,
+                        resetToDefault: true,
+                        sendEmail: shouldSend,
+                      });
+                      if (res.ok) {
+                        setMNewPassword('');
+                        showToast('পাসওয়ার্ড ডিফল্ট (১২৩৪)-এ রিসেট করা হয়েছে');
+                      }
+                    } finally {
+                      setMCredBusy(false);
+                    }
+                  },
+                });
               }}
               className="px-3 py-1.5 min-h-[38px] text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
             >
@@ -725,9 +885,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
         </button>
         <button
           type="submit"
-          className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+          disabled={savingSection === 'member_create'}
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
         >
-          সংরক্ষণ করুন
+          {savingSection === 'member_create' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+          <span>{savingSection === 'member_create' ? 'সেভ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
         </button>
       </div>
     </form>
@@ -757,27 +919,32 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('অনুগ্রহ করে শিরোনাম ও তারিখ পূরণ করুন', 'error');
       return;
     }
-    const ok = await addNotice({
-      title: nTitle.trim(),
-      description: nDesc.trim() || 'বিস্তারিত তথ্যের জন্য সংযুক্ত ফাইল দেখুন।',
-      date: nDate,
-      time: nTime.trim() || undefined,
-      location: nLoc.trim() || undefined,
-      imageUrl: nImages[0] || undefined,
-      images: nImages.length > 0 ? nImages : undefined,
-      pdfName: nPdfName,
-      pdfDataUrl: nPdfData,
-    });
-    if (!ok) return;
-    setNTitle('');
-    setNDesc('');
-    setNTime('');
-    setNLoc('');
-    setNImages([]);
-    setNPdfName(undefined);
-    setNPdfData(undefined);
-    if (pdfRef.current) pdfRef.current.value = '';
-    showToast('নতুন নোটিশ যোগ করা হয়েছে');
+    setSavingSection('notice_create');
+    try {
+      const ok = await addNotice({
+        title: nTitle.trim(),
+        description: nDesc.trim() || 'বিস্তারিত তথ্যের জন্য সংযুক্ত ফাইল দেখুন।',
+        date: nDate,
+        time: nTime.trim() || undefined,
+        location: nLoc.trim() || undefined,
+        imageUrl: nImages[0] || undefined,
+        images: nImages.length > 0 ? nImages : undefined,
+        pdfName: nPdfName,
+        pdfDataUrl: nPdfData,
+      });
+      if (!ok) return;
+      setNTitle('');
+      setNDesc('');
+      setNTime('');
+      setNLoc('');
+      setNImages([]);
+      setNPdfName(undefined);
+      setNPdfData(undefined);
+      if (pdfRef.current) pdfRef.current.value = '';
+      showToast('নতুন নোটিশ যোগ করা হয়েছে');
+    } finally {
+      setSavingSection(null);
+    }
   };
 
   const saveEvent = async (e: React.FormEvent) => {
@@ -786,27 +953,32 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('অনুগ্রহ করে ইভেন্টের নাম ও তারিখ পূরণ করুন', 'error');
       return;
     }
-    const ok = await addEvent({
-      title: eTitle.trim(),
-      description: eDesc.trim() || 'সকল সদস্যের উপস্থিতি কাম্য।',
-      date: eDate,
-      time: eTime.trim() || 'বিকাল ৪:০০ মিনিট',
-      location: eLoc.trim() || 'ঢাকা',
-      imageUrl: eImages[0] || undefined,
-      images: eImages.length > 0 ? eImages : undefined,
-      pdfName: ePdfName,
-      pdfDataUrl: ePdfData,
-    });
-    if (!ok) return;
-    setETitle('');
-    setEDesc('');
-    setETime('');
-    setELoc('');
-    setEImages([]);
-    setEPdfName(undefined);
-    setEPdfData(undefined);
-    if (eventPdfRef.current) eventPdfRef.current.value = '';
-    showToast('নতুন ইভেন্ট যোগ করা হয়েছে');
+    setSavingSection('event_create');
+    try {
+      const ok = await addEvent({
+        title: eTitle.trim(),
+        description: eDesc.trim() || 'সকল সদস্যের উপস্থিতি কাম্য।',
+        date: eDate,
+        time: eTime.trim() || 'বিকাল ৪:০০ মিনিট',
+        location: eLoc.trim() || 'ঢাকা',
+        imageUrl: eImages[0] || undefined,
+        images: eImages.length > 0 ? eImages : undefined,
+        pdfName: ePdfName,
+        pdfDataUrl: ePdfData,
+      });
+      if (!ok) return;
+      setETitle('');
+      setEDesc('');
+      setETime('');
+      setELoc('');
+      setEImages([]);
+      setEPdfName(undefined);
+      setEPdfData(undefined);
+      if (eventPdfRef.current) eventPdfRef.current.value = '';
+      showToast('নতুন ইভেন্ট যোগ করা হয়েছে');
+    } finally {
+      setSavingSection(null);
+    }
   };
 
   const saveNews = async (e: React.FormEvent) => {
@@ -815,25 +987,30 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('অনুগ্রহ করে নিউজের শিরোনাম ও বিস্তারিত লিখুন', 'error');
       return;
     }
-    const ok = await addNews({
-      title: nwTitle.trim(),
-      summary: nwSummary.trim() || nwContent.trim().slice(0, 200),
-      content: nwContent.trim(),
-      category: nwCategory.trim() || 'সংবাদ',
-      author: nwAuthor.trim() || 'সংবাদ ডেস্ক',
-      publishedAt: nwDate || getTodayIso(),
-      imageUrl: nwImages[0] || undefined,
-      images: nwImages.length > 0 ? nwImages : undefined,
-    });
-    if (!ok) return;
-    setNwTitle('');
-    setNwSummary('');
-    setNwContent('');
-    setNwImages([]);
-    showToast('নতুন নিউজ প্রকাশিত হয়েছে');
+    setSavingSection('news_create');
+    try {
+      const ok = await addNews({
+        title: nwTitle.trim(),
+        summary: nwSummary.trim() || nwContent.trim().slice(0, 200),
+        content: nwContent.trim(),
+        category: nwCategory.trim() || 'সংবাদ',
+        author: nwAuthor.trim() || 'সংবাদ ডেস্ক',
+        publishedAt: nwDate || getTodayIso(),
+        imageUrl: nwImages[0] || undefined,
+        images: nwImages.length > 0 ? nwImages : undefined,
+      });
+      if (!ok) return;
+      setNwTitle('');
+      setNwSummary('');
+      setNwContent('');
+      setNwImages([]);
+      showToast('নতুন নিউজ প্রকাশিত হয়েছে');
+    } finally {
+      setSavingSection(null);
+    }
   };
 
-  const handlePasswordChange = async (e: React.FormEvent) => {
+  const handlePasswordChange = (e: React.FormEvent) => {
     e.preventDefault();
     if (!currPass || !newPass || !confirmNewPass) {
       showToast('সকল ক্ষেত্র পূরণ করুন', 'error');
@@ -843,35 +1020,52 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('নতুন পাসওয়ার্ড মিলছে না', 'error');
       return;
     }
-    const res = await changeAdminPassword(currPass, newPass);
-    if (!res.ok) {
-      showToast(res.error || 'ত্রুটি হয়েছে', 'error');
-      return;
-    }
-    setCurrPass('');
-    setNewPass('');
-    setConfirmNewPass('');
-    showToast('পাসওয়ার্ড পরিবর্তন সফল');
+    const cPass = currPass;
+    const nPass = newPass;
+    setPendingConfirm({
+      title: 'এডমিন পাসওয়ার্ড পরিবর্তন',
+      message: 'আপনি কি আপনার এডমিন লগইন পাসওয়ার্ড পরিবর্তন করে সেভ করতে চান?',
+      confirmLabel: 'হ্যাঁ, পরিবর্তন করুন',
+      tone: 'primary',
+      busyLabel: 'সেভ হচ্ছে...',
+      action: async () => {
+        const res = await changeAdminPassword(cPass, nPass);
+        if (!res.ok) {
+          showToast(res.error || 'ত্রুটি হয়েছে', 'error');
+          return;
+        }
+        setCurrPass('');
+        setNewPass('');
+        setConfirmNewPass('');
+        showToast('পাসওয়ার্ড পরিবর্তন সফল');
+      },
+    });
   };
 
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await createAdminAccount(newAdminUser, newAdminPass, newAdminRole);
-    if (!res.ok) {
-      showToast(res.error || 'ত্রুটি হয়েছে', 'error');
-      return;
+    setSavingSection('admin_create');
+    try {
+      const res = await createAdminAccount(newAdminUser, newAdminPass, newAdminRole);
+      if (!res.ok) {
+        showToast(res.error || 'ত্রুটি হয়েছে', 'error');
+        return;
+      }
+      setNewAdminUser('');
+      setNewAdminPass('');
+      showToast(
+        newAdminRole === 'moderator'
+          ? 'নতুন মডারেটর যোগ করা হয়েছে'
+          : 'নতুন এডমিন যোগ করা হয়েছে',
+      );
+    } finally {
+      setSavingSection(null);
     }
-    setNewAdminUser('');
-    setNewAdminPass('');
-    showToast(
-      newAdminRole === 'moderator'
-        ? 'নতুন মডারেটর যোগ করা হয়েছে'
-        : 'নতুন এডমিন যোগ করা হয়েছে',
-    );
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    if (logoRef.current) logoRef.current.value = '';
     if (!file) return;
     const res = await readImageFile(file, {
       maxDim: 512,
@@ -882,10 +1076,20 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('লোগো আপলোড ব্যর্থ', 'error');
       return;
     }
-    const ok = await updateSettings({ logoUrl: res.dataUrl });
-    if (ok) {
-      showToast('লোগো আপলোড সফল');
-    }
+    const logoDataUrl = res.dataUrl;
+    setPendingConfirm({
+      title: 'সাইট লোগো পরিবর্তন',
+      message: 'আপনি কি নতুন লোগোটি ওয়েবসাইটে সেভ করতে চান?',
+      confirmLabel: 'হ্যাঁ, সেভ করুন',
+      tone: 'primary',
+      busyLabel: 'সেভ হচ্ছে...',
+      action: async () => {
+        const ok = await updateSettings({ logoUrl: logoDataUrl });
+        if (ok) {
+          showToast('লোগো আপলোড সফল');
+        }
+      },
+    });
   };
 
   return (
@@ -1220,14 +1424,23 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={async () => {
-                                      const ok = await deleteMember(m.id);
-                                      if (!ok) return;
-                                      if (isEditingThis) {
-                                        setMemberFormOpen(false);
-                                        setEditingMemberId(null);
-                                      }
-                                      showToast('সদস্য মুছে ফেলা হয়েছে', 'info');
+                                    onClick={() => {
+                                      setPendingConfirm({
+                                        title: 'সদস্য ডিলিট করুন',
+                                        message: `আপনি কি '${m.name}' (${m.memberNo})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান?`,
+                                        confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                        tone: 'danger',
+                                        busyLabel: 'ডিলিট হচ্ছে...',
+                                        action: async () => {
+                                          const ok = await deleteMember(m.id);
+                                          if (!ok) return;
+                                          if (isEditingThis) {
+                                            setMemberFormOpen(false);
+                                            setEditingMemberId(null);
+                                          }
+                                          showToast('সদস্য মুছে ফেলা হয়েছে', 'info');
+                                        },
+                                      });
                                     }}
                                     aria-label={`${m.name} মুছুন`}
                                     className="inline-flex items-center p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -1342,9 +1555,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     </div>
                     <button
                       type="submit"
-                      className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                      disabled={savingSection === 'notice_create'}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
                     >
-                      নোটিশ যোগ করুন
+                      {savingSection === 'notice_create' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : null}
+                      <span>{savingSection === 'notice_create' ? 'সেভ হচ্ছে...' : 'নোটিশ যোগ করুন'}</span>
                     </button>
                   </div>
                 </form>
@@ -1420,12 +1637,21 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    const ok = await deleteNotice(n.id);
-                                    if (ok) {
-                                      if (isEditing) setEditingNoticeId(null);
-                                      showToast('নোটিশ মুছে ফেলা হয়েছে', 'info');
-                                    }
+                                  onClick={() => {
+                                    setPendingConfirm({
+                                      title: 'নোটিশ ডিলিট করুন',
+                                      message: `আপনি কি '${n.title}' নোটিশটি ডিলিট করতে চান?`,
+                                      confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                      tone: 'danger',
+                                      busyLabel: 'ডিলিট হচ্ছে...',
+                                      action: async () => {
+                                        const ok = await deleteNotice(n.id);
+                                        if (ok) {
+                                          if (isEditing) setEditingNoticeId(null);
+                                          showToast('নোটিশ মুছে ফেলা হয়েছে', 'info');
+                                        }
+                                      },
+                                    });
                                   }}
                                   aria-label="নোটিশ মুছুন"
                                   className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -1436,7 +1662,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                             </div>
                             {isEditing ? (
                               <form
-                                onSubmit={async (e) => {
+                                onSubmit={(e) => {
                                   e.preventDefault();
                                   if (!enTitle.trim() || !enDate.trim()) return;
                                   const payload: Record<string, unknown> = {
@@ -1455,11 +1681,21 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     payload.pdfName = '';
                                     payload.pdfDataUrl = '';
                                   }
-                                  const ok = await updateNotice(n.id, payload);
-                                  if (ok) {
-                                    setEditingNoticeId(null);
-                                    showToast('নোটিশ আপডেট করা হয়েছে');
-                                  }
+                                  const noticeId = n.id;
+                                  setPendingConfirm({
+                                    title: 'নোটিশ সংশোধন নিশ্চিত করুন',
+                                    message: `আপনি কি '${enTitle.trim()}' নোটিশের সংশোধন সেভ করতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, সেভ করুন',
+                                    tone: 'primary',
+                                    busyLabel: 'সেভ হচ্ছে...',
+                                    action: async () => {
+                                      const ok = await updateNotice(noticeId, payload);
+                                      if (ok) {
+                                        setEditingNoticeId(null);
+                                        showToast('নোটিশ আপডেট করা হয়েছে');
+                                      }
+                                    },
+                                  });
                                 }}
                                 className="p-4 rounded-lg border border-blue-200 bg-blue-50/50 space-y-3"
                               >
@@ -1676,9 +1912,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     </div>
                     <button
                       type="submit"
-                      className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                      disabled={savingSection === 'event_create'}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
                     >
-                      ইভেন্ট যোগ করুন
+                      {savingSection === 'event_create' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : null}
+                      <span>{savingSection === 'event_create' ? 'সেভ হচ্ছে...' : 'ইভেন্ট যোগ করুন'}</span>
                     </button>
                   </div>
                 </form>
@@ -1748,12 +1988,21 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    const ok = await deleteEvent(ev.id);
-                                    if (ok) {
-                                      if (isEditing) setEditingEventId(null);
-                                      showToast('ইভেন্ট মুছে ফেলা হয়েছে', 'info');
-                                    }
+                                  onClick={() => {
+                                    setPendingConfirm({
+                                      title: 'ইভেন্ট ডিলিট করুন',
+                                      message: `আপনি কি '${ev.title}' ইভেন্টটি ডিলিট করতে চান?`,
+                                      confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                      tone: 'danger',
+                                      busyLabel: 'ডিলিট হচ্ছে...',
+                                      action: async () => {
+                                        const ok = await deleteEvent(ev.id);
+                                        if (ok) {
+                                          if (isEditing) setEditingEventId(null);
+                                          showToast('ইভেন্ট মুছে ফেলা হয়েছে', 'info');
+                                        }
+                                      },
+                                    });
                                   }}
                                   aria-label="ইভেন্ট মুছুন"
                                   className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -1764,7 +2013,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                             </div>
                             {isEditing ? (
                               <form
-                                onSubmit={async (e) => {
+                                onSubmit={(e) => {
                                   e.preventDefault();
                                   if (!eeTitle.trim() || !eeDate.trim()) return;
                                   const payload: Record<string, unknown> = {
@@ -1783,11 +2032,21 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     payload.pdfName = '';
                                     payload.pdfDataUrl = '';
                                   }
-                                  const ok = await updateEvent(ev.id, payload);
-                                  if (ok) {
-                                    setEditingEventId(null);
-                                    showToast('ইভেন্ট আপডেট করা হয়েছে');
-                                  }
+                                  const eventId = ev.id;
+                                  setPendingConfirm({
+                                    title: 'ইভেন্ট সংশোধন নিশ্চিত করুন',
+                                    message: `আপনি কি '${eeTitle.trim()}' ইভেন্টের সংশোধন সেভ করতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, সেভ করুন',
+                                    tone: 'primary',
+                                    busyLabel: 'সেভ হচ্ছে...',
+                                    action: async () => {
+                                      const ok = await updateEvent(eventId, payload);
+                                      if (ok) {
+                                        setEditingEventId(null);
+                                        showToast('ইভেন্ট আপডেট করা হয়েছে');
+                                      }
+                                    },
+                                  });
                                 }}
                                 className="p-4 rounded-lg border border-blue-200 bg-blue-50/50 space-y-3"
                               >
@@ -1970,9 +2229,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   <div className="flex justify-end">
                     <button
                       type="submit"
-                      className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                      disabled={savingSection === 'news_create'}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
                     >
-                      নিউজ প্রকাশ করুন
+                      {savingSection === 'news_create' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : null}
+                      <span>{savingSection === 'news_create' ? 'সেভ হচ্ছে...' : 'নিউজ প্রকাশ করুন'}</span>
                     </button>
                   </div>
                 </form>
@@ -2041,12 +2304,21 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    const ok = await deleteNews(post.id);
-                                    if (ok) {
-                                      if (isEditing) setEditingNewsId(null);
-                                      showToast('নিউজ মুছে ফেলা হয়েছে', 'info');
-                                    }
+                                  onClick={() => {
+                                    setPendingConfirm({
+                                      title: 'নিউজ ডিলিট করুন',
+                                      message: `আপনি কি '${post.title}' নিউজটি ডিলিট করতে চান?`,
+                                      confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                      tone: 'danger',
+                                      busyLabel: 'ডিলিট হচ্ছে...',
+                                      action: async () => {
+                                        const ok = await deleteNews(post.id);
+                                        if (ok) {
+                                          if (isEditing) setEditingNewsId(null);
+                                          showToast('নিউজ মুছে ফেলা হয়েছে', 'info');
+                                        }
+                                      },
+                                    });
                                   }}
                                   aria-label="নিউজ মুছুন"
                                   className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -2058,10 +2330,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
                             {isEditing ? (
                               <form
-                                onSubmit={async (e) => {
+                                onSubmit={(e) => {
                                   e.preventDefault();
                                   if (!enwTitle.trim() || !enwContent.trim()) return;
-                                  const ok = await updateNews(post.id, {
+                                  const newsId = post.id;
+                                  const payload = {
                                     title: enwTitle.trim(),
                                     summary: enwSummary.trim() || enwContent.trim().slice(0, 200),
                                     content: enwContent.trim(),
@@ -2070,11 +2343,21 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     publishedAt: enwDate || getTodayIso(),
                                     imageUrl: enwImages[0] || '',
                                     images: enwImages,
+                                  };
+                                  setPendingConfirm({
+                                    title: 'নিউজ সংশোধন নিশ্চিত করুন',
+                                    message: `আপনি কি '${payload.title}' নিউজের সংশোধন সেভ করতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, সেভ করুন',
+                                    tone: 'primary',
+                                    busyLabel: 'সেভ হচ্ছে...',
+                                    action: async () => {
+                                      const ok = await updateNews(newsId, payload);
+                                      if (ok) {
+                                        setEditingNewsId(null);
+                                        showToast('নিউজ আপডেট করা হয়েছে');
+                                      }
+                                    },
                                   });
-                                  if (ok) {
-                                    setEditingNewsId(null);
-                                    showToast('নিউজ আপডেট করা হয়েছে');
-                                  }
                                 }}
                                 className="p-4 rounded-lg border border-blue-200 bg-blue-50/50 space-y-3"
                               >
@@ -2321,17 +2604,30 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
-                                onClick={async () => {
+                                onClick={() => {
                                   const nextStatus =
                                     poll.status === 'active' ? 'closed' : 'active';
-                                  const ok = await togglePollStatus(poll.id, nextStatus);
-                                  if (ok) {
-                                    showToast(
+                                  const pollId = poll.id;
+                                  setPendingConfirm({
+                                    title:
                                       nextStatus === 'closed'
-                                        ? 'ভোট বন্ধ করা হয়েছে'
-                                        : 'ভোট পুনরায় চালু করা হয়েছে',
-                                    );
-                                  }
+                                        ? 'পোল বন্ধ করুন'
+                                        : 'পোল পুনরায় চালু করুন',
+                                    message: `আপনি কি '${poll.question}' পোলটির অবস্থা পরিবর্তন করতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, নিশ্চিত',
+                                    tone: 'primary',
+                                    busyLabel: 'সেভ হচ্ছে...',
+                                    action: async () => {
+                                      const ok = await togglePollStatus(pollId, nextStatus);
+                                      if (ok) {
+                                        showToast(
+                                          nextStatus === 'closed'
+                                            ? 'ভোট বন্ধ করা হয়েছে'
+                                            : 'ভোট পুনরায় চালু করা হয়েছে',
+                                        );
+                                      }
+                                    },
+                                  });
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
                               >
@@ -2349,9 +2645,19 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                               </button>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  const ok = await deletePoll(poll.id);
-                                  if (ok) showToast('পোল মুছে ফেলা হয়েছে', 'info');
+                                onClick={() => {
+                                  const pollId = poll.id;
+                                  setPendingConfirm({
+                                    title: 'পোল ডিলিট করুন',
+                                    message: `আপনি কি '${poll.question}' পোলটি ডিলিট করতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                    tone: 'danger',
+                                    busyLabel: 'ডিলিট হচ্ছে...',
+                                    action: async () => {
+                                      const ok = await deletePoll(pollId);
+                                      if (ok) showToast('পোল মুছে ফেলা হয়েছে', 'info');
+                                    },
+                                  });
                                 }}
                                 aria-label="পোল মুছুন"
                                 className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -2438,9 +2744,19 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         </div>
                         <button
                           type="button"
-                          onClick={async () => {
-                            const ok = await updatePayment(draft);
-                            if (ok) showToast(`${pm.label} তথ্য সংরক্ষিত হয়েছে`);
+                          onClick={() => {
+                            const draftSnapshot = { ...draft };
+                            setPendingConfirm({
+                              title: 'পেমেন্ট তথ্য সংশোধন',
+                              message: `আপনি কি '${pm.label}' পেমেন্ট তথ্য সেভ করতে চান?`,
+                              confirmLabel: 'হ্যাঁ, সেভ করুন',
+                              tone: 'primary',
+                              busyLabel: 'সেভ হচ্ছে...',
+                              action: async () => {
+                                const ok = await updatePayment(draftSnapshot);
+                                if (ok) showToast(`${pm.label} তথ্য সংরক্ষিত হয়েছে`);
+                              },
+                            });
                           }}
                           className="px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
                         >
@@ -2503,19 +2819,24 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       showToast('অনুগ্রহ করে সকল ক্ষেত্র পূরণ করুন', 'error');
                       return;
                     }
-                    const ok = await addNotification({
-                      title: ntfTitle.trim(),
-                      message: ntfMsg.trim(),
-                      sendPush: ntfSendPush,
-                    });
-                    if (!ok) return;
-                    setNtfTitle('');
-                    setNtfMsg('');
-                    showToast(
-                      ntfSendPush
-                        ? 'নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে ও ওয়েবসাইট/অ্যাপে পুশ পাঠানো হয়েছে'
-                        : 'নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে',
-                    );
+                    setSavingSection('notif_create');
+                    try {
+                      const ok = await addNotification({
+                        title: ntfTitle.trim(),
+                        message: ntfMsg.trim(),
+                        sendPush: ntfSendPush,
+                      });
+                      if (!ok) return;
+                      setNtfTitle('');
+                      setNtfMsg('');
+                      showToast(
+                        ntfSendPush
+                          ? 'নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে ও ওয়েবসাইট/অ্যাপে পুশ পাঠানো হয়েছে'
+                          : 'নতুন বিজ্ঞপ্তি প্রকাশিত হয়েছে',
+                      );
+                    } finally {
+                      setSavingSection(null);
+                    }
                   }}
                   className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
                 >
@@ -2548,9 +2869,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     </label>
                     <button
                       type="submit"
-                      className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                      disabled={savingSection === 'notif_create'}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
                     >
-                      প্রকাশ করুন
+                      {savingSection === 'notif_create' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : null}
+                      <span>{savingSection === 'notif_create' ? 'সেভ হচ্ছে...' : 'প্রকাশ করুন'}</span>
                     </button>
                   </div>
                 </form>
@@ -2593,12 +2918,22 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    const ok = await deleteNotification(n.id);
-                                    if (ok) {
-                                      if (isEditing) setEditingNotifId(null);
-                                      showToast('বিজ্ঞপ্তি মুছে ফেলা হয়েছে', 'info');
-                                    }
+                                  onClick={() => {
+                                    const notifId = n.id;
+                                    setPendingConfirm({
+                                      title: 'বিজ্ঞপ্তি ডিলিট করুন',
+                                      message: `আপনি কি '${n.title}' বিজ্ঞপ্তিটি ডিলিট করতে চান?`,
+                                      confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                      tone: 'danger',
+                                      busyLabel: 'ডিলিট হচ্ছে...',
+                                      action: async () => {
+                                        const ok = await deleteNotification(notifId);
+                                        if (ok) {
+                                          if (isEditing) setEditingNotifId(null);
+                                          showToast('বিজ্ঞপ্তি মুছে ফেলা হয়েছে', 'info');
+                                        }
+                                      },
+                                    });
                                   }}
                                   aria-label="মুছুন"
                                   className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -2609,17 +2944,29 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                             </div>
                             {isEditing ? (
                               <form
-                                onSubmit={async (e) => {
+                                onSubmit={(e) => {
                                   e.preventDefault();
                                   if (!entfTitle.trim() || !entfMsg.trim()) return;
-                                  const ok = await updateNotification(n.id, {
-                                    title: entfTitle.trim(),
-                                    message: entfMsg.trim(),
+                                  const notifId = n.id;
+                                  const nextTitle = entfTitle.trim();
+                                  const nextMsg = entfMsg.trim();
+                                  setPendingConfirm({
+                                    title: 'বিজ্ঞপ্তি সংশোধন নিশ্চিত করুন',
+                                    message: `আপনি কি '${nextTitle}' বিজ্ঞপ্তির সংশোধন সেভ করতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, সেভ করুন',
+                                    tone: 'primary',
+                                    busyLabel: 'সেভ হচ্ছে...',
+                                    action: async () => {
+                                      const ok = await updateNotification(notifId, {
+                                        title: nextTitle,
+                                        message: nextMsg,
+                                      });
+                                      if (ok) {
+                                        setEditingNotifId(null);
+                                        showToast('বিজ্ঞপ্তি আপডেট করা হয়েছে');
+                                      }
+                                    },
                                   });
-                                  if (ok) {
-                                    setEditingNotifId(null);
-                                    showToast('বিজ্ঞপ্তি আপডেট করা হয়েছে');
-                                  }
                                 }}
                                 className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/50 space-y-2.5"
                               >
@@ -2682,9 +3029,19 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                           </div>
                           <button
                             type="button"
-                            onClick={async () => {
-                              const ok = await deleteContactMessage(msg.id);
-                              if (ok) showToast('বার্তা মুছে ফেলা হয়েছে', 'info');
+                            onClick={() => {
+                              const msgId = msg.id;
+                              setPendingConfirm({
+                                title: 'যোগাযোগ বার্তা ডিলিট করুন',
+                                message: `আপনি কি '${msg.name}'-এর পাঠানো বার্তাটি ডিলিট করতে চান?`,
+                                confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                tone: 'danger',
+                                busyLabel: 'ডিলিট হচ্ছে...',
+                                action: async () => {
+                                  const ok = await deleteContactMessage(msgId);
+                                  if (ok) showToast('বার্তা মুছে ফেলা হয়েছে', 'info');
+                                },
+                              });
                             }}
                             aria-label="বার্তা মুছুন"
                             className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
@@ -2811,9 +3168,19 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     />
                     <button
                       type="submit"
-                      className="w-full px-4 py-2 min-h-[42px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                      disabled={savingSection === 'admin_create'}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[42px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
                     >
-                      {newAdminRole === 'moderator' ? 'মডারেটর যোগ করুন' : 'এডমিন যোগ করুন'}
+                      {savingSection === 'admin_create' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : null}
+                      <span>
+                        {savingSection === 'admin_create'
+                          ? 'সেভ হচ্ছে...'
+                          : newAdminRole === 'moderator'
+                            ? 'মডারেটর যোগ করুন'
+                            : 'এডমিন যোগ করুন'}
+                      </span>
                     </button>
                   </form>
                 </div>
@@ -2861,13 +3228,24 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                             {!isSelf ? (
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  const res = await deleteStaffAccount(acc.id);
-                                  if (!res.ok) {
-                                    showToast(res.error || 'মুছে ফেলা যায়নি', 'error');
-                                    return;
-                                  }
-                                  showToast(`'${acc.username}' অ্যাকাউন্ট মুছে ফেলা হয়েছে`, 'info');
+                                onClick={() => {
+                                  const accId = acc.id;
+                                  const accName = acc.username;
+                                  setPendingConfirm({
+                                    title: 'অ্যাকাউন্ট ডিলিট করুন',
+                                    message: `আপনি কি '${accName}' অ্যাকাউন্টটি ডিলিট করতে চান?`,
+                                    confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                    tone: 'danger',
+                                    busyLabel: 'ডিলিট হচ্ছে...',
+                                    action: async () => {
+                                      const res = await deleteStaffAccount(accId);
+                                      if (!res.ok) {
+                                        showToast(res.error || 'মুছে ফেলা যায়নি', 'error');
+                                        return;
+                                      }
+                                      showToast(`'${accName}' অ্যাকাউন্ট মুছে ফেলা হয়েছে`, 'info');
+                                    },
+                                  });
                                 }}
                                 aria-label={`${acc.username} মুছুন`}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -3048,14 +3426,26 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
                   {settingsSection === 'links' ? (
                     <form
-                      onSubmit={async (e) => {
+                      onSubmit={(e) => {
                         e.preventDefault();
-                        const ok = await updateSettings({
-                          appDownloadUrl: appLink.trim(),
-                          facebookUrl: fbLink.trim() || state.settings.facebookUrl,
-                          designerCredit: designerCredit.trim(),
+                        const nextAppLink = appLink.trim();
+                        const nextFbLink = fbLink.trim() || state.settings.facebookUrl;
+                        const nextCredit = designerCredit.trim();
+                        setPendingConfirm({
+                          title: 'লিংক ও তথ্য সংশোধন',
+                          message: 'আপনি কি অ্যাপ, ফেসবুক লিংক ও ফুটার ক্রেডিটের পরিবর্তন সেভ করতে চান?',
+                          confirmLabel: 'হ্যাঁ, সেভ করুন',
+                          tone: 'primary',
+                          busyLabel: 'সেভ হচ্ছে...',
+                          action: async () => {
+                            const ok = await updateSettings({
+                              appDownloadUrl: nextAppLink,
+                              facebookUrl: nextFbLink,
+                              designerCredit: nextCredit,
+                            });
+                            if (ok) showToast('লিংক সংরক্ষিত হয়েছে');
+                          },
                         });
-                        if (ok) showToast('লিংক সংরক্ষিত হয়েছে');
                       }}
                       className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
                     >
@@ -3105,17 +3495,29 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
                   {settingsSection === 'constitution' ? (
                     <form
-                      onSubmit={async (e) => {
+                      onSubmit={(e) => {
                         e.preventDefault();
                         const trimmed = constitutionDraft.trim();
                         if (!trimmed) {
                           showToast('গঠনতন্ত্র খালি রাখা যাবে না', 'error');
                           return;
                         }
-                        setSavingConstitution(true);
-                        const ok = await updateSettings({ constitution: trimmed });
-                        setSavingConstitution(false);
-                        if (ok) showToast('সংগঠনের গঠনতন্ত্র সংরক্ষিত হয়েছে');
+                        setPendingConfirm({
+                          title: 'গঠনতন্ত্র সংশোধন',
+                          message: 'আপনি কি সংগঠনের সংশোধিত গঠনতন্ত্র সেভ করতে চান?',
+                          confirmLabel: 'হ্যাঁ, সেভ করুন',
+                          tone: 'primary',
+                          busyLabel: 'সেভ হচ্ছে...',
+                          action: async () => {
+                            setSavingConstitution(true);
+                            try {
+                              const ok = await updateSettings({ constitution: trimmed });
+                              if (ok) showToast('সংগঠনের গঠনতন্ত্র সংরক্ষিত হয়েছে');
+                            } finally {
+                              setSavingConstitution(false);
+                            }
+                          },
+                        });
                       }}
                       className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
                     >
@@ -3274,6 +3676,22 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
           </div>
         )}
       </div>
+
+      <ConfirmActionModal
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel}
+        tone={pendingConfirm?.tone || 'primary'}
+        busy={confirmBusy}
+        busyLabel={pendingConfirm?.busyLabel}
+        onCancel={() => {
+          if (!confirmBusy) setPendingConfirm(null);
+        }}
+        onConfirm={() => {
+          void runConfirmedAction();
+        }}
+      />
     </section>
   );
 }

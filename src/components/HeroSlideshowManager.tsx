@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { readImageFile, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 const MAX_SLIDES = 10;
 
@@ -13,6 +14,7 @@ export function HeroSlideshowManager() {
   const [urlInput, setUrlInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const serverHeroKey = JSON.stringify(state.settings.heroImages || []);
@@ -265,12 +267,25 @@ export function HeroSlideshowManager() {
         <button
           type="button"
           disabled={saving || !isDirty}
-          onClick={handleSave}
+          onClick={() => setConfirmOpen(true)}
           className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
         >
-          {saving ? 'সংরক্ষণ হচ্ছে...' : 'ছবি সংরক্ষণ করুন'}
+          {saving ? 'সেভ হচ্ছে...' : 'ছবি সংরক্ষণ করুন'}
         </button>
       </div>
+
+      <ConfirmActionModal
+        open={confirmOpen}
+        title="হোমপেজ ছবি সংশোধন নিশ্চিত করুন"
+        message={`আপনি কি হোমপেজের ${toBnDigits(slides.length)}টি ছবি সংরক্ষণ করতে চান?`}
+        busyLabel="সেভ হচ্ছে..."
+        busy={saving}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={async () => {
+          await handleSave();
+          setConfirmOpen(false);
+        }}
+      />
     </div>
   );
 }

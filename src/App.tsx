@@ -2,27 +2,64 @@ import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffec
 import { StoreProvider } from './context/StoreContext';
 import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
-import { MembersPage } from './pages/MembersPage';
-import { MemberDetailPage } from './pages/MemberDetailPage';
-import { BiodataPage } from './pages/BiodataPage';
-import { CommitteesPage, CommitteeDetailPage } from './pages/CommitteesPage';
-import { EventsPage } from './pages/EventsPage';
-import { NoticesPage } from './pages/NoticesPage';
-import { NewsPage } from './pages/NewsPage';
-import { NotificationsPage } from './pages/NotificationsPage';
-import { PollsPage } from './pages/PollsPage';
-import { DonatePage } from './pages/DonatePage';
-import { ContactPage } from './pages/ContactPage';
-import { BloodSearchPage } from './pages/BloodSearchPage';
-import { ConstitutionPage } from './pages/ConstitutionPage';
-import { MemberLoginPage } from './pages/MemberLoginPage';
-import { LetterSharePage } from './pages/LetterSharePage';
-import { WriteLetterPage } from './pages/WriteLetterPage';
-import { NotFoundPage } from './pages/NotFoundPage';
 
+const loadMembersPage = () => import('./pages/MembersPage');
+const loadMemberDetailPage = () => import('./pages/MemberDetailPage');
+const loadBiodataPage = () => import('./pages/BiodataPage');
+const loadCommitteesPage = () => import('./pages/CommitteesPage');
+const loadEventsPage = () => import('./pages/EventsPage');
+const loadNoticesPage = () => import('./pages/NoticesPage');
+const loadNewsPage = () => import('./pages/NewsPage');
+const loadNotificationsPage = () => import('./pages/NotificationsPage');
+const loadPollsPage = () => import('./pages/PollsPage');
+const loadDonatePage = () => import('./pages/DonatePage');
+const loadContactPage = () => import('./pages/ContactPage');
+const loadBloodSearchPage = () => import('./pages/BloodSearchPage');
+const loadConstitutionPage = () => import('./pages/ConstitutionPage');
+const loadMemberLoginPage = () => import('./pages/MemberLoginPage');
+const loadLetterSharePage = () => import('./pages/LetterSharePage');
+const loadWriteLetterPage = () => import('./pages/WriteLetterPage');
+const loadNotFoundPage = () => import('./pages/NotFoundPage');
 const loadAdminLoginPage = () => import('./pages/AdminLoginPage');
 const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
 const loadMemberDashboardPage = () => import('./pages/MemberDashboardPage');
+
+const MembersPage = lazy(() => loadMembersPage().then((m) => ({ default: m.MembersPage })));
+const MemberDetailPage = lazy(() =>
+  loadMemberDetailPage().then((m) => ({ default: m.MemberDetailPage })),
+);
+const BiodataPage = lazy(() => loadBiodataPage().then((m) => ({ default: m.BiodataPage })));
+const CommitteesPage = lazy(() =>
+  loadCommitteesPage().then((m) => ({ default: m.CommitteesPage })),
+);
+const CommitteeDetailPage = lazy(() =>
+  loadCommitteesPage().then((m) => ({ default: m.CommitteeDetailPage })),
+);
+const EventsPage = lazy(() => loadEventsPage().then((m) => ({ default: m.EventsPage })));
+const NoticesPage = lazy(() => loadNoticesPage().then((m) => ({ default: m.NoticesPage })));
+const NewsPage = lazy(() => loadNewsPage().then((m) => ({ default: m.NewsPage })));
+const NotificationsPage = lazy(() =>
+  loadNotificationsPage().then((m) => ({ default: m.NotificationsPage })),
+);
+const PollsPage = lazy(() => loadPollsPage().then((m) => ({ default: m.PollsPage })));
+const DonatePage = lazy(() => loadDonatePage().then((m) => ({ default: m.DonatePage })));
+const ContactPage = lazy(() => loadContactPage().then((m) => ({ default: m.ContactPage })));
+const BloodSearchPage = lazy(() =>
+  loadBloodSearchPage().then((m) => ({ default: m.BloodSearchPage })),
+);
+const ConstitutionPage = lazy(() =>
+  loadConstitutionPage().then((m) => ({ default: m.ConstitutionPage })),
+);
+const MemberLoginPage = lazy(() =>
+  loadMemberLoginPage().then((m) => ({ default: m.MemberLoginPage })),
+);
+const LetterSharePage = lazy(() =>
+  loadLetterSharePage().then((m) => ({ default: m.LetterSharePage })),
+);
+const WriteLetterPage = lazy(() =>
+  loadWriteLetterPage().then((m) => ({ default: m.WriteLetterPage })),
+);
+const NotFoundPage = lazy(() => loadNotFoundPage().then((m) => ({ default: m.NotFoundPage })));
 
 const AdminLoginPage = lazy(() =>
   loadAdminLoginPage().then((m) => ({ default: m.AdminLoginPage })),
@@ -40,7 +77,25 @@ export function preloadRoute(rawPath: string) {
   const path = normalizeCleanPath(rawPath);
   if (path === '/' || prefetchedPaths.has(path)) return;
   prefetchedPaths.add(path);
-  if (path === '/member/dashboard' || path === '/member/login') void loadMemberDashboardPage();
+  if (path === '/members') void loadMembersPage();
+  else if (path.startsWith('/member/dashboard')) void loadMemberDashboardPage();
+  else if (path.startsWith('/member/login')) {
+    void loadMemberLoginPage();
+    void loadMemberDashboardPage();
+  } else if (path.startsWith('/member/')) void loadMemberDetailPage();
+  else if (path.startsWith('/letter/mltr_')) void loadLetterSharePage();
+  else if (path.startsWith('/letter/')) void loadWriteLetterPage();
+  else if (path === '/biodata') void loadBiodataPage();
+  else if (path === '/committees' || path.startsWith('/committee/')) void loadCommitteesPage();
+  else if (path === '/events' || path.startsWith('/events/')) void loadEventsPage();
+  else if (path === '/notices' || path.startsWith('/notices/')) void loadNoticesPage();
+  else if (path === '/news' || path.startsWith('/news/')) void loadNewsPage();
+  else if (path === '/polls') void loadPollsPage();
+  else if (path === '/notifications') void loadNotificationsPage();
+  else if (path === '/donate') void loadDonatePage();
+  else if (path === '/contact') void loadContactPage();
+  else if (path === '/blood-search') void loadBloodSearchPage();
+  else if (path === '/constitution') void loadConstitutionPage();
   else if (path === '/admin/login') void loadAdminLoginPage();
   else if (path === '/admin') void loadAdminDashboardPage();
 }
@@ -138,7 +193,7 @@ function AppRoutes() {
     const warmPortalChunks = () => {
       preloadRoute('/member/dashboard');
     };
-    const timer = window.setTimeout(warmPortalChunks, 250);
+    const timer = window.setTimeout(warmPortalChunks, 2500);
     return () => window.clearTimeout(timer);
   }, []);
 

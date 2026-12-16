@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Committee,
+  DuplicateMemberMatch,
   EventItem,
   Member,
   MemberCredentialUpdatePayload,
@@ -17,6 +18,7 @@ import {
   NotificationItem,
   PaymentMethod,
   PollItem,
+  RegisterMemberResult,
   SiteSettings,
   StaffAccountSummary,
   StaffRole,
@@ -25,6 +27,11 @@ import {
 } from '../types';
 import { INITIAL_STORE_STATE } from '../data/seed';
 import { generateId, getTodayIso, hashPassword } from '../utils/bengali';
+import {
+  findDuplicateMemberInList,
+  isValidMemberNoFormat,
+  normalizeMemberNoInput,
+} from '../utils/memberDuplicate';
 import { prewarmSiteMedia } from '../utils/mediaPreloader';
 import {
   applyDeltaToStoreState,
@@ -58,8 +65,11 @@ interface StoreContextValue {
 
   // Members
   addMember: (
-    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string },
+    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
   ) => Promise<Member | null>;
+  registerMemberBiodata: (
+    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
+  ) => Promise<RegisterMemberResult>;
   updateMember: (id: string, data: Partial<Omit<Member, 'id'>>) => Promise<boolean>;
   updateMemberBloodGroup: (
     memberId: string,
@@ -938,34 +948,84 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state, isCloudSynced]);
 
-  const addMember = useCallback(
+  const registerMemberBiodata = useCallback(
     async (
-      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string },
-    ): Promise<Member | null> => {
+      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
+    ): Promise<RegisterMemberResult> => {
       if (isCloudSynced) {
-        const res = await fetch('/api/members', {
-          method: 'POST',
-          headers: authHeaders(),
-          body: JSON.stringify(data),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok || !body.member) {
-          showToast(body.error || 'বায়োডাটা জমা দিতে ত্রুটি হয়েছে', 'error');
-          return null;
+        try {
+          const res = await fetch('/api/members', {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify(data),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok || !body.member) {
+            const errMsg =
+              typeof body.error === 'string' && body.error
+                ? body.error
+                : 'বায়োডাটা জমা দিতে ত্রুটি হয়েছে';
+            const duplicate: DuplicateMemberMatch | undefined =
+              body.duplicate && body.matchedMember && typeof body.matchedMember.id === 'string'
+                ? {
+                    id: String(body.matchedMember.id),
+                    memberNo: String(body.matchedMember.memberNo || ''),
+                    name: String(body.matchedMember.name || ''),
+                    area:
+                      typeof body.matchedMember.area === 'string'
+                        ? body.matchedMember.area
+                        : undefined,
+                    matchedFields: Array.isArray(body.matchedMember.matchedFields)
+                      ? body.matchedMember.matchedFields.map((x: unknown) => String(x))
+                      : [],
+                  }
+                : undefined;
+            showToast(errMsg, 'error');
+            return { ok: false, error: errMsg, duplicate };
+          }
+          await refreshFromServer();
+          return { ok: true, member: body.member as Member };
+        } catch {
+          const errMsg = 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে';
+          showToast(errMsg, 'error');
+          return { ok: false, error: errMsg };
         }
-        await refreshFromServer();
-        return body.member as Member;
       }
 
-      const { password: _ignoredPwd, ...memberData } = data;
+      const localDup = findDuplicateMemberInList(state.members, data);
+      if (localDup) {
+        const errMsg = `এই তথ্যে (${localDup.matchedFields.join(', ')}) ইতিমধ্যে একজন সদস্য (${localDup.name} - ${localDup.memberNo}) নিবন্ধিত আছেন। নতুন ফর্ম জমা না দিয়ে অনুগ্রহ করে আপনার পুরানো সদস্য প্রোফাইলে লগইন করুন।`;
+        showToast(errMsg, 'error');
+        return { ok: false, error: errMsg, duplicate: localDup };
+      }
+
+      let explicitNo = '';
+      if (data.memberNo && data.memberNo.trim()) {
+        explicitNo = normalizeMemberNoInput(data.memberNo);
+        if (!explicitNo || !isValidMemberNoFormat(explicitNo)) {
+          const errMsg = 'সঠিক সদস্য নং দিন (যেমন: CKS-105)';
+          showToast(errMsg, 'error');
+          return { ok: false, error: errMsg };
+        }
+        const conflict = state.members.find(
+          (m) => m.memberNo.toUpperCase() === explicitNo.toUpperCase(),
+        );
+        if (conflict) {
+          const errMsg = `সদস্য নং (${conflict.memberNo}) ইতিমধ্যে '${conflict.name}'-এর জন্য ব্যবহৃত হচ্ছে`;
+          showToast(errMsg, 'error');
+          return { ok: false, error: errMsg };
+        }
+      }
+
+      const { password: _ignoredPwd, memberNo: _ignoredNo, ...memberData } = data;
       let created: Member = {
         ...memberData,
         id: generateId('mem'),
-        memberNo: 'CKS-109',
+        memberNo: explicitNo || 'CKS-109',
         joinedAt: getTodayIso(),
       };
       setState((prev) => {
-        const nextNo = getNextMemberNo(prev.members);
+        const nextNo = explicitNo || getNextMemberNo(prev.members);
         created = { ...created, memberNo: nextNo };
         const notif: NotificationItem = {
           id: generateId('ntf'),
@@ -981,9 +1041,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           notifications: [notif, ...prev.notifications],
         };
       });
-      return created;
+      return { ok: true, member: created };
     },
-    [isCloudSynced, authHeaders, refreshFromServer, showToast],
+    [isCloudSynced, authHeaders, refreshFromServer, showToast, state.members],
+  );
+
+  const addMember = useCallback(
+    async (
+      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
+    ): Promise<Member | null> => {
+      const result = await registerMemberBiodata(data);
+      return result.ok ? result.member : null;
+    },
+    [registerMemberBiodata],
   );
 
   const updateMember = useCallback(
@@ -1001,13 +1071,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         await refreshFromServer();
         return true;
       }
+      const nextUpdates = { ...data };
+      if (nextUpdates.memberNo !== undefined) {
+        const normalizedNo = normalizeMemberNoInput(nextUpdates.memberNo);
+        if (!normalizedNo || !isValidMemberNoFormat(normalizedNo)) {
+          showToast('সঠিক সদস্য নং দিন (যেমন: CKS-105)', 'error');
+          return false;
+        }
+        const conflict = state.members.find(
+          (m) => m.id !== id && m.memberNo.toUpperCase() === normalizedNo.toUpperCase(),
+        );
+        if (conflict) {
+          showToast(
+            `সদস্য নং (${conflict.memberNo}) ইতিমধ্যে '${conflict.name}'-এর জন্য ব্যবহৃত হচ্ছে`,
+            'error',
+          );
+          return false;
+        }
+        nextUpdates.memberNo = normalizedNo;
+      }
       setState((prev) => ({
         ...prev,
-        members: prev.members.map((m) => (m.id === id ? { ...m, ...data } : m)),
+        members: prev.members.map((m) => (m.id === id ? { ...m, ...nextUpdates } : m)),
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, showToast, state.members],
   );
 
   const updateMemberBloodGroup = useCallback(
@@ -3191,6 +3280,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       showToast,
       dismissToast,
       addMember,
+      registerMemberBiodata,
       updateMember,
       updateMemberBloodGroup,
       deleteMember,
@@ -3280,6 +3370,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       showToast,
       dismissToast,
       addMember,
+      registerMemberBiodata,
       updateMember,
       updateMemberBloodGroup,
       deleteMember,

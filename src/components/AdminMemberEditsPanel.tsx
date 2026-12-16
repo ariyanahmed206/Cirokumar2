@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { MemberEditProposal, MemberEditRequest, MemberEditStatus } from '../types';
 import { ResilientImage } from './ResilientImage';
 import { getInitials, toBnDigits } from '../utils/bengali';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 const FIELD_LABELS: { key: keyof MemberEditProposal; label: string }[] = [
   { key: 'name', label: 'নাম' },
@@ -54,6 +55,10 @@ export function AdminMemberEditsPanel() {
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    req: MemberEditRequest;
+    action: 'approve' | 'reject';
+  } | null>(null);
 
   const counts = {
     pending: memberEditRequests.filter((r) => r.status === 'pending').length,
@@ -303,20 +308,20 @@ export function AdminMemberEditsPanel() {
                       <button
                         type="button"
                         disabled={busyId === req.id}
-                        onClick={() => handleReject(req)}
+                        onClick={() => setPendingConfirm({ req, action: 'reject' })}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-60 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
-                        <span>রিজেক্ট করুন</span>
+                        <span>{busyId === req.id ? 'অপেক্ষা করুন...' : 'রিজেক্ট করুন'}</span>
                       </button>
                       <button
                         type="button"
                         disabled={busyId === req.id}
-                        onClick={() => handleApprove(req)}
+                        onClick={() => setPendingConfirm({ req, action: 'approve' })}
                         className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        <span>অ্যাপ্রুভ করুন</span>
+                        <span>{busyId === req.id ? 'সেভ হচ্ছে...' : 'অ্যাপ্রুভ করুন'}</span>
                       </button>
                     </div>
                   </div>
@@ -326,6 +331,35 @@ export function AdminMemberEditsPanel() {
           })}
         </div>
       )}
+
+      <ConfirmActionModal
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm?.action === 'reject'
+            ? 'সংশোধন আবেদন বাতিল করুন'
+            : 'সদস্যের সংশোধন অনুমোদন করুন'
+        }
+        message={
+          pendingConfirm
+            ? pendingConfirm.action === 'reject'
+              ? `আপনি কি '${pendingConfirm.req.memberName}'-এর সংশোধন আবেদনটি রিজেক্ট করতে চান?`
+              : `আপনি কি '${pendingConfirm.req.memberName}'-এর প্রস্তাবিত তথ্য প্রোফাইলে সেভ ও অনুমোদন করতে চান?`
+            : ''
+        }
+        tone={pendingConfirm?.action === 'reject' ? 'danger' : 'primary'}
+        busyLabel={pendingConfirm?.action === 'reject' ? 'বাতিল হচ্ছে...' : 'সেভ হচ্ছে...'}
+        busy={Boolean(pendingConfirm && busyId === pendingConfirm.req.id)}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={async () => {
+          if (!pendingConfirm) return;
+          if (pendingConfirm.action === 'approve') {
+            await handleApprove(pendingConfirm.req);
+          } else {
+            await handleReject(pendingConfirm.req);
+          }
+          setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 }

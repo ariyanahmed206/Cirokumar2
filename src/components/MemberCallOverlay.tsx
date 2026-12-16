@@ -1,5 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Phone, PhoneCall, PhoneIncoming, PhoneOff, Volume2 } from 'lucide-react';
+import {
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Pause,
+  Phone,
+  PhoneCall,
+  PhoneIncoming,
+  PhoneOff,
+  Play,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { MemberAudioCallSession, MemberInboxPartner } from '../types';
 import { getInitials, toBnDigits } from '../utils/bengali';
@@ -27,6 +40,9 @@ export function MemberCallOverlay() {
   const [phase, setPhase] = useState<CallPhase>('idle');
   const [callSession, setCallSession] = useState<MemberAudioCallSession | null>(null);
   const [muted, setMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(false);
+  const [localOnHold, setLocalOnHold] = useState(false);
+  const [minimized, setMinimized] = useState(false);
   const [durationSec, setDurationSec] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
 
@@ -38,7 +54,11 @@ export function MemberCallOverlay() {
   const callSessionRef = useRef<MemberAudioCallSession | null>(null);
   const phaseRef = useRef<CallPhase>('idle');
   const ringIntervalRef = useRef<number | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const ringAudioCtxRef = useRef<AudioContext | null>(null);
+  const boostCtxRef = useRef<AudioContext | null>(null);
+  const boostGainRef = useRef<GainNode | null>(null);
+  const mutedRef = useRef(false);
+  const localOnHoldRef = useRef(false);
 
   useEffect(() => {
     callSessionRef.current = callSession;
@@ -48,18 +68,38 @@ export function MemberCallOverlay() {
     phaseRef.current = phase;
   }, [phase]);
 
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  useEffect(() => {
+    localOnHoldRef.current = localOnHold;
+  }, [localOnHold]);
+
+  const teardownLoudspeakerBoost = useCallback(() => {
+    if (boostCtxRef.current) {
+      try {
+        void boostCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      boostCtxRef.current = null;
+      boostGainRef.current = null;
+    }
+  }, []);
+
   const stopRingtone = useCallback(() => {
     if (ringIntervalRef.current) {
       window.clearInterval(ringIntervalRef.current);
       ringIntervalRef.current = null;
     }
-    if (audioCtxRef.current) {
+    if (ringAudioCtxRef.current) {
       try {
-        void audioCtxRef.current.close();
+        void ringAudioCtxRef.current.close();
       } catch {
         // ignore
       }
-      audioCtxRef.current = null;
+      ringAudioCtxRef.current = null;
     }
   }, []);
 
@@ -73,8 +113,8 @@ export function MemberCallOverlay() {
 
       const playTone = () => {
         try {
-          const ctx = audioCtxRef.current || new AudioCtx();
-          audioCtxRef.current = ctx;
+          const ctx = ringAudioCtxRef.current || new AudioCtx();
+          ringAudioCtxRef.current = ctx;
           if (ctx.state === 'suspended') {
             void ctx.resume().catch(() => undefined);
           }
@@ -105,6 +145,7 @@ export function MemberCallOverlay() {
 
   const cleanupPeer = useCallback(() => {
     stopRingtone();
+    teardownLoudspeakerBoost();
     if (localStreamRef.current) {
       for (const t of localStreamRef.current.getTracks()) {
         try {
@@ -128,14 +169,19 @@ export function MemberCallOverlay() {
     }
     if (remoteAudioRef.current) {
       remoteAudioRef.current.srcObject = null;
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = 1;
     }
     addedCandidateKeysRef.current.clear();
     pendingIceQueueRef.current = [];
     setMuted(false);
+    setSpeakerOn(false);
+    setLocalOnHold(false);
+    setMinimized(false);
     setDurationSec(0);
     setPhase('idle');
     setCallSession(null);
-  }, [stopRingtone]);
+  }, [stopRingtone, teardownLoudspeakerBoost]);
 
   useEffect(() => {
     if (!currentMemberAuth) {
@@ -155,6 +201,28 @@ export function MemberCallOverlay() {
     return () => window.clearInterval(timer);
   }, [phase]);
 
+  // Apply hold & speaker mute state cleanly to tracks & remote audio element
+  const isCaller = Boolean(
+    currentMemberAuth && callSession && callSession.callerId === currentMemberAuth.id,
+  );
+  const peerOnHold = Boolean(
+    callSession && (isCaller ? callSession.calleeOnHold : callSession.callerOnHold),
+  );
+  const isEitherHold = localOnHold || peerOnHold;
+
+  useEffect(() => {
+    if (localStreamRef.current) {
+      const shouldTransmit = !muted && !localOnHold;
+      for (const track of localStreamRef.current.getAudioTracks()) {
+        track.enabled = shouldTransmit;
+      }
+    }
+    const audioEl = remoteAudioRef.current;
+    if (audioEl) {
+      audioEl.muted = isEitherHold;
+    }
+  }, [muted, localOnHold, isEitherHold]);
+
   const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
     if (!pc.remoteDescription) return;
     while (pendingIceQueueRef.current.length > 0) {
@@ -167,27 +235,24 @@ export function MemberCallOverlay() {
     }
   }, []);
 
-  const ingestRemoteCandidates = useCallback(
-    async (candidates: string[]) => {
-      const pc = pcRef.current;
-      if (!pc || !Array.isArray(candidates)) return;
-      for (const raw of candidates) {
-        if (addedCandidateKeysRef.current.has(raw)) continue;
-        addedCandidateKeysRef.current.add(raw);
-        try {
-          const parsed = JSON.parse(raw) as RTCIceCandidateInit;
-          if (pc.remoteDescription) {
-            await pc.addIceCandidate(new RTCIceCandidate(parsed));
-          } else {
-            pendingIceQueueRef.current.push(parsed);
-          }
-        } catch {
-          // ignore malformed candidate
+  const ingestRemoteCandidates = useCallback(async (candidates: string[]) => {
+    const pc = pcRef.current;
+    if (!pc || !Array.isArray(candidates)) return;
+    for (const raw of candidates) {
+      if (addedCandidateKeysRef.current.has(raw)) continue;
+      addedCandidateKeysRef.current.add(raw);
+      try {
+        const parsed = JSON.parse(raw) as RTCIceCandidateInit;
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(parsed));
+        } else {
+          pendingIceQueueRef.current.push(parsed);
         }
+      } catch {
+        // ignore malformed candidate
       }
-    },
-    [],
-  );
+    }
+  }, []);
 
   const sendIceCandidateToServer = useCallback(
     async (callId: string, candidate: RTCIceCandidate) => {
@@ -283,6 +348,7 @@ export function MemberCallOverlay() {
       }
 
       setBusyAction(true);
+      setMinimized(false);
       try {
         let stream: MediaStream;
         try {
@@ -409,7 +475,9 @@ export function MemberCallOverlay() {
       localStreamRef.current = stream;
 
       const pc = createConfiguredPeer(stream, () => incoming.id);
-      await pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: incoming.offerSdp }));
+      await pc.setRemoteDescription(
+        new RTCSessionDescription({ type: 'offer', sdp: incoming.offerSdp }),
+      );
       await ingestRemoteCandidates(incoming.callerCandidates || []);
       await flushPendingIce(pc);
 
@@ -477,6 +545,7 @@ export function MemberCallOverlay() {
         serverCall.status === 'ringing' &&
         phaseRef.current === 'idle'
       ) {
+        setMinimized(false);
         setCallSession(serverCall);
         setPhase('incoming_ringing');
         startRingtone(true);
@@ -484,6 +553,13 @@ export function MemberCallOverlay() {
       }
 
       if (!current || current.id !== serverCall.id) return;
+
+      setCallSession(serverCall);
+      setLocalOnHold(
+        serverCall.callerId === myId
+          ? Boolean(serverCall.callerOnHold)
+          : Boolean(serverCall.calleeOnHold),
+      );
 
       // Caller received callee's answer
       if (
@@ -494,7 +570,6 @@ export function MemberCallOverlay() {
         !pcRef.current.remoteDescription
       ) {
         stopRingtone();
-        setCallSession(serverCall);
         setPhase('connecting');
         try {
           await pcRef.current.setRemoteDescription(
@@ -544,7 +619,8 @@ export function MemberCallOverlay() {
       if (
         msg.event === 'call:incoming' ||
         msg.event === 'call:answered' ||
-        msg.event === 'call:ended'
+        msg.event === 'call:ended' ||
+        msg.event === 'call:hold'
       ) {
         if (msg.payload?.call) {
           void reconcileServerCall(msg.payload.call as MemberAudioCallSession);
@@ -616,14 +692,101 @@ export function MemberCallOverlay() {
     if (!localStreamRef.current) return;
     const nextMuted = !muted;
     for (const track of localStreamRef.current.getAudioTracks()) {
-      track.enabled = !nextMuted;
+      track.enabled = !nextMuted && !localOnHoldRef.current;
     }
     setMuted(nextMuted);
   };
 
+  const toggleHold = async () => {
+    const active = callSessionRef.current;
+    if (!active || (phase !== 'active' && phase !== 'connecting')) return;
+    const nextHold = !localOnHold;
+    setLocalOnHold(nextHold);
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getAudioTracks()) {
+        track.enabled = !nextHold && !mutedRef.current;
+      }
+    }
+    if (isCloudSynced) {
+      try {
+        const res = await fetch(`/api/member-calls/${encodeURIComponent(active.id)}/hold`, {
+          method: 'POST',
+          headers: getMemberAuthHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ onHold: nextHold }),
+        });
+        const body = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          call?: MemberAudioCallSession;
+        } | null;
+        if (res.ok && body?.ok && body.call) {
+          setCallSession(body.call);
+        }
+      } catch {
+        // ignore transient network failure; optimistic hold stays applied locally
+      }
+    }
+    showToast(nextHold ? 'কলটি হোল্ড করা হয়েছে' : 'কলটি পুনরায় চালু হয়েছে', 'info');
+  };
+
+  const toggleSpeaker = async () => {
+    const nextSpeaker = !speakerOn;
+    setSpeakerOn(nextSpeaker);
+
+    const audioEl = remoteAudioRef.current as
+      | (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> })
+      | null;
+    if (!audioEl) return;
+
+    // 1. Try selecting speakerphone output device if supported by browser
+    if (typeof audioEl.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const outputs = devices.filter((d) => d.kind === 'audiooutput');
+        const speakerDev = outputs.find((d) =>
+          /speaker|লাউড|hands-?free|built-in/i.test(d.label),
+        );
+        const defaultDev = outputs.find((d) => d.deviceId === 'default') || outputs[0];
+        const targetSink = nextSpeaker ? speakerDev?.deviceId : defaultDev?.deviceId;
+        if (targetSink) {
+          await audioEl.setSinkId(targetSink).catch(() => undefined);
+        }
+      } catch {
+        // ignore unsupported sink switching
+      }
+    }
+
+    // 2. Apply Web Audio gain boost (1.85x) for clear loudspeaker playback on supported streams
+    try {
+      const stream = audioEl.srcObject as MediaStream | null;
+      if (nextSpeaker && stream && !boostCtxRef.current) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const gain = ctx.createGain();
+          gain.gain.value = 1.85;
+          source.connect(gain);
+          gain.connect(ctx.destination);
+          boostCtxRef.current = ctx;
+          boostGainRef.current = gain;
+          audioEl.volume = 0.05; // prevent double-playback echo while GainNode carries boosted audio
+        }
+      } else if (!nextSpeaker && boostCtxRef.current) {
+        teardownLoudspeakerBoost();
+        audioEl.volume = 1;
+      } else if (boostGainRef.current) {
+        boostGainRef.current.gain.value = nextSpeaker ? 1.85 : 1.0;
+      }
+    } catch {
+      audioEl.volume = 1;
+    }
+  };
+
   if (!currentMemberAuth) return null;
 
-  const isCaller = callSession?.callerId === currentMemberAuth.id;
   const peerName = callSession ? (isCaller ? callSession.calleeName : callSession.callerName) : '';
   const peerMemberNo = callSession
     ? isCaller
@@ -636,106 +799,338 @@ export function MemberCallOverlay() {
       : callSession.callerPhotoUrl
     : undefined;
 
+  const statusText =
+    phase === 'incoming_ringing'
+      ? 'ইনকামিং অডিও কল...'
+      : phase === 'outgoing_ringing'
+        ? 'কল করা হচ্ছে...'
+        : phase === 'connecting'
+          ? 'সংযোগ হচ্ছে...'
+          : localOnHold
+            ? `কল হোল্ড · ${formatCallDurationBn(durationSec)}`
+            : peerOnHold
+              ? `হোল্ডে আছেন · ${formatCallDurationBn(durationSec)}`
+              : formatCallDurationBn(durationSec);
+
   return (
     <>
       {/* Hidden audio output element for live WebRTC voice stream */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
       {phase !== 'idle' && callSession ? (
-        <div
-          role="dialog"
-          aria-label="অডিও কল"
-          className="fixed bottom-20 right-4 sm:right-6 z-50 w-[calc(100vw-2rem)] max-w-xs rounded-2xl border border-slate-700 bg-slate-900 text-white shadow-2xl p-4 space-y-4 no-print"
-        >
-          <div className="flex items-center gap-3">
-            {peerPhoto ? (
-              <ResilientImage
-                src={peerPhoto}
-                alt={peerName}
-                className="w-12 h-12 rounded-full object-cover border-2 border-emerald-400 shrink-0"
-              />
+        minimized ? (
+          /* Compact Minimized Call Bar */
+          <div
+            role="dialog"
+            aria-label="অডিও কল (সংক্ষিপ্ত)"
+            className="fixed bottom-20 right-4 sm:right-6 z-50 w-[calc(100vw-2rem)] max-w-xs rounded-2xl border border-white/15 bg-slate-900/95 backdrop-blur-md text-white shadow-2xl p-3.5 space-y-3 no-print"
+          >
+            <div className="flex items-center gap-3">
+              {peerPhoto ? (
+                <ResilientImage
+                  src={peerPhoto}
+                  alt={peerName}
+                  className="w-11 h-11 rounded-full object-cover border-2 border-emerald-400 shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-full bg-amber-700/80 text-white font-bold text-sm flex items-center justify-center border-2 border-amber-300/60 shrink-0">
+                  {getInitials(peerName)}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold truncate">{peerName}</p>
+                <p className="text-xs text-emerald-300 font-medium tabular-nums truncate">
+                  {statusText}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMinimized(false)}
+                aria-label="বড় স্ক্রিনে দেখুন"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            </div>
+
+            {phase === 'incoming_ringing' ? (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => void endOrRejectCall('reject')}
+                  className="inline-flex items-center justify-center gap-1.5 py-2 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <PhoneOff className="w-4 h-4" />
+                  <span>কেটে দিন</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => void acceptIncomingCall()}
+                  className="inline-flex items-center justify-center gap-1.5 py-2 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>কল ধরুন</span>
+                </button>
+              </div>
             ) : (
-              <div className="w-12 h-12 rounded-full bg-blue-600 text-white font-bold text-sm flex items-center justify-center border-2 border-blue-400 shrink-0">
-                {getInitials(peerName)}
+              <div className="grid grid-cols-4 gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={muted ? 'আনমিউট' : 'মিউট'}
+                  className={`py-2 min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer ${
+                    muted ? 'bg-white text-slate-900' : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={phase !== 'active' && phase !== 'connecting'}
+                  onClick={() => void toggleHold()}
+                  aria-label={localOnHold ? 'রিজিউম' : 'কল হোল্ড'}
+                  className={`py-2 min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-40 ${
+                    localOnHold
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  {localOnHold ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleSpeaker()}
+                  aria-label="লাউড স্পিকার"
+                  className={`py-2 min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer ${
+                    speakerOn
+                      ? 'bg-white text-slate-900'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  {speakerOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void endOrRejectCall('end')}
+                  aria-label="কল কাটুন"
+                  className="py-2 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center cursor-pointer"
+                >
+                  <PhoneOff className="w-4 h-4" />
+                </button>
               </div>
             )}
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold truncate">{peerName}</p>
-              <p className="text-[11px] text-slate-300 tabular-nums truncate">
-                সদস্য নং: {peerMemberNo}
-              </p>
-              <p className="text-xs font-semibold mt-0.5 flex items-center gap-1.5 text-emerald-300">
-                {phase === 'incoming_ringing' ? (
+          </div>
+        ) : (
+          /* Full-Screen Messenger-Style Audio Call Overlay */
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="মেসেঞ্জার অডিও কল"
+            style={{
+              background:
+                'linear-gradient(175deg, #6e5a3b 0%, #8e6c56 44%, #9a5458 100%)',
+            }}
+            className="fixed inset-0 z-50 flex flex-col justify-between text-white select-none no-print overflow-hidden"
+          >
+            {/* Subtle top-to-bottom atmospheric vignette for crisp contrast */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"
+            />
+
+            {/* Top bar: Minimize & call mode label */}
+            <div className="relative z-10 flex items-center justify-between px-4 sm:px-6 pt-5 sm:pt-7">
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                aria-label="মিনিমাইজ করুন"
+                title="মিনিমাইজ করুন"
+                className="w-11 h-11 rounded-full bg-black/20 hover:bg-black/30 backdrop-blur-sm flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Minimize2 className="w-5 h-5" />
+              </button>
+
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/20 backdrop-blur-sm text-xs font-medium text-white/95">
+                {speakerOn ? (
                   <>
-                    <PhoneIncoming className="w-3.5 h-3.5 animate-pulse" />
-                    <span>ইনকামিং অডিও কল আসছে...</span>
-                  </>
-                ) : phase === 'outgoing_ringing' ? (
-                  <>
-                    <PhoneCall className="w-3.5 h-3.5 animate-pulse" />
-                    <span>রিং হচ্ছে...</span>
-                  </>
-                ) : phase === 'connecting' ? (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5 animate-pulse" />
-                    <span>কল সংযুক্ত হচ্ছে...</span>
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>লাউড স্পিকার চালু</span>
                   </>
                 ) : (
                   <>
-                    <Phone className="w-3.5 h-3.5" />
-                    <span className="tabular-nums">চলমান কল · {formatCallDurationBn(durationSec)}</span>
+                    <Phone className="w-3.5 h-3.5 text-white/85" />
+                    <span>নিরাপদ অডিও কল</span>
                   </>
                 )}
-              </p>
+              </div>
+
+              <div className="w-11 h-11" aria-hidden="true" />
+            </div>
+
+            {/* Center Caller Identity + Status */}
+            <div className="relative z-10 flex flex-col items-center text-center px-6 -mt-8">
+              <div className="relative flex items-center justify-center mb-5">
+                {phase === 'incoming_ringing' || phase === 'outgoing_ringing' ? (
+                  <>
+                    <span className="absolute w-36 h-36 sm:w-40 sm:h-40 rounded-full bg-white/15 animate-ping" />
+                    <span className="absolute w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-white/15 animate-pulse" />
+                  </>
+                ) : null}
+                {peerPhoto ? (
+                  <ResilientImage
+                    src={peerPhoto}
+                    alt={peerName}
+                    className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-full object-cover border-[3px] border-white/35 shadow-2xl bg-slate-900"
+                  />
+                ) : (
+                  <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-slate-900/90 text-white font-bold text-3xl flex items-center justify-center border-[3px] border-white/35 shadow-2xl">
+                    {getInitials(peerName)}
+                  </div>
+                )}
+              </div>
+
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white drop-shadow-sm">
+                {peerName}
+              </h2>
+              <p className="text-xs text-white/80 mt-1 tabular-nums">সদস্য নং: {peerMemberNo}</p>
+
+              <div className="mt-3 flex flex-col items-center gap-2">
+                <p className="inline-flex items-center gap-2 text-sm sm:text-base font-medium text-white/95 drop-shadow-sm">
+                  {phase === 'incoming_ringing' ? (
+                    <PhoneIncoming className="w-4 h-4 animate-bounce text-emerald-300" />
+                  ) : phase === 'outgoing_ringing' ? (
+                    <PhoneCall className="w-4 h-4 animate-pulse text-amber-200" />
+                  ) : phase === 'active' && !isEitherHold ? (
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                  ) : null}
+                  <span className="tabular-nums">{statusText}</span>
+                </p>
+
+                {localOnHold ? (
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-amber-400/90 text-slate-950 text-xs font-bold shadow">
+                    <Pause className="w-3.5 h-3.5" />
+                    <span>আপনি কলটি হোল্ড করেছেন — মাইক্রোফোন ও শব্দ বন্ধ আছে</span>
+                  </span>
+                ) : peerOnHold ? (
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-black/35 text-amber-200 border border-amber-300/40 text-xs font-semibold">
+                    <Pause className="w-3.5 h-3.5" />
+                    <span>অপর প্রান্ত কলটি হোল্ডে রেখেছে</span>
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Bottom Messenger-Style Circular Control Dock */}
+            <div className="relative z-10 w-full max-w-md mx-auto px-5 pb-9 sm:pb-12 pt-4">
+              {phase === 'incoming_ringing' ? (
+                <div className="flex items-center justify-center gap-12">
+                  <div className="flex flex-col items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void endOrRejectCall('reject')}
+                      aria-label="কল কেটে দিন"
+                      className="w-16 h-16 rounded-full bg-rose-600 hover:bg-rose-500 active:scale-95 text-white flex items-center justify-center shadow-xl transition-transform cursor-pointer disabled:opacity-60"
+                    >
+                      <PhoneOff className="w-7 h-7" />
+                    </button>
+                    <span className="text-xs font-semibold text-white/95">কেটে দিন</span>
+                  </div>
+
+                  <div className="flex flex-col items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void acceptIncomingCall()}
+                      aria-label="কল ধরুন"
+                      className="w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white flex items-center justify-center shadow-xl animate-pulse transition-transform cursor-pointer disabled:opacity-60"
+                    >
+                      <Phone className="w-7 h-7" />
+                    </button>
+                    <span className="text-xs font-semibold text-white/95">কল ধরুন</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-4 gap-3 sm:gap-5 justify-items-center">
+                  {/* Mute */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      aria-label={muted ? 'আনমিউট করুন' : 'মিউট করুন'}
+                      className={`w-14 h-14 sm:w-15 sm:h-15 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shadow-lg ${
+                        muted
+                          ? 'bg-white text-slate-900'
+                          : 'bg-black/30 hover:bg-black/40 text-white backdrop-blur-md'
+                      }`}
+                    >
+                      {muted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
+                    </button>
+                    <span className="text-[11px] font-medium text-white/90">
+                      {muted ? 'আনমিউট' : 'মিউট'}
+                    </span>
+                  </div>
+
+                  {/* Call Hold */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={phase !== 'active' && phase !== 'connecting'}
+                      onClick={() => void toggleHold()}
+                      aria-label={localOnHold ? 'কল চালু করুন' : 'কল হোল্ড করুন'}
+                      className={`w-14 h-14 sm:w-15 sm:h-15 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shadow-lg disabled:opacity-45 ${
+                        localOnHold
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-black/30 hover:bg-black/40 text-white backdrop-blur-md'
+                      }`}
+                    >
+                      {localOnHold ? <Play className="w-6 h-6" /> : <Pause className="w-6 h-6" />}
+                    </button>
+                    <span className="text-[11px] font-medium text-white/90">
+                      {localOnHold ? 'রিজিউম' : 'কল হোল্ড'}
+                    </span>
+                  </div>
+
+                  {/* Loudspeaker */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void toggleSpeaker()}
+                      aria-label={speakerOn ? 'লাউড স্পিকার বন্ধ করুন' : 'লাউড স্পিকার চালু করুন'}
+                      className={`w-14 h-14 sm:w-15 sm:h-15 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shadow-lg ${
+                        speakerOn
+                          ? 'bg-white text-slate-900'
+                          : 'bg-black/30 hover:bg-black/40 text-white backdrop-blur-md'
+                      }`}
+                    >
+                      {speakerOn ? (
+                        <Volume2 className="w-6 h-6" />
+                      ) : (
+                        <VolumeX className="w-6 h-6" />
+                      )}
+                    </button>
+                    <span className="text-[11px] font-medium text-white/90">লাউড স্পিকার</span>
+                  </div>
+
+                  {/* End Call */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void endOrRejectCall('end')}
+                      aria-label="কল কেটে দিন"
+                      className="w-14 h-14 sm:w-15 sm:h-15 rounded-full bg-rose-600 hover:bg-rose-500 active:scale-95 text-white flex items-center justify-center shadow-xl transition-transform cursor-pointer"
+                    >
+                      <PhoneOff className="w-6 h-6" />
+                    </button>
+                    <span className="text-[11px] font-medium text-white/90">কল কাটুন</span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-
-          {phase === 'incoming_ringing' ? (
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={busyAction}
-                onClick={() => void endOrRejectCall('reject')}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
-              >
-                <PhoneOff className="w-4 h-4" />
-                <span>কেটে দিন</span>
-              </button>
-              <button
-                type="button"
-                disabled={busyAction}
-                onClick={() => void acceptIncomingCall()}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
-              >
-                <Phone className="w-4 h-4" />
-                <span>কল ধরুন</span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2.5">
-              <button
-                type="button"
-                onClick={toggleMute}
-                className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] rounded-xl text-xs font-semibold cursor-pointer ${
-                  muted
-                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
-                }`}
-              >
-                {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                <span>{muted ? 'আনমিউট' : 'মিউট'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void endOrRejectCall('end')}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-xs font-semibold text-white cursor-pointer"
-              >
-                <PhoneOff className="w-4 h-4" />
-                <span>কল শেষ</span>
-              </button>
-            </div>
-          )}
-        </div>
+        )
       ) : null}
     </>
   );

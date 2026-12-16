@@ -6,6 +6,7 @@ import {
   BookOpen,
   Briefcase,
   Check,
+  CheckCheck,
   CheckCircle2,
   Copy,
   Download,
@@ -14,6 +15,7 @@ import {
   EyeOff,
   Heart,
   KeyRound,
+  Loader2,
   LogOut,
   Mail,
   MailOpen,
@@ -267,7 +269,15 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         const res = await fetchMemberConversation(partner.id);
         if (res.ok) {
           if (res.partner) setActivePartner(res.partner);
-          setConversationMessages(res.messages);
+          setConversationMessages((prev) => {
+            const pendingLocal = prev.filter(
+              (m) => m.localStatus === 'sending' || m.localStatus === 'failed',
+            );
+            if (pendingLocal.length === 0) return res.messages;
+            const serverIds = new Set(res.messages.map((m) => m.id));
+            const remainingLocal = pendingLocal.filter((m) => !serverIds.has(m.id));
+            return [...res.messages, ...remainingLocal];
+          });
           setConversationState({
             requestStatus: res.requestStatus || 'none',
             initiatorId: res.initiatorId,
@@ -312,6 +322,21 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
           if (activeSection === 'inbox' && msg.fromMemberId === activePartner.id) {
             void openPartnerConversation(activePartner, true);
           }
+        }
+      } else if (detail.event === 'dm:read') {
+        const wsPartnerId = String(detail.payload?.partnerId || '');
+        const readAt = String(detail.payload?.readAt || new Date().toISOString());
+        const messageIds = Array.isArray(detail.payload?.messageIds)
+          ? new Set((detail.payload.messageIds as unknown[]).map(String))
+          : null;
+        if (activePartner && wsPartnerId === activePartner.id) {
+          setConversationMessages((prev) =>
+            prev.map((m) => {
+              if (m.fromMemberId !== currentMemberAuth.id || m.readAt || m.localStatus) return m;
+              if (messageIds && !messageIds.has(m.id)) return m;
+              return { ...m, readAt };
+            }),
+          );
         }
       } else if (detail.event === 'dm:request-updated') {
         void loadInboxSummary(true);
@@ -636,22 +661,46 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     }
   };
 
-  const handleSendDm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activePartner) return;
-    const text = dmText.trim();
-    if (!text || dmSending) return;
+  const dispatchOptimisticDm = async (partnerId: string, text: string, existingTempId?: string) => {
+    const tempId =
+      existingTempId || `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const partnerObj =
+      activePartner && activePartner.id === partnerId ? activePartner : null;
+    const optimisticMsg: MemberDirectMessage = {
+      id: tempId,
+      threadKey: [member.id, partnerId].sort().join('__'),
+      fromMemberId: member.id,
+      fromMemberNo: member.memberNo,
+      fromName: member.name,
+      toMemberId: partnerId,
+      toMemberNo: partnerObj?.memberNo || '',
+      toName: partnerObj?.name || '',
+      text,
+      createdAt: new Date().toISOString(),
+      readAt: null,
+      localStatus: 'sending',
+    };
+    setConversationMessages((prev) =>
+      existingTempId
+        ? prev.map((m) => (m.id === existingTempId ? optimisticMsg : m))
+        : [...prev, optimisticMsg],
+    );
     setDmSending(true);
     try {
-      const res = await sendMemberDirectMessage(activePartner.id, text);
+      const res = await sendMemberDirectMessage(partnerId, text);
       if (!res.ok || !res.message) {
+        setConversationMessages((prev) =>
+          prev.map((m) => (m.id === tempId ? { ...m, localStatus: 'failed' } : m)),
+        );
         showToast(res.error || 'মেসেজ পাঠানো যায়নি', 'error');
         return;
       }
-      setDmText('');
-      setConversationMessages((prev) =>
-        prev.some((m) => m.id === res.message!.id) ? prev : [...prev, res.message!],
-      );
+      const savedMsg = res.message;
+      setConversationMessages((prev) => {
+        const alreadyReal = prev.some((m) => m.id === savedMsg.id);
+        if (alreadyReal) return prev.filter((m) => m.id !== tempId);
+        return prev.map((m) => (m.id === tempId ? savedMsg : m));
+      });
       if (res.requestStatus) {
         setConversationState({
           requestStatus: res.requestStatus,
@@ -665,6 +714,15 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     } finally {
       setDmSending(false);
     }
+  };
+
+  const handleSendDm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePartner) return;
+    const text = dmText.trim();
+    if (!text) return;
+    setDmText('');
+    void dispatchOptimisticDm(activePartner.id, text);
   };
 
   const handleDmRequestAction = async (partnerId: string, action: 'accept' | 'reject') => {
@@ -1658,6 +1716,9 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                     ) : (
                       conversationMessages.map((msg) => {
                         const isMine = msg.fromMemberId === member.id;
+                        const isSending = msg.localStatus === 'sending';
+                        const isFailed = msg.localStatus === 'failed';
+                        const isSeen = !msg.localStatus && Boolean(msg.readAt);
                         return (
                           <div
                             key={msg.id}
@@ -1666,14 +1727,54 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                             <div
                               className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
                                 isMine
-                                  ? 'bg-blue-700 text-white rounded-br-sm'
+                                  ? isFailed
+                                    ? 'bg-red-600 text-white rounded-br-sm'
+                                    : 'bg-blue-700 text-white rounded-br-sm'
                                   : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-2xs'
                               }`}
                             >
-                              {msg.text}
+                              <span>{msg.text}</span>
+                              {isMine ? (
+                                <span className="inline-flex items-center gap-1 ml-2 align-bottom float-right mt-1">
+                                  {isSending ? (
+                                    <span
+                                      className="inline-block w-3 h-3 rounded-full border-[1.75px] border-white/90 border-t-transparent animate-spin"
+                                      aria-label="মেসেজ যাচ্ছে"
+                                      title="মেসেজ যাচ্ছে..."
+                                    />
+                                  ) : isFailed ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void dispatchOptimisticDm(activePartner.id, msg.text, msg.id)
+                                      }
+                                      className="text-[10px] font-bold underline text-white/95 cursor-pointer"
+                                    >
+                                      আবার পাঠান
+                                    </button>
+                                  ) : isSeen ? (
+                                    <CheckCheck
+                                      className="w-3.5 h-3.5 text-emerald-300"
+                                      aria-label="সিন হয়েছে"
+                                    />
+                                  ) : (
+                                    <CheckCheck
+                                      className="w-3.5 h-3.5 text-white/75"
+                                      aria-label="পাঠানো হয়েছে"
+                                    />
+                                  )}
+                                </span>
+                              ) : null}
                             </div>
-                            <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
-                              {formatBnTime(msg.createdAt)}
+                            <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums flex items-center gap-1">
+                              <span>{formatBnTime(msg.createdAt)}</span>
+                              {isMine && isSending ? (
+                                <span className="text-blue-600 font-medium">· যাচ্ছে...</span>
+                              ) : isMine && isFailed ? (
+                                <span className="text-red-600 font-semibold">· পাঠানো যায়নি</span>
+                              ) : isMine && isSeen ? (
+                                <span className="text-emerald-600 font-semibold">· সিন</span>
+                              ) : null}
                             </span>
                           </div>
                         );
@@ -1737,11 +1838,15 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                         />
                         <button
                           type="submit"
-                          disabled={dmSending || !dmText.trim()}
+                          disabled={!dmText.trim()}
                           className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-full disabled:opacity-50 shrink-0 cursor-pointer"
                         >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>{dmSending ? '...' : 'পাঠান'}</span>
+                          {dmSending ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>পাঠান</span>
                         </button>
                       </form>
                     </div>
@@ -1975,10 +2080,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                   disabled={replyBusyId === openedLetter.id}
                                   className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-60 cursor-pointer"
                                 >
-                                  <Share2 className="w-3.5 h-3.5" />
+                                  {replyBusyId === openedLetter.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Share2 className="w-3.5 h-3.5" />
+                                  )}
                                   <span>
                                     {replyBusyId === openedLetter.id
-                                      ? 'সংরক্ষণ হচ্ছে...'
+                                      ? 'সেভ হচ্ছে...'
                                       : 'উত্তর লিখে ছবি শেয়ার করুন'}
                                   </span>
                                 </button>
@@ -1988,8 +2097,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                   onClick={(e) => void handleReplySubmit(openedLetter, e, false)}
                                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-60 cursor-pointer"
                                 >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>শুধু সেভ করুন</span>
+                                  {replyBusyId === openedLetter.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{replyBusyId === openedLetter.id ? 'সেভ হচ্ছে...' : 'শুধু সেভ করুন'}</span>
                                 </button>
                                 {openedLetter.replyText ? (
                                   <button
@@ -2154,9 +2267,10 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                     <button
                       type="submit"
                       disabled={usernameBusy}
-                      className="px-5 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-60 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-60 cursor-pointer"
                     >
-                      {usernameBusy ? 'সংরক্ষণ হচ্ছে...' : 'ইউজারনেম সেভ করুন'}
+                      {usernameBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                      <span>{usernameBusy ? 'সেভ হচ্ছে...' : 'ইউজারনেম সেভ করুন'}</span>
                     </button>
                     {member.username ? (
                       <button
@@ -2305,9 +2419,10 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                   <button
                     type="submit"
                     disabled={pwBusy}
-                    className="w-full py-2.5 min-h-[42px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
                   >
-                    {pwBusy ? 'সংরক্ষণ হচ্ছে...' : 'পাসওয়ার্ড পরিবর্তন করুন'}
+                    {pwBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                    <span>{pwBusy ? 'সেভ হচ্ছে...' : 'পাসওয়ার্ড পরিবর্তন করুন'}</span>
                   </button>
                 </form>
               </div>
@@ -2345,9 +2460,10 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                   <button
                     type="submit"
                     disabled={bgBusy}
-                    className="px-4 py-2 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer shrink-0"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer shrink-0"
                   >
-                    {bgBusy ? 'সংরক্ষণ হচ্ছে...' : 'গ্রুপ সেভ করুন'}
+                    {bgBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                    <span>{bgBusy ? 'সেভ হচ্ছে...' : 'গ্রুপ সেভ করুন'}</span>
                   </button>
                 </form>
               </div>
@@ -2714,9 +2830,10 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                 <button
                   type="submit"
                   disabled={submittingEdit}
-                  className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
                 >
-                  {submittingEdit ? 'জমা হচ্ছে...' : 'অনুমোদনের জন্য জমা দিন'}
+                  {submittingEdit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                  <span>{submittingEdit ? 'সেভ হচ্ছে...' : 'অনুমোদনের জন্য জমা দিন'}</span>
                 </button>
               </div>
             </form>
