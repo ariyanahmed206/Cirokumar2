@@ -34,10 +34,16 @@ async function ensurePushServiceWorker(): Promise<ServiceWorkerRegistration | nu
       ]);
       if (ready) return ready;
     }
-    const reg = await navigator.serviceWorker.register('/sw-push.js', { scope: '/' });
+    let reg: ServiceWorkerRegistration | null = null;
+    if (import.meta.env.PROD) {
+      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => null);
+    }
+    if (!reg) {
+      reg = await navigator.serviceWorker.register('/sw-push.js', { scope: '/' });
+    }
     const ready = await Promise.race([
       navigator.serviceWorker.ready,
-      new Promise<ServiceWorkerRegistration>((resolve) => setTimeout(() => resolve(reg), 2500)),
+      new Promise<ServiceWorkerRegistration>((resolve) => setTimeout(() => resolve(reg!), 2500)),
     ]);
     return ready;
   } catch {

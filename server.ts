@@ -10309,6 +10309,9 @@ async function serveDynamicOgSpa(
     html = await activeViteDevServer.transformIndexHtml(req.originalUrl, html);
   }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   res.send(injectOpenGraphMeta(html, meta));
 }
 
@@ -10653,10 +10656,61 @@ app.get('/polls', async (req, res, next) => {
   }
 });
 
+let cachedServerAppBuildId: string | null = null;
+
+function getServerAppBuildId(): string {
+  if (!IS_PROD && !process.env.VERCEL) return 'dev';
+  if (cachedServerAppBuildId) return cachedServerAppBuildId;
+
+  const metaFile = path.resolve(process.cwd(), 'dist', 'build-meta.json');
+  if (fs.existsSync(metaFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as { buildId?: string };
+      if (parsed?.buildId && typeof parsed.buildId === 'string') {
+        cachedServerAppBuildId = parsed.buildId;
+        return cachedServerAppBuildId;
+      }
+    } catch {
+      // fall through to dist/index.html
+    }
+  }
+
+  const distHtml = path.resolve(process.cwd(), 'dist', 'index.html');
+  if (fs.existsSync(distHtml)) {
+    try {
+      const html = fs.readFileSync(distHtml, 'utf8');
+      const m = html.match(/<meta\s+name=["']x-app-build["']\s+content=["']([^"']+)["']/i);
+      if (m?.[1]) {
+        cachedServerAppBuildId = m[1];
+        return cachedServerAppBuildId;
+      }
+      cachedServerAppBuildId = crypto.createHash('sha256').update(html).digest('hex').slice(0, 16);
+      return cachedServerAppBuildId;
+    } catch {
+      // fall through
+    }
+  }
+
+  return 'unknown';
+}
+
+app.get('/api/app-version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  const buildId = getServerAppBuildId();
+  res.json({
+    buildId,
+    mode: !IS_PROD && !process.env.VERCEL ? 'development' : 'production',
+  });
+});
+
 app.get(['/manifest.webmanifest', '/manifest.json'], (_req, res) => {
   const distManifest = path.resolve(process.cwd(), 'dist', 'manifest.webmanifest');
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   if (fs.existsSync(distManifest)) {
     res.sendFile(distManifest);
     return;
@@ -10771,7 +10825,28 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '365d', immutable: true }));
     app.use('/fonts', express.static(path.join(distDir, 'fonts'), { maxAge: '365d', immutable: true }));
-    app.use(express.static(distDir, { maxAge: '1h' }));
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'sw-push.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest' ||
+            base === 'manifest.json' ||
+            base === 'build-meta.json' ||
+            /^workbox-.*\.js$/i.test(base)
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        },
+      }),
+    );
     app.use((req, res, next) => {
       if (req.method !== 'GET' || req.path.startsWith('/api/')) {
         next();
@@ -10779,7 +10854,9 @@ async function startServer() {
       }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Not found');

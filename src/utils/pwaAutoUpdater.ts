@@ -1,0 +1,182 @@
+import { registerSW } from 'virtual:pwa-register';
+
+declare const __APP_BUILD_ID__: string;
+
+const VERSION_CHECK_THROTTLE_MS = 10_000;
+const VERSION_POLL_INTERVAL_MS = 45_000;
+const RELOAD_GUARD_KEY = 'cksb_pwa_reload_guard';
+
+let lastVersionCheckAt = 0;
+let reloadInProgress = false;
+let activeRegistration: ServiceWorkerRegistration | null = null;
+let updateSWFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
+
+function canTriggerReload(targetKey: string): boolean {
+  if (reloadInProgress) return false;
+  try {
+    const raw = sessionStorage.getItem(RELOAD_GUARD_KEY);
+    if (raw) {
+      const [prevKey, tsStr] = raw.split('::');
+      const ts = Number(tsStr || 0);
+      if (prevKey === targetKey && Date.now() - ts < 30_000) {
+        return false;
+      }
+    }
+    sessionStorage.setItem(RELOAD_GUARD_KEY, `${targetKey}::${Date.now()}`);
+  } catch {
+    // ignore sessionStorage errors
+  }
+  return true;
+}
+
+async function clearStalePwaCaches(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  try {
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter((k) => {
+          // Keep large static font cache; purge precache & stale runtime asset caches
+          if (k === 'cksb-fonts-v1') return false;
+          return (
+            k.startsWith('workbox-') ||
+            k.startsWith('vite-') ||
+            k.includes('precache') ||
+            k === 'cksb-static-media-v1'
+          );
+        })
+        .map((k) => caches.delete(k)),
+    );
+  } catch {
+    // ignore cache cleanup failures
+  }
+}
+
+async function triggerSafeReload(reasonKey: string): Promise<void> {
+  if (!canTriggerReload(reasonKey)) return;
+  reloadInProgress = true;
+  await clearStalePwaCaches();
+  try {
+    window.location.reload();
+  } catch {
+    reloadInProgress = false;
+  }
+}
+
+async function checkServerBuildVersion(force = false): Promise<void> {
+  if (typeof window === 'undefined' || import.meta.env.DEV) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const now = Date.now();
+  if (!force && now - lastVersionCheckAt < VERSION_CHECK_THROTTLE_MS) return;
+  lastVersionCheckAt = now;
+
+  try {
+    if (activeRegistration) {
+      void activeRegistration.update().catch(() => {});
+    }
+    const res = await fetch(`/api/app-version?t=${now}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) return;
+    const data = (await res.json().catch(() => null)) as {
+      buildId?: string | null;
+      mode?: string;
+    } | null;
+    const serverBuildId = data?.buildId;
+    if (!serverBuildId || serverBuildId === 'dev') return;
+    const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'dev';
+    if (localBuildId === 'dev' || serverBuildId === localBuildId) return;
+
+    // New deployment detected! Ensure Service Worker activates cleanly & reload automatically
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+      for (const reg of regs) {
+        // If standalone /sw-push.js somehow owned scope '/' instead of /sw.js, let /sw.js reclaim
+        const activeUrl = reg.active?.scriptURL || '';
+        if (activeUrl.endsWith('/sw-push.js')) {
+          await reg.unregister().catch(() => {});
+          continue;
+        }
+        await reg.update().catch(() => {});
+        if (reg.waiting) {
+          try {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (updateSWFn) {
+        try {
+          await Promise.race([
+            updateSWFn(true),
+            new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+          ]);
+        } catch {
+          // fallback to direct reload below
+        }
+      }
+    }
+
+    await triggerSafeReload(serverBuildId);
+  } catch {
+    // ignore transient network errors while checking version
+  }
+}
+
+export function initPwaAutoUpdater(): void {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+
+  if (import.meta.env.DEV) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((reg) => {
+        void reg.unregister();
+      });
+    });
+    return;
+  }
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'prod';
+    void triggerSafeReload(`sw-${localBuildId}`);
+  });
+
+  updateSWFn = registerSW({
+    immediate: true,
+    onNeedRefresh() {
+      if (updateSWFn) {
+        void updateSWFn(true);
+      }
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      activeRegistration = registration;
+      void registration.update().catch(() => {});
+    },
+  });
+
+  const runUpdateCheck = () => {
+    if (document.visibilityState !== 'visible') return;
+    void checkServerBuildVersion(false);
+  };
+
+  window.setTimeout(() => {
+    void checkServerBuildVersion(true);
+  }, 1200);
+
+  window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void checkServerBuildVersion(false);
+    }
+  }, VERSION_POLL_INTERVAL_MS);
+
+  document.addEventListener('visibilitychange', runUpdateCheck);
+  window.addEventListener('focus', () => {
+    void checkServerBuildVersion(false);
+  });
+  window.addEventListener('online', () => {
+    void checkServerBuildVersion(true);
+  });
+}

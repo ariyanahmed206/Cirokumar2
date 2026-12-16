@@ -8,11 +8,40 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const appBuildId =
+    command === 'build'
+      ? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      : 'dev';
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'inject-app-build-meta',
+        apply: 'build',
+        transformIndexHtml(html: string) {
+          return html.replace(
+            '</head>',
+            `    <meta name="x-app-build" content="${appBuildId}" />\n  </head>`,
+          );
+        },
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'build-meta.json'),
+              JSON.stringify({ buildId: appBuildId, builtAt: new Date().toISOString() }),
+              'utf8',
+            );
+          }
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [

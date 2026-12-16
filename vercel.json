@@ -5,7 +5,7 @@
   "functions": {
     "api/index.ts": {
       "maxDuration": 30,
-      "includeFiles": "{dist/index.html,public/pwa-512x512.png,src/assets/images/**}"
+      "includeFiles": "{dist/index.html,dist/build-meta.json,public/pwa-512x512.png,src/assets/images/**}"
     }
   },
   "rewrites": [
@@ -40,9 +40,16 @@
       ]
     },
     {
-      "source": "/(sw\\.js|sw-push\\.js|manifest\\.webmanifest)",
+      "source": "/(index\\.html|sw\\.js|sw-push\\.js|registerSW\\.js|workbox-.*\\.js|manifest\\.webmanifest|manifest\\.json|build-meta\\.json)",
       "headers": [
-        { "key": "Cache-Control", "value": "no-cache" }
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
+        { "key": "Pragma", "value": "no-cache" }
+      ]
+    },
+    {
+      "source": "/api/app-version",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" }
       ]
     }
   ]
