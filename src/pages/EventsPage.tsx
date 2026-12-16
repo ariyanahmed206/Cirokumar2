@@ -33,7 +33,7 @@ interface EventsPageProps {
 }
 
 export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
-  const { state, isBootstrapping, toggleEventRsvp, showToast } = useStore();
+  const { state, isBootstrapping, toggleEventRsvp, recordContentViews, showToast } = useStore();
   const [selected, setSelected] = useState<EventItem | null>(null);
   const [shareTarget, setShareTarget] = useState<EventItem | null>(null);
   const [previewState, setPreviewState] = useState<{ item: EventItem; index: number } | null>(null);
@@ -53,6 +53,12 @@ export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
     }
   }, [selected]);
 
+  useEffect(() => {
+    if (selected?.id) {
+      recordContentViews([{ kind: 'event', id: selected.id }]);
+    }
+  }, [selected?.id, recordContentViews]);
+
   const openEvent = (evt: EventItem) => {
     setSelected(evt);
     if (navigate) {
@@ -68,6 +74,7 @@ export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
   };
 
   const handleRsvp = (id: string, title: string, alreadyGoing: boolean) => {
+    recordContentViews([{ kind: 'event', id }]);
     toggleEventRsvp(id);
     showToast(
       alreadyGoing
@@ -202,9 +209,15 @@ export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
                     </div>
 
                     <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                      <div className="inline-flex items-center gap-1.5 text-sm text-slate-600 tabular-nums">
-                        <Users className="w-4 h-4 text-slate-400" />
-                        <span>{toBnDigits(evt.rsvpCount)} জন আগ্রহী</span>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600 tabular-nums">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Users className="w-4 h-4 text-slate-400" />
+                          <span>{toBnDigits(evt.rsvpCount)} জন আগ্রহী</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                          <Eye className="w-3.5 h-3.5 text-slate-400" />
+                          <span>({toBnDigits(evt.viewCount ?? 0)} জন দেখেছেন)</span>
+                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -277,6 +290,10 @@ export function EventsPage({ selectedEventId, navigate }: EventsPageProps) {
                 <span className="inline-flex items-center gap-1">
                   <MapPin className="w-3.5 h-3.5" />
                   {selected.location}
+                </span>
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <Eye className="w-3.5 h-3.5 text-slate-400" />
+                  <span>({toBnDigits(selected.viewCount ?? 0)} জন দেখেছেন)</span>
                 </span>
               </div>
               <h3 id="event-modal-title" className="text-xl sm:text-2xl font-bold text-slate-900">

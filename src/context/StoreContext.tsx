@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Committee,
+  ContentViewKind,
   DuplicateMemberMatch,
   EventItem,
   Member,
@@ -47,6 +48,8 @@ const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
 const STORAGE_KEY = 'cksb_store_v1';
 const READ_NOTIFS_KEY = 'cksb_read_notifs_v1';
 const RSVP_EVENTS_KEY = 'cksb_rsvp_events_v1';
+const VIEWED_ITEMS_KEY = 'cksb_viewed_items_v1';
+const viewedItemsSessionGuard = new Set<string>();
 
 interface StoreContextValue {
   state: StoreState;
@@ -115,6 +118,7 @@ interface StoreContextValue {
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
   deleteNotification: (id: string) => Promise<boolean>;
+  recordContentViews: (items: Array<{ kind: ContentViewKind; id: string }>) => void;
 
   // Polls ("ভোট ও মতামত")
   createPoll: (data: {
@@ -1522,6 +1526,154 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return true;
     },
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
+  const pendingCloudViewsRef = useRef<Array<{ kind: ContentViewKind; id: string }>>([]);
+
+  const flushViewsToServer = useCallback(
+    async (itemsToSend: Array<{ kind: ContentViewKind; id: string }>) => {
+      if (itemsToSend.length === 0) return;
+      try {
+        const res = await fetch('/api/views', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: itemsToSend.slice(0, 50) }),
+        });
+        if (!res.ok) return;
+        const body = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          counts?: Array<{ kind: ContentViewKind; id: string; viewCount: number }>;
+        } | null;
+        if (!body?.counts || body.counts.length === 0) return;
+        const serverMap = {
+          notice: new Map<string, number>(),
+          event: new Map<string, number>(),
+          news: new Map<string, number>(),
+          notification: new Map<string, number>(),
+        };
+        for (const c of body.counts) {
+          if (c && serverMap[c.kind] && typeof c.viewCount === 'number') {
+            serverMap[c.kind].set(c.id, c.viewCount);
+          }
+        }
+        setState((prev) => ({
+          ...prev,
+          notices:
+            serverMap.notice.size > 0
+              ? prev.notices.map((n) =>
+                  serverMap.notice.has(n.id) ? { ...n, viewCount: serverMap.notice.get(n.id)! } : n,
+                )
+              : prev.notices,
+          events:
+            serverMap.event.size > 0
+              ? prev.events.map((ev) =>
+                  serverMap.event.has(ev.id) ? { ...ev, viewCount: serverMap.event.get(ev.id)! } : ev,
+                )
+              : prev.events,
+          news:
+            serverMap.news.size > 0
+              ? (prev.news || []).map((nw) =>
+                  serverMap.news.has(nw.id) ? { ...nw, viewCount: serverMap.news.get(nw.id)! } : nw,
+                )
+              : prev.news,
+          notifications:
+            serverMap.notification.size > 0
+              ? prev.notifications.map((nt) =>
+                  serverMap.notification.has(nt.id)
+                    ? { ...nt, viewCount: serverMap.notification.get(nt.id)! }
+                    : nt,
+                )
+              : prev.notifications,
+        }));
+      } catch {
+        // ignore transient network errors
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!isCloudSynced || pendingCloudViewsRef.current.length === 0) return;
+    const queued = pendingCloudViewsRef.current.splice(0, 50);
+    void flushViewsToServer(queued);
+  }, [isCloudSynced, flushViewsToServer]);
+
+  const recordContentViews = useCallback(
+    (items: Array<{ kind: ContentViewKind; id: string }>) => {
+      if (!Array.isArray(items) || items.length === 0) return;
+
+      const persisted = loadStringArray(VIEWED_ITEMS_KEY);
+      for (const k of persisted) {
+        viewedItemsSessionGuard.add(k);
+      }
+
+      const fresh: Array<{ kind: ContentViewKind; id: string }> = [];
+      for (const item of items) {
+        if (!item || !item.id || !item.kind) continue;
+        const cleanId = item.id.trim();
+        if (!cleanId) continue;
+        const key = `${item.kind}:${cleanId}`;
+        if (viewedItemsSessionGuard.has(key)) continue;
+        viewedItemsSessionGuard.add(key);
+        fresh.push({ kind: item.kind, id: cleanId });
+      }
+
+      if (fresh.length === 0) return;
+
+      try {
+        const merged = Array.from(viewedItemsSessionGuard).slice(-1000);
+        localStorage.setItem(VIEWED_ITEMS_KEY, JSON.stringify(merged));
+      } catch {
+        // ignore storage quota errors
+      }
+
+      const deltaByKind: Record<ContentViewKind, Set<string>> = {
+        notice: new Set<string>(),
+        event: new Set<string>(),
+        news: new Set<string>(),
+        notification: new Set<string>(),
+      };
+      for (const item of fresh) {
+        deltaByKind[item.kind].add(item.id);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        notices:
+          deltaByKind.notice.size > 0
+            ? prev.notices.map((n) =>
+                deltaByKind.notice.has(n.id) ? { ...n, viewCount: (n.viewCount ?? 0) + 1 } : n,
+              )
+            : prev.notices,
+        events:
+          deltaByKind.event.size > 0
+            ? prev.events.map((ev) =>
+                deltaByKind.event.has(ev.id) ? { ...ev, viewCount: (ev.viewCount ?? 0) + 1 } : ev,
+              )
+            : prev.events,
+        news:
+          deltaByKind.news.size > 0
+            ? (prev.news || []).map((nw) =>
+                deltaByKind.news.has(nw.id) ? { ...nw, viewCount: (nw.viewCount ?? 0) + 1 } : nw,
+              )
+            : prev.news,
+        notifications:
+          deltaByKind.notification.size > 0
+            ? prev.notifications.map((nt) =>
+                deltaByKind.notification.has(nt.id)
+                  ? { ...nt, viewCount: (nt.viewCount ?? 0) + 1 }
+                  : nt,
+              )
+            : prev.notifications,
+      }));
+
+      if (isCloudSynced) {
+        void flushViewsToServer(fresh);
+      } else {
+        pendingCloudViewsRef.current.push(...fresh);
+      }
+    },
+    [isCloudSynced, flushViewsToServer],
   );
 
   const addCommittee = useCallback(
@@ -3305,6 +3457,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       markNotificationRead,
       markAllNotificationsRead,
       deleteNotification,
+      recordContentViews,
       createPoll,
       togglePollStatus,
       deletePoll,
@@ -3395,6 +3548,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       markNotificationRead,
       markAllNotificationsRead,
       deleteNotification,
+      recordContentViews,
       createPoll,
       togglePollStatus,
       deletePoll,

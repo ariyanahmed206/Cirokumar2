@@ -26,7 +26,7 @@ interface NewsPageProps {
 }
 
 export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
-  const { state, isBootstrapping } = useStore();
+  const { state, isBootstrapping, recordContentViews } = useStore();
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('সকল');
   const [shareTarget, setShareTarget] = useState<NewsItem | null>(null);
@@ -44,6 +44,12 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
       document.title = `${activeArticle.title} — চিরকুমার সংঘ বাংলাদেশ`;
     }
   }, [activeArticle]);
+
+  useEffect(() => {
+    if (activeArticle?.id) {
+      recordContentViews([{ kind: 'news', id: activeArticle.id }]);
+    }
+  }, [activeArticle?.id, recordContentViews]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -143,6 +149,10 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                     {activeArticle.author}
                   </span>
                 ) : null}
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <Eye className="w-3.5 h-3.5 text-slate-400" />
+                  <span>({toBnDigits(activeArticle.viewCount ?? 0)} জন দেখেছেন)</span>
+                </span>
               </div>
 
               <h1 className="text-2xl sm:text-4xl font-bold text-slate-900 tracking-tight leading-snug">
@@ -228,9 +238,14 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                       />
                     </div>
                     <div className="p-3.5 space-y-1">
-                      <p className="text-[11px] text-blue-700 font-semibold">
-                        {item.category || 'সংবাদ'}
-                      </p>
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-blue-700 font-semibold">
+                          {item.category || 'সংবাদ'}
+                        </span>
+                        <span className="text-slate-500 tabular-nums">
+                          ({toBnDigits(item.viewCount ?? 0)} জন দেখেছেন)
+                        </span>
+                      </div>
                       <h3 className="text-sm font-bold text-slate-900 line-clamp-2">
                         {item.title}
                       </h3>
@@ -341,6 +356,11 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                       <span className="font-semibold text-blue-700">{post.category || 'সংবাদ'}</span>
                       <span aria-hidden="true">·</span>
                       <span>{formatBnDate(post.publishedAt)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-slate-500">
+                        <Eye className="w-3.5 h-3.5 text-slate-400" />
+                        <span>({toBnDigits(post.viewCount ?? 0)} জন দেখেছেন)</span>
+                      </span>
                     </div>
                     <h2 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2">
                       {post.title}

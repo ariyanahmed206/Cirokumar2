@@ -32,7 +32,7 @@ interface NoticesPageProps {
 }
 
 export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
-  const { state, isBootstrapping } = useStore();
+  const { state, isBootstrapping, recordContentViews } = useStore();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<NoticeItem | null>(null);
   const [shareTarget, setShareTarget] = useState<NoticeItem | null>(null);
@@ -52,6 +52,12 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
       document.title = `${selected.title} — চিরকুমার সংঘ বাংলাদেশ`;
     }
   }, [selected]);
+
+  useEffect(() => {
+    if (selected?.id) {
+      recordContentViews([{ kind: 'notice', id: selected.id }]);
+    }
+  }, [selected?.id, recordContentViews]);
 
   const openNotice = (notice: NoticeItem) => {
     setSelected(notice);
@@ -180,6 +186,11 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                       </span>
                     </>
                   ) : null}
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-slate-500">
+                    <Eye className="w-3.5 h-3.5 text-slate-400" />
+                    <span>({toBnDigits(notice.viewCount ?? 0)} জন দেখেছেন)</span>
+                  </span>
                 </div>
 
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -223,7 +234,10 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                   {hasAttachment(notice) ? (
                     <button
                       type="button"
-                      onClick={() => setPreviewState({ item: notice, index: 0 })}
+                      onClick={() => {
+                        recordContentViews([{ kind: 'notice', id: notice.id }]);
+                        setPreviewState({ item: notice, index: 0 });
+                      }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5" />
@@ -232,7 +246,10 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                   ) : null}
                   <button
                     type="button"
-                    onClick={() => triggerNoticeDownload(notice)}
+                    onClick={() => {
+                      recordContentViews([{ kind: 'notice', id: notice.id }]);
+                      triggerNoticeDownload(notice);
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -284,6 +301,10 @@ export function NoticesPage({ selectedNoticeId, navigate }: NoticesPageProps) {
                     {selected.location}
                   </span>
                 ) : null}
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <Eye className="w-3.5 h-3.5 text-slate-400" />
+                  <span>({toBnDigits(selected.viewCount ?? 0)} জন দেখেছেন)</span>
+                </span>
               </div>
               <h3 id="notice-modal-title" className="text-xl font-bold text-slate-900">
                 {selected.title}

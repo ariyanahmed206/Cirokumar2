@@ -42,6 +42,10 @@ export interface MemberDirectMessage {
   toMemberNo: string;
   toName: string;
   text: string;
+  kind?: 'text' | 'call';
+  callId?: string;
+  callOutcome?: 'completed' | 'missed';
+  callDurationSec?: number;
   readAt?: string | null;
   createdAt: string;
   localStatus?: 'sending' | 'failed';
@@ -95,6 +99,9 @@ export interface MemberAudioCallSession {
   calleeOnHold?: boolean;
   createdAt: string;
   updatedAt: string;
+  answeredAt?: string;
+  endedAt?: string;
+  durationSec?: number;
   endedReason?: string;
 }
 
@@ -135,6 +142,8 @@ export interface Committee {
   assignments: CommitteeAssignment[];
 }
 
+export type ContentViewKind = 'notice' | 'event' | 'news' | 'notification';
+
 export interface EventItem {
   id: string;
   title: string;
@@ -147,6 +156,7 @@ export interface EventItem {
   pdfName?: string;
   pdfDataUrl?: string;
   rsvpCount: number;
+  viewCount?: number;
 }
 
 export interface NoticeItem {
@@ -160,6 +170,7 @@ export interface NoticeItem {
   images?: string[];
   pdfName?: string;
   pdfDataUrl?: string;
+  viewCount?: number;
 }
 
 export interface NewsItem {
@@ -172,6 +183,7 @@ export interface NewsItem {
   imageUrl?: string;
   images?: string[];
   publishedAt: string; // YYYY-MM-DD
+  viewCount?: number;
 }
 
 export interface NotificationItem {
@@ -181,6 +193,7 @@ export interface NotificationItem {
   createdAt: string; // YYYY-MM-DD
   read: boolean;
   link?: string;
+  viewCount?: number;
 }
 
 export type PaymentAccountType = 'ব্যক্তিগত' | 'এজেন্ট';

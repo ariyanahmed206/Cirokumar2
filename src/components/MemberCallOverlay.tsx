@@ -10,6 +10,7 @@ import {
   PhoneIncoming,
   PhoneOff,
   Play,
+  RefreshCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -34,6 +35,83 @@ function formatCallDurationBn(totalSec: number): string {
   return toBnDigits(`${mm}:${ss}`);
 }
 
+/**
+ * Multi-stage resilient microphone requester designed to work around Android
+ * Chat Head / Floating Bubble overlay touch-filtering and strict constraint rejections.
+ */
+async function requestMicrophoneResilient(): Promise<{
+  stream: MediaStream | null;
+  errorName?: string;
+}> {
+  try {
+    if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+      window.focus();
+    }
+    await new Promise<void>((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 16);
+      }
+    });
+  } catch {
+    // ignore focus errors
+  }
+
+  let lastErrorName = '';
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      return { stream };
+    } catch (err) {
+      lastErrorName = err instanceof DOMException ? err.name : 'Error';
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: false,
+      });
+      return { stream };
+    } catch (err) {
+      lastErrorName = err instanceof DOMException ? err.name : lastErrorName || 'NotAllowedError';
+    }
+  }
+
+  const navAny = navigator as unknown as {
+    webkitGetUserMedia?: (
+      constraints: MediaStreamConstraints,
+      success: (s: MediaStream) => void,
+      error: (e: unknown) => void,
+    ) => void;
+    mozGetUserMedia?: (
+      constraints: MediaStreamConstraints,
+      success: (s: MediaStream) => void,
+      error: (e: unknown) => void,
+    ) => void;
+  };
+  const legacyGetUserMedia = navAny?.webkitGetUserMedia || navAny?.mozGetUserMedia;
+  if (typeof legacyGetUserMedia === 'function') {
+    try {
+      const stream = await new Promise<MediaStream>((resolve, reject) => {
+        legacyGetUserMedia.call(navigator, { audio: true, video: false }, resolve, reject);
+      });
+      return { stream };
+    } catch (err) {
+      lastErrorName = err instanceof DOMException ? err.name : lastErrorName || 'NotAllowedError';
+    }
+  }
+
+  return { stream: null, errorName: lastErrorName || 'NotAllowedError' };
+}
+
 export function MemberCallOverlay() {
   const { currentMemberAuth, isCloudSynced, getMemberAuthHeaders, showToast } = useStore();
 
@@ -45,14 +123,18 @@ export function MemberCallOverlay() {
   const [minimized, setMinimized] = useState(false);
   const [durationSec, setDurationSec] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
+  const [micBlockedReason, setMicBlockedReason] = useState<string | null>(null);
+  const [micRetrying, setMicRetrying] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const audioTransceiverRef = useRef<RTCRtpTransceiver | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const addedCandidateKeysRef = useRef<Set<string>>(new Set());
   const pendingIceQueueRef = useRef<RTCIceCandidateInit[]>([]);
   const callSessionRef = useRef<MemberAudioCallSession | null>(null);
   const phaseRef = useRef<CallPhase>('idle');
+  const durationSecRef = useRef(0);
   const ringIntervalRef = useRef<number | null>(null);
   const ringAudioCtxRef = useRef<AudioContext | null>(null);
   const boostCtxRef = useRef<AudioContext | null>(null);
@@ -67,6 +149,10 @@ export function MemberCallOverlay() {
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
+
+  useEffect(() => {
+    durationSecRef.current = durationSec;
+  }, [durationSec]);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -174,6 +260,10 @@ export function MemberCallOverlay() {
     }
     addedCandidateKeysRef.current.clear();
     pendingIceQueueRef.current = [];
+    audioTransceiverRef.current = null;
+    durationSecRef.current = 0;
+    setMicBlockedReason(null);
+    setMicRetrying(false);
     setMuted(false);
     setSpeakerOn(false);
     setLocalOnHold(false);
@@ -272,8 +362,14 @@ export function MemberCallOverlay() {
   );
 
   const endOrRejectCall = useCallback(
-    async (action: 'end' | 'reject' = 'end', notifyMessage?: string) => {
+    async (
+      action: 'end' | 'reject' = 'end',
+      notifyMessage?: string,
+      reason?: string,
+    ) => {
       const active = callSessionRef.current;
+      const finalDurationSec =
+        phaseRef.current === 'active' ? durationSecRef.current : 0;
       cleanupPeer();
       if (notifyMessage) {
         showToast(notifyMessage, 'info');
@@ -284,21 +380,51 @@ export function MemberCallOverlay() {
             method: 'POST',
             headers: getMemberAuthHeaders(),
             credentials: 'include',
-            body: JSON.stringify({ action }),
+            body: JSON.stringify({
+              action,
+              ...(reason ? { reason } : {}),
+              ...(finalDurationSec > 0 ? { durationSec: finalDurationSec } : {}),
+            }),
           });
         } catch {
           // ignore
+        } finally {
+          window.dispatchEvent(new CustomEvent('cksb:dm-refresh-request'));
         }
       }
     },
     [cleanupPeer, isCloudSynced, getMemberAuthHeaders, showToast],
   );
 
+  // Outgoing call ring timeout after 45s -> log missed call automatically
+  useEffect(() => {
+    if (phase !== 'outgoing_ringing') return;
+    const timer = window.setTimeout(() => {
+      if (phaseRef.current === 'outgoing_ringing') {
+        void endOrRejectCall(
+          'end',
+          'কোনো সাড়া পাওয়া যায়নি — মিস কল হয়েছে',
+          'timeout',
+        );
+      }
+    }, 45_000);
+    return () => window.clearTimeout(timer);
+  }, [phase, endOrRejectCall]);
+
   const createConfiguredPeer = useCallback(
-    (stream: MediaStream, getCallId: () => string) => {
+    (stream: MediaStream | null, getCallId: () => string) => {
       const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-      for (const track of stream.getTracks()) {
-        pc.addTrack(track, stream);
+      const audioTrack = stream?.getAudioTracks()[0] || null;
+      if (typeof pc.addTransceiver === 'function') {
+        const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+        audioTransceiverRef.current = transceiver;
+        if (audioTrack) {
+          void transceiver.sender.replaceTrack(audioTrack).catch(() => undefined);
+        }
+      } else if (stream) {
+        for (const track of stream.getTracks()) {
+          pc.addTrack(track, stream);
+        }
       }
       pc.ontrack = (event) => {
         const audioEl = remoteAudioRef.current;
@@ -331,7 +457,51 @@ export function MemberCallOverlay() {
     [sendIceCandidateToServer, stopRingtone, endOrRejectCall],
   );
 
-  // Caller initiates audio call
+  // Mid-call microphone enable/retry without interrupting an active call
+  const retryMicrophoneInCall = useCallback(async () => {
+    if (micRetrying) return;
+    setMicRetrying(true);
+    try {
+      const { stream } = await requestMicrophoneResilient();
+      if (!stream) {
+        setMicBlockedReason(
+          'চ্যাট হেড বা ফ্লোটিং বাবল স্ক্রিনের ওপর থাকলে অ্যান্ড্রয়েড Allow বাটন আটকে দেয় — বাবলটি পাশে সরিয়ে আবার নিচের বাটনে ট্যাপ করুন।',
+        );
+        showToast('ফ্লোটিং বাবল/চ্যাট হেড সরিয়ে আবার “মাইক্রোফোন চালু করুন” চাপুন', 'info');
+        return;
+      }
+
+      if (localStreamRef.current) {
+        for (const oldTrack of localStreamRef.current.getTracks()) {
+          try {
+            oldTrack.stop();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      localStreamRef.current = stream;
+      const shouldTransmit = !mutedRef.current && !localOnHoldRef.current;
+      for (const track of stream.getAudioTracks()) {
+        track.enabled = shouldTransmit;
+      }
+      const audioTrack = stream.getAudioTracks()[0];
+      if (audioTrack && audioTransceiverRef.current) {
+        await audioTransceiverRef.current.sender.replaceTrack(audioTrack);
+      } else if (audioTrack && pcRef.current) {
+        pcRef.current.addTrack(audioTrack, stream);
+      }
+      setMicBlockedReason(null);
+      window.dispatchEvent(new CustomEvent('cksb:mic-permission-updated'));
+      showToast('মাইক্রোফোন চালু হয়েছে!');
+    } catch {
+      showToast('মাইক্রোফোন চালু করা যায়নি — আবার চেষ্টা করুন', 'error');
+    } finally {
+      setMicRetrying(false);
+    }
+  }, [micRetrying, showToast]);
+
+  // Caller initiates audio call (continues seamlessly even if overlay blocks mic prompt initially)
   const startOutgoingCall = useCallback(
     async (partner: MemberInboxPartner) => {
       if (!currentMemberAuth || !isCloudSynced) {
@@ -342,35 +512,43 @@ export function MemberCallOverlay() {
         showToast('ইতিমধ্যেই একটি কল চলছে', 'info');
         return;
       }
-      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      if (typeof RTCPeerConnection === 'undefined') {
         showToast('আপনার ব্রাউজার অডিও কল সমর্থন করছে না', 'error');
         return;
       }
 
       setBusyAction(true);
       setMinimized(false);
+      setMicBlockedReason(null);
       try {
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-            video: false,
-          });
-        } catch {
-          showToast('অডিও কল করার জন্য মাইক্রোফোনের অনুমতি (Allow Microphone) দিন', 'error');
-          return;
-        }
+        const { stream } = await requestMicrophoneResilient();
         localStreamRef.current = stream;
+        if (stream) {
+          window.dispatchEvent(new CustomEvent('cksb:mic-permission-updated'));
+        } else {
+          setMicBlockedReason(
+            'চ্যাট হেড বা ফ্লোটিং বাবলের কারণে মাইক্রোফোন অনুমতি আটকে আছে — আপনি কথা শুনতে পাবেন, নিচের বাটন দিয়ে মাইক্রোফোন চালু করুন।',
+          );
+          showToast(
+            'মাইক্রোফোন অনুমতি আটকে আছে — শুনতে পাচ্ছেন, নিচ থেকে মাইক্রোফোন চালু করুন',
+            'info',
+          );
+        }
 
         let activeCallId = '';
         const pendingLocalCandidates: RTCIceCandidate[] = [];
         const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-        for (const track of stream.getTracks()) {
-          pc.addTrack(track, stream);
+        const audioTrack = stream?.getAudioTracks()[0] || null;
+        if (typeof pc.addTransceiver === 'function') {
+          const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+          audioTransceiverRef.current = transceiver;
+          if (audioTrack) {
+            void transceiver.sender.replaceTrack(audioTrack).catch(() => undefined);
+          }
+        } else if (stream) {
+          for (const track of stream.getTracks()) {
+            pc.addTrack(track, stream);
+          }
         }
         pc.ontrack = (event) => {
           const audioEl = remoteAudioRef.current;
@@ -446,11 +624,11 @@ export function MemberCallOverlay() {
     ],
   );
 
-  // Callee answers incoming call
+  // Callee answers incoming call (continues seamlessly even if overlay blocks mic prompt initially)
   const acceptIncomingCall = useCallback(async () => {
     const incoming = callSessionRef.current;
     if (!incoming || !incoming.offerSdp || busyAction) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+    if (typeof RTCPeerConnection === 'undefined') {
       showToast('আপনার ব্রাউজার অডিও কল সমর্থন করছে না', 'error');
       return;
     }
@@ -458,21 +636,20 @@ export function MemberCallOverlay() {
     setBusyAction(true);
     stopRingtone();
     try {
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: false,
-        });
-      } catch {
-        showToast('কল ধরতে মাইক্রোফোনের অনুমতি দিন', 'error');
-        return;
-      }
+      const { stream } = await requestMicrophoneResilient();
       localStreamRef.current = stream;
+      if (stream) {
+        setMicBlockedReason(null);
+        window.dispatchEvent(new CustomEvent('cksb:mic-permission-updated'));
+      } else {
+        setMicBlockedReason(
+          'চ্যাট হেড বা ফ্লোটিং বাবলের কারণে মাইক্রোফোন অনুমতি আটকে আছে — আপনি কথা শুনতে পাবেন, নিচের বাটন দিয়ে মাইক্রোফোন চালু করুন।',
+        );
+        showToast(
+          'মাইক্রোফোন অনুমতি আটকে আছে — শুনতে পাচ্ছেন, নিচ থেকে মাইক্রোফোন চালু করুন',
+          'info',
+        );
+      }
 
       const pc = createConfiguredPeer(stream, () => incoming.id);
       await pc.setRemoteDescription(
@@ -535,6 +712,7 @@ export function MemberCallOverlay() {
                 : 'অডিও কল শেষ হয়েছে';
           cleanupPeer();
           showToast(msg, 'info');
+          window.dispatchEvent(new CustomEvent('cksb:dm-refresh-request'));
         }
         return;
       }
@@ -689,7 +867,10 @@ export function MemberCallOverlay() {
   }, [cleanupPeer]);
 
   const toggleMute = () => {
-    if (!localStreamRef.current) return;
+    if (!localStreamRef.current) {
+      void retryMicrophoneInCall();
+      return;
+    }
     const nextMuted = !muted;
     for (const track of localStreamRef.current.getAudioTracks()) {
       track.enabled = !nextMuted && !localOnHoldRef.current;
@@ -852,6 +1033,23 @@ export function MemberCallOverlay() {
                 <Maximize2 className="w-4 h-4" />
               </button>
             </div>
+
+            {micBlockedReason && phase !== 'incoming_ringing' ? (
+              <div className="rounded-xl bg-amber-500/20 border border-amber-300/40 p-2 space-y-1.5">
+                <p className="text-[11px] leading-snug text-amber-100">
+                  বাবল/চ্যাট হেড থাকলে মাইক আটকে যেতে পারে — পাশে সরিয়ে চালু করুন।
+                </p>
+                <button
+                  type="button"
+                  disabled={micRetrying}
+                  onClick={() => void retryMicrophoneInCall()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${micRetrying ? 'animate-spin' : ''}`} />
+                  <span>{micRetrying ? 'চেষ্টা চলছে...' : 'মাইক্রোফোন চালু করুন'}</span>
+                </button>
+              </div>
+            ) : null}
 
             {phase === 'incoming_ringing' ? (
               <div className="grid grid-cols-2 gap-2">
@@ -1023,7 +1221,24 @@ export function MemberCallOverlay() {
             </div>
 
             {/* Bottom Messenger-Style Circular Control Dock */}
-            <div className="relative z-10 w-full max-w-md mx-auto px-5 pb-9 sm:pb-12 pt-4">
+            <div className="relative z-10 w-full max-w-md mx-auto px-5 pb-9 sm:pb-12 pt-4 space-y-4">
+              {micBlockedReason && phase !== 'incoming_ringing' ? (
+                <div className="rounded-2xl bg-black/40 backdrop-blur-md border border-amber-300/45 p-3.5 text-center space-y-2 shadow-lg">
+                  <p className="text-xs leading-relaxed text-amber-100">
+                    {micBlockedReason}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={micRetrying}
+                    onClick={() => void retryMicrophoneInCall()}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[38px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold shadow cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${micRetrying ? 'animate-spin' : ''}`} />
+                    <span>{micRetrying ? 'চালু করা হচ্ছে...' : 'মাইক্রোফোন চালু করুন'}</span>
+                  </button>
+                </div>
+              ) : null}
+
               {phase === 'incoming_ringing' ? (
                 <div className="flex items-center justify-center gap-12">
                   <div className="flex flex-col items-center gap-2">

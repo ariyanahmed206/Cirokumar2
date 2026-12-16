@@ -127,6 +127,7 @@ export function hashEvent(e: EventItem): string {
       e.location || '',
       e.pdfName || '',
       Number(e.rsvpCount) || 0,
+      Number(e.viewCount) || 0,
     ]),
   );
   const imgs = e.images && e.images.length > 0 ? e.images : e.imageUrl ? [e.imageUrl] : [];
@@ -144,6 +145,7 @@ export function hashNotice(n: NoticeItem): string {
       n.time || '',
       n.location || '',
       n.pdfName || '',
+      Number(n.viewCount) || 0,
     ]),
   );
   const imgs = n.images && n.images.length > 0 ? n.images : n.imageUrl ? [n.imageUrl] : [];
@@ -161,6 +163,7 @@ export function hashNews(n: NewsItem): string {
       n.category || '',
       n.author || '',
       n.publishedAt || '',
+      Number(n.viewCount) || 0,
     ]),
   );
   const imgs = n.images && n.images.length > 0 ? n.images : n.imageUrl ? [n.imageUrl] : [];
@@ -171,7 +174,7 @@ export function hashNews(n: NewsItem): string {
 export function hashNotification(n: NotificationItem): string {
   // Exclude client-local `read` state
   const textHash = fnv1aHex(
-    stableJson([n.id, n.title, n.message, n.createdAt, n.link || '']),
+    stableJson([n.id, n.title, n.message, n.createdAt, n.link || '', Number(n.viewCount) || 0]),
   );
   return `${textHash}:00000000`;
 }

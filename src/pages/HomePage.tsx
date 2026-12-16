@@ -216,13 +216,24 @@ interface HomePageProps {
 }
 
 export function HomePage({ navigate }: HomePageProps) {
-  const { state, isBootstrapping, currentMemberAuth } = useStore();
+  const { state, isBootstrapping, currentMemberAuth, recordContentViews } = useStore();
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null);
   const [shareNotice, setShareNotice] = useState<NoticeItem | null>(null);
   const [previewNoticeState, setPreviewNoticeState] = useState<{
     item: NoticeItem;
     index: number;
   } | null>(null);
+
+  const currentActiveNotice = useMemo(
+    () => (activeNotice ? state.notices.find((n) => n.id === activeNotice.id) || activeNotice : null),
+    [activeNotice, state.notices],
+  );
+
+  useEffect(() => {
+    if (activeNotice?.id) {
+      recordContentViews([{ kind: 'notice', id: activeNotice.id }]);
+    }
+  }, [activeNotice?.id, recordContentViews]);
 
   const heroSlides = useMemo(
     () =>
@@ -741,6 +752,11 @@ export function HomePage({ navigate }: HomePageProps) {
                         <span className="font-semibold text-blue-700">{post.category || 'সংবাদ'}</span>
                         <span aria-hidden="true">·</span>
                         <span>{formatBnDate(post.publishedAt)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 text-slate-500">
+                          <Eye className="w-3.5 h-3.5 text-slate-400" />
+                          <span>({toBnDigits(post.viewCount ?? 0)} জন দেখেছেন)</span>
+                        </span>
                       </div>
                       <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2">
                         {post.title}
@@ -835,6 +851,11 @@ export function HomePage({ navigate }: HomePageProps) {
                         <span>{evt.time}</span>
                         <span aria-hidden="true">·</span>
                         <span>{toBnDigits(evt.rsvpCount)} জন আগ্রহী</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 text-slate-500">
+                          <Eye className="w-3.5 h-3.5 text-slate-400" />
+                          <span>({toBnDigits(evt.viewCount ?? 0)} জন দেখেছেন)</span>
+                        </span>
                       </div>
                       <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2">
                         {evt.title}
@@ -917,6 +938,11 @@ export function HomePage({ navigate }: HomePageProps) {
                           <span>{notice.location}</span>
                         </>
                       ) : null}
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-slate-500">
+                        <Eye className="w-3.5 h-3.5 text-slate-400" />
+                        <span>({toBnDigits(notice.viewCount ?? 0)} জন দেখেছেন)</span>
+                      </span>
                     </div>
                     <h3 className="text-lg font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
                       {notice.title}
@@ -1012,7 +1038,7 @@ export function HomePage({ navigate }: HomePageProps) {
       </section>
 
       {/* Notice Detail Modal */}
-      {activeNotice ? (
+      {currentActiveNotice ? (
         <div
           role="dialog"
           aria-modal="true"
@@ -1028,42 +1054,46 @@ export function HomePage({ navigate }: HomePageProps) {
               <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 tabular-nums">
                 <span className="inline-flex items-center gap-1">
                   <Calendar className="w-3.5 h-3.5" />
-                  {formatBnDate(activeNotice.date)}
+                  {formatBnDate(currentActiveNotice.date)}
                 </span>
-                {activeNotice.time ? (
+                {currentActiveNotice.time ? (
                   <span className="inline-flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />
-                    {activeNotice.time}
+                    {currentActiveNotice.time}
                   </span>
                 ) : null}
-                {activeNotice.location ? (
+                {currentActiveNotice.location ? (
                   <span className="inline-flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5" />
-                    {activeNotice.location}
+                    {currentActiveNotice.location}
                   </span>
                 ) : null}
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <Eye className="w-3.5 h-3.5 text-slate-400" />
+                  <span>({toBnDigits(currentActiveNotice.viewCount ?? 0)} জন দেখেছেন)</span>
+                </span>
               </div>
               <h3 id="home-notice-title" className="text-xl font-bold text-slate-900">
-                {activeNotice.title}
+                {currentActiveNotice.title}
               </h3>
             </div>
 
             <ImageGalleryViewer
-              images={getImages(activeNotice)}
-              title={activeNotice.title}
+              images={getImages(currentActiveNotice)}
+              title={currentActiveNotice.title}
               aspectClass="max-h-64"
-              onOpenPreview={(idx) => setPreviewNoticeState({ item: activeNotice, index: idx })}
+              onOpenPreview={(idx) => setPreviewNoticeState({ item: currentActiveNotice, index: idx })}
             />
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2 max-h-[40vh] overflow-y-auto">
               <p className="text-xs font-semibold text-slate-500">বিবরণ</p>
-              {activeNotice.description?.trim() ? (
+              {currentActiveNotice.description?.trim() ? (
                 <p className="text-sm sm:text-base text-slate-800 leading-relaxed whitespace-pre-line break-words">
-                  {activeNotice.description}
+                  {currentActiveNotice.description}
                 </p>
               ) : (
                 <p className="text-sm text-slate-500 italic">
-                  {activeNotice.pdfName
+                  {currentActiveNotice.pdfName
                     ? 'এই নোটিশের বিস্তারিত তথ্য সংযুক্ত PDF ফাইলে রয়েছে।'
                     : 'এই নোটিশের কোনো অতিরিক্ত বিবরণ যুক্ত করা হয়নি।'}
                 </p>
@@ -1072,10 +1102,10 @@ export function HomePage({ navigate }: HomePageProps) {
 
             <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                {hasNoticeAttachment(activeNotice) ? (
+                {hasNoticeAttachment(currentActiveNotice) ? (
                   <button
                     type="button"
-                    onClick={() => setPreviewNoticeState({ item: activeNotice, index: 0 })}
+                    onClick={() => setPreviewNoticeState({ item: currentActiveNotice, index: 0 })}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -1085,14 +1115,14 @@ export function HomePage({ navigate }: HomePageProps) {
 
                 <button
                   type="button"
-                  onClick={() => triggerNoticeDownload(activeNotice)}
+                  onClick={() => triggerNoticeDownload(currentActiveNotice)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>
-                    {activeNotice.pdfName
+                    {currentActiveNotice.pdfName
                       ? 'PDF ডাউনলোড'
-                      : getImages(activeNotice).length > 0
+                      : getImages(currentActiveNotice).length > 0
                         ? 'ছবি ডাউনলোড'
                         : 'ডাউনলোড'}
                   </span>
@@ -1100,7 +1130,7 @@ export function HomePage({ navigate }: HomePageProps) {
 
                 <button
                   type="button"
-                  onClick={() => setShareNotice(activeNotice)}
+                  onClick={() => setShareNotice(currentActiveNotice)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-emerald-700 border border-emerald-200 bg-emerald-50 rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
                 >
                   <Share2 className="w-3.5 h-3.5" />

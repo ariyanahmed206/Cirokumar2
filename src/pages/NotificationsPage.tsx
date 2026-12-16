@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { CheckCheck } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCheck, Eye } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, toBnDigits } from '../utils/bengali';
 import { PushNotificationCard } from '../components/PushNotificationCard';
@@ -11,7 +11,8 @@ interface NotificationsPageProps {
 type FilterType = 'all' | 'unread' | 'read';
 
 export function NotificationsPage({ navigate }: NotificationsPageProps) {
-  const { state, markNotificationRead, markAllNotificationsRead, showToast } = useStore();
+  const { state, markNotificationRead, markAllNotificationsRead, recordContentViews, showToast } =
+    useStore();
   const [filter, setFilter] = useState<FilterType>('all');
 
   const unreadCount = state.notifications.filter((n) => !n.read).length;
@@ -21,6 +22,12 @@ export function NotificationsPage({ navigate }: NotificationsPageProps) {
     if (filter === 'read') return state.notifications.filter((n) => n.read);
     return state.notifications;
   }, [state.notifications, filter]);
+
+  useEffect(() => {
+    if (filtered.length > 0) {
+      recordContentViews(filtered.map((item) => ({ kind: 'notification', id: item.id })));
+    }
+  }, [filtered, recordContentViews]);
 
   const filterLabel = filter === 'unread' ? 'নতুন' : filter === 'read' ? 'পড়া হয়েছে' : '';
 
@@ -93,11 +100,16 @@ export function NotificationsPage({ navigate }: NotificationsPageProps) {
                 }`}
               >
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
                     <span>{formatBnDate(item.createdAt)}</span>
                     <span aria-hidden="true">·</span>
                     <span className={item.read ? 'text-slate-500' : 'text-blue-700 font-semibold'}>
                       {item.read ? 'পড়া হয়েছে' : 'নতুন'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-slate-500">
+                      <Eye className="w-3.5 h-3.5 text-slate-400" />
+                      <span>({toBnDigits(item.viewCount ?? 0)} জন দেখেছেন)</span>
                     </span>
                   </div>
                   <h2 className="text-base font-bold text-slate-900">{item.title}</h2>

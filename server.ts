@@ -811,6 +811,10 @@ function isValidMemberNoFormat(memberNo: string): boolean {
 
 const app = express();
 app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('Permissions-Policy', 'microphone=*');
+  next();
+});
 app.use(
   express.json({
     limit: '12mb',
@@ -1407,6 +1411,116 @@ async function saveMemberBloodGroupExtra(memberId: string, bloodGroup: string | 
   return saveSiteExtras({ memberBloodGroups: nextMap });
 }
 
+type ContentViewKind = 'notice' | 'event' | 'news' | 'notification';
+type ContentViewsStore = Record<ContentViewKind, Record<string, number>>;
+
+const CONTENT_VIEW_KINDS: readonly ContentViewKind[] = ['notice', 'event', 'news', 'notification'];
+const CONTENT_VIEW_KIND_SET = new Set<string>(CONTENT_VIEW_KINDS);
+const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 8_000 : 120_000;
+let contentViewsCache: { data: ContentViewsStore; expiresAt: number } | null = null;
+let contentViewsWriteQueue: Promise<void> = Promise.resolve();
+
+function createEmptyContentViewsStore(): ContentViewsStore {
+  return {
+    notice: {},
+    event: {},
+    news: {},
+    notification: {},
+  };
+}
+
+function normalizeContentViewsStore(raw: unknown): ContentViewsStore {
+  const out = createEmptyContentViewsStore();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const obj = raw as Record<string, unknown>;
+  for (const kind of CONTENT_VIEW_KINDS) {
+    const bucket = obj[kind];
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+    for (const [id, count] of Object.entries(bucket as Record<string, unknown>)) {
+      if (!id || id.length > 80) continue;
+      const num = Math.floor(Number(count) || 0);
+      if (num > 0) {
+        out[kind][id] = num;
+      }
+    }
+  }
+  return out;
+}
+
+async function loadContentViews(bypassCache = false): Promise<ContentViewsStore> {
+  if (!supabase) return createEmptyContentViewsStore();
+  if (!bypassCache && contentViewsCache && contentViewsCache.expiresAt > Date.now()) {
+    return contentViewsCache.data;
+  }
+  try {
+    const { data, error } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', 'sys_content_views_v1')
+      .maybeSingle();
+    if (error || !data?.after_data || typeof data.after_data !== 'object') {
+      return createEmptyContentViewsStore();
+    }
+    const parsed = normalizeContentViewsStore(data.after_data);
+    contentViewsCache = {
+      data: parsed,
+      expiresAt: Date.now() + CONTENT_VIEWS_CACHE_TTL_MS,
+    };
+    return parsed;
+  } catch {
+    return createEmptyContentViewsStore();
+  }
+}
+
+async function incrementContentViewsBatch(
+  items: Array<{ kind: ContentViewKind; id: string }>,
+): Promise<Array<{ kind: ContentViewKind; id: string; viewCount: number }>> {
+  if (!supabase || items.length === 0) return [];
+  let resultCounts: Array<{ kind: ContentViewKind; id: string; viewCount: number }> = [];
+
+  const run = contentViewsWriteQueue.then(async () => {
+    const current = await loadContentViews(true);
+    const next: ContentViewsStore = {
+      notice: { ...current.notice },
+      event: { ...current.event },
+      news: { ...current.news },
+      notification: { ...current.notification },
+    };
+
+    const recorded: Array<{ kind: ContentViewKind; id: string; viewCount: number }> = [];
+    for (const item of items) {
+      const updated = (next[item.kind][item.id] || 0) + 1;
+      next[item.kind][item.id] = updated;
+      recorded.push({ kind: item.kind, id: item.id, viewCount: updated });
+    }
+
+    const { error } = await supabase!.from('moderator_activities').upsert({
+      id: 'sys_content_views_v1',
+      actor_username: 'system',
+      action: 'update',
+      entity_type: 'site_views_store',
+      entity_id: 'content_views',
+      summary: 'Content View Counts',
+      after_data: next,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+
+    if (!error) {
+      contentViewsCache = {
+        data: next,
+        expiresAt: Date.now() + CONTENT_VIEWS_CACHE_TTL_MS,
+      };
+      cacheEpoch += 1;
+      publicBootstrapCache = null;
+      resultCounts = recorded;
+    }
+  });
+
+  contentViewsWriteQueue = run.catch(() => undefined);
+  await run;
+  return resultCounts;
+}
+
 type BootstrapPayloadBody = {
   configured: true;
   hasAdmins: boolean;
@@ -1506,6 +1620,7 @@ async function resolveBootstrapState(
       adminsCountRes,
       contactRes,
       pollsBundle,
+      contentViews,
     ] = await Promise.all([
       supabase
         .from('members')
@@ -1554,6 +1669,7 @@ async function resolveBootstrapState(
             .limit(300)
         : Promise.resolve({ data: [], error: null }),
       loadAllPollsWithVotes(),
+      loadContentViews(),
     ]);
 
     let membersRes: { data: Record<string, any>[] | null; error: any } = membersPrimaryRes as any;
@@ -1738,6 +1854,7 @@ async function resolveBootstrapState(
             images: imgs,
             pdfName: e.pdf_name || undefined,
             rsvpCount: Number(e.rsvp_count) || 0,
+            viewCount: contentViews.event[String(e.id)] || 0,
           };
         }),
         notices: (noticesRes.data || []).map((n: Record<string, any>) => {
@@ -1752,6 +1869,7 @@ async function resolveBootstrapState(
             imageUrl: imgs?.[0],
             images: imgs,
             pdfName: n.pdf_name || undefined,
+            viewCount: contentViews.notice[String(n.id)] || 0,
           };
         }),
         news: newsRows.map((n: Record<string, any>) => {
@@ -1766,6 +1884,7 @@ async function resolveBootstrapState(
             imageUrl: imgs?.[0],
             images: imgs,
             publishedAt: n.published_at || todayIso(),
+            viewCount: contentViews.news[String(n.id)] || 0,
           };
         }),
         notifications: (notifsRes.data || []).map((n: Record<string, any>) => ({
@@ -1775,6 +1894,7 @@ async function resolveBootstrapState(
           createdAt: n.created_at,
           read: false,
           link: n.link || undefined,
+          viewCount: contentViews.notification[String(n.id)] || 0,
         })),
         polls: pollsBundle.polls,
         payments: mappedPayments,
@@ -3224,6 +3344,75 @@ app.post('/api/events/:id/rsvp', requireSupabase, rateLimit('rsvp', 40, 60_000),
   }
   invalidateBootstrapCache();
   res.json({ rsvpCount: nextCount });
+});
+
+app.post('/api/views', requireSupabase, rateLimit('content_views', 60, 60_000), async (req, res) => {
+  const b = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const rawItems = Array.isArray(b.items)
+    ? b.items.slice(0, 50)
+    : b.kind && b.id
+      ? [{ kind: b.kind, id: b.id }]
+      : [];
+
+  const deduped = new Map<string, { kind: ContentViewKind; id: string }>();
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rawKind = typeof (entry as any).kind === 'string' ? (entry as any).kind.trim() : '';
+    const rawId = cleanText((entry as any).id, 80);
+    if (!CONTENT_VIEW_KIND_SET.has(rawKind) || !rawId || !/^[A-Za-z0-9_:-]{1,80}$/.test(rawId)) {
+      continue;
+    }
+    const key = `${rawKind}:${rawId}`;
+    if (!deduped.has(key)) {
+      deduped.set(key, { kind: rawKind as ContentViewKind, id: rawId });
+    }
+  }
+
+  if (deduped.size === 0) {
+    res.status(400).json({ error: 'সঠিক তথ্য প্রদান করুন' });
+    return;
+  }
+
+  const byKind: Record<ContentViewKind, string[]> = {
+    notice: [],
+    event: [],
+    news: [],
+    notification: [],
+  };
+  for (const item of deduped.values()) {
+    byKind[item.kind].push(item.id);
+  }
+
+  const tableMap: Record<ContentViewKind, string> = {
+    notice: 'notices',
+    event: 'events',
+    news: 'news',
+    notification: 'notifications',
+  };
+
+  const existingValidItems: Array<{ kind: ContentViewKind; id: string }> = [];
+  await Promise.all(
+    CONTENT_VIEW_KINDS.map(async (kind) => {
+      const ids = byKind[kind];
+      if (ids.length === 0) return;
+      const { data } = await supabase!.from(tableMap[kind]).select('id').in('id', ids);
+      if (Array.isArray(data)) {
+        for (const row of data) {
+          if (row && typeof row.id === 'string') {
+            existingValidItems.push({ kind, id: row.id });
+          }
+        }
+      }
+    }),
+  );
+
+  if (existingValidItems.length === 0) {
+    res.json({ ok: true, counts: [] });
+    return;
+  }
+
+  const counts = await incrementContentViewsBatch(existingValidItems);
+  res.json({ ok: true, counts });
 });
 
 // News Posts (Staff: Admin + Moderator)
@@ -8338,6 +8527,10 @@ interface StoredMemberDm {
   fromMemberId: string;
   toMemberId: string;
   text: string;
+  kind?: 'text' | 'call';
+  callId?: string;
+  callOutcome?: 'completed' | 'missed';
+  callDurationSec?: number;
   readAt?: string | null;
   createdAt: string;
 }
@@ -8634,6 +8827,10 @@ app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, 
       toMemberNo: isFromMe ? String(partnerRow.member_no) : String(session.memberRow.member_no),
       toName: isFromMe ? String(partnerRow.name) : String(session.memberRow.name),
       text: String(d.text || ''),
+      kind: d.kind === 'call' ? 'call' : 'text',
+      callId: d.callId,
+      callOutcome: d.callOutcome,
+      callDurationSec: typeof d.callDurationSec === 'number' ? d.callDurationSec : undefined,
       readAt,
       createdAt: String(d.createdAt || r.created_at),
     });
@@ -8944,12 +9141,32 @@ interface StoredAudioCall {
   calleeOnHold?: boolean;
   createdAt: string;
   updatedAt: string;
+  answeredAt?: string;
+  endedAt?: string;
+  durationSec?: number;
+  callLogRecorded?: boolean;
   endedReason?: string;
 }
 
 const audioCallMemCache = new Map<string, StoredAudioCall>();
+const recordingCallLogIds = new Set<string>();
 const CALL_RING_TIMEOUT_MS = 50_000;
 const CALL_ACTIVE_TTL_MS = 1000 * 60 * 60 * 2;
+
+function toBnDigitsStr(n: number | string): string {
+  const bn = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+  return String(n).replace(/\d/g, (d) => bn[Number(d)] ?? d);
+}
+
+function formatCallDurationWordsBn(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  if (mins > 0) {
+    return `${toBnDigitsStr(mins)} মিনিট ${toBnDigitsStr(secs)} সেকেন্ড`;
+  }
+  return `${toBnDigitsStr(secs)} সেকেন্ড`;
+}
 
 async function saveAudioCallRecord(call: StoredAudioCall): Promise<boolean> {
   audioCallMemCache.set(call.id, call);
@@ -8966,6 +9183,85 @@ async function saveAudioCallRecord(call: StoredAudioCall): Promise<boolean> {
     expires_at: new Date(Date.now() + 1000 * 60 * 15).toISOString(),
   });
   return !error;
+}
+
+async function recordAudioCallDmLog(call: StoredAudioCall): Promise<void> {
+  if (!supabase || call.callLogRecorded || recordingCallLogIds.has(call.id)) return;
+  recordingCallLogIds.add(call.id);
+  try {
+    const dmId = `mdm_call_${call.id}`;
+    const wasAnswered = Boolean(call.answeredAt);
+    const outcome: 'completed' | 'missed' = wasAnswered ? 'completed' : 'missed';
+    const computedSec = wasAnswered
+      ? typeof call.durationSec === 'number' && Number.isFinite(call.durationSec) && call.durationSec >= 0
+        ? Math.floor(call.durationSec)
+        : Math.max(
+            1,
+            Math.round(
+              (new Date(call.endedAt || call.updatedAt).getTime() -
+                new Date(call.answeredAt!).getTime()) /
+                1000,
+            ),
+          )
+      : 0;
+    const text =
+      outcome === 'completed'
+        ? `অডিও কল · ${formatCallDurationWordsBn(computedSec)}`
+        : 'মিস কল';
+    const createdAt = call.endedAt || call.updatedAt || new Date().toISOString();
+
+    const stored: StoredMemberDm = {
+      id: dmId,
+      threadKey: call.threadKey,
+      fromMemberId: call.callerId,
+      toMemberId: call.calleeId,
+      text,
+      kind: 'call',
+      callId: call.id,
+      callOutcome: outcome,
+      callDurationSec: computedSec,
+      readAt: wasAnswered ? createdAt : null,
+      createdAt,
+    };
+
+    const { error } = await supabase.from('moderator_activities').upsert({
+      id: dmId,
+      actor_username: call.callerId,
+      action: 'create',
+      entity_type: 'member_dm_message',
+      entity_id: call.threadKey,
+      summary: `${call.callerName} -> ${call.calleeName} (${outcome})`.slice(0, 200),
+      after_data: stored,
+      created_at: createdAt,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+
+    if (!error) {
+      call.callLogRecorded = true;
+      call.durationSec = computedSec;
+      await saveAudioCallRecord(call);
+
+      const responseMsg = {
+        ...stored,
+        fromMemberNo: call.callerMemberNo,
+        fromName: call.callerName,
+        toMemberNo: call.calleeMemberNo,
+        toName: call.calleeName,
+      };
+      pushToMemberWs(call.calleeId, 'dm:message', {
+        partnerId: call.callerId,
+        message: responseMsg,
+        requestStatus: 'accepted',
+      });
+      pushToMemberWs(call.callerId, 'dm:message', {
+        partnerId: call.calleeId,
+        message: responseMsg,
+        requestStatus: 'accepted',
+      });
+    }
+  } finally {
+    recordingCallLogIds.delete(call.id);
+  }
 }
 
 async function getAudioCallRecord(callId: string): Promise<StoredAudioCall | null> {
@@ -9143,10 +9439,15 @@ app.get('/api/member-calls/poll', requireSupabase, requireMember, async (req, re
   for (const c of calls) {
     const updatedMs = new Date(c.updatedAt).getTime();
     if (c.status === 'ringing' && nowMs - updatedMs > CALL_RING_TIMEOUT_MS) {
+      const timeoutIso = new Date().toISOString();
       c.status = 'ended';
       c.endedReason = 'timeout';
-      c.updatedAt = new Date().toISOString();
-      void saveAudioCallRecord(c);
+      c.endedAt = timeoutIso;
+      c.updatedAt = timeoutIso;
+      await saveAudioCallRecord(c);
+      await recordAudioCallDmLog(c);
+      pushToMemberWs(c.callerId, 'call:ended', { call: c });
+      pushToMemberWs(c.calleeId, 'call:ended', { call: c });
     }
     if (!incomingCall && c.calleeId === me && c.status === 'ringing') {
       incomingCall = c;
@@ -9188,9 +9489,11 @@ app.post('/api/member-calls/:id/answer', requireSupabase, requireMember, async (
     return;
   }
 
+  const answerIso = new Date().toISOString();
   call.status = 'active';
   call.answerSdp = answerSdp;
-  call.updatedAt = new Date().toISOString();
+  call.answeredAt = call.answeredAt || answerIso;
+  call.updatedAt = answerIso;
   await saveAudioCallRecord(call);
 
   pushToMemberWs(call.callerId, 'call:answered', { call });
@@ -9259,11 +9562,43 @@ app.post('/api/member-calls/:id/end', requireSupabase, requireMember, async (req
     return;
   }
 
-  const action = req.body?.action === 'reject' && call.calleeId === me ? 'rejected' : 'ended';
+  if (call.status === 'ended' || call.status === 'rejected') {
+    if (!call.callLogRecorded) {
+      await recordAudioCallDmLog(call);
+    }
+    res.json({ ok: true, call });
+    return;
+  }
+
+  const action =
+    req.body?.action === 'reject' && call.calleeId === me && !call.answeredAt ? 'rejected' : 'ended';
+  const nowIso = new Date().toISOString();
   call.status = action;
   call.endedReason = cleanText(req.body?.reason, 60) || action;
-  call.updatedAt = new Date().toISOString();
+  call.endedAt = nowIso;
+  call.updatedAt = nowIso;
+
+  if (call.answeredAt) {
+    const serverElapsed = Math.max(
+      1,
+      Math.round((new Date(nowIso).getTime() - new Date(call.answeredAt).getTime()) / 1000),
+    );
+    const clientDurationRaw = Number(req.body?.durationSec);
+    if (
+      Number.isFinite(clientDurationRaw) &&
+      clientDurationRaw >= 0 &&
+      clientDurationRaw <= serverElapsed + 10
+    ) {
+      call.durationSec = Math.max(0, Math.round(clientDurationRaw));
+    } else {
+      call.durationSec = serverElapsed;
+    }
+  } else {
+    call.durationSec = 0;
+  }
+
   await saveAudioCallRecord(call);
+  await recordAudioCallDmLog(call);
 
   const otherId = call.callerId === me ? call.calleeId : call.callerId;
   pushToMemberWs(otherId, 'call:ended', { call });

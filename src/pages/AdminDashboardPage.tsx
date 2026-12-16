@@ -1600,6 +1600,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     {n.time ? ` · ${n.time}` : ''}
                                     {itemImgs.length > 0 ? ` · ${toBnDigits(itemImgs.length)}টি ছবি` : ''}
                                     {n.pdfName ? ` · PDF: ${n.pdfName}` : ''}
+                                    {` · (${toBnDigits(n.viewCount ?? 0)} জন দেখেছেন)`}
                                   </p>
                                   {n.description?.trim() ? (
                                     <p className="text-xs text-slate-600 line-clamp-1 pt-0.5">
@@ -1956,6 +1957,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     {formatBnDate(ev.date)} · {ev.time} · {ev.location}
                                     {itemImgs.length > 0 ? ` · ${toBnDigits(itemImgs.length)}টি ছবি` : ''}
                                     {ev.pdfName ? ` · PDF: ${ev.pdfName}` : ''}
+                                    {` · (${toBnDigits(ev.viewCount ?? 0)} জন দেখেছেন)`}
                                   </p>
                                 </div>
                               </div>
@@ -2273,6 +2275,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                     {post.category || 'সংবাদ'} · {formatBnDate(post.publishedAt)}
                                     {post.author ? ` · ${post.author}` : ''}
                                     {itemImgs.length > 0 ? ` · ${toBnDigits(itemImgs.length)}টি ছবি` : ''}
+                                    {` · (${toBnDigits(post.viewCount ?? 0)} জন দেখেছেন)`}
                                   </p>
                                 </div>
                               </div>
@@ -2894,6 +2897,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                               <div className="min-w-0">
                                 <p className="text-sm font-semibold text-slate-900">{n.title}</p>
                                 <p className="text-xs text-slate-600">{n.message}</p>
+                                <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                  {formatBnDate(n.createdAt)} · ({toBnDigits(n.viewCount ?? 0)} জন দেখেছেন)
+                                </p>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 <button
