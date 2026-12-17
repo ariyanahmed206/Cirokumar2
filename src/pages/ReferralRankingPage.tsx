@@ -24,15 +24,17 @@ export function ReferralRankingPage({ navigate }: ReferralRankingPageProps) {
   const { leaderboard, totalReferrals } = useMemo(() => {
     const byId = new Map<string, Member>();
     const byNo = new Map<string, Member>();
-    for (const m of state.members) {
+    for (const m of state.members || []) {
       byId.set(m.id, m);
-      byNo.set(m.memberNo.toUpperCase(), m);
+      if (m.memberNo) {
+        byNo.set(m.memberNo.toUpperCase(), m);
+      }
     }
 
     const referredMap = new Map<string, Member[]>();
     let total = 0;
 
-    for (const m of state.members) {
+    for (const m of state.members || []) {
       let referrer: Member | undefined;
       if (m.referredByMemberId) {
         referrer = byId.get(m.referredByMemberId);
@@ -54,13 +56,13 @@ export function ReferralRankingPage({ navigate }: ReferralRankingPageProps) {
         member: byId.get(memberId)!,
         referralCount: referredMembers.length,
         referredMembers: [...referredMembers].sort((a, b) =>
-          b.joinedAt.localeCompare(a.joinedAt),
+          (b.joinedAt || '').localeCompare(a.joinedAt || ''),
         ),
       }))
       .filter((item) => Boolean(item.member))
       .sort((a, b) => {
         if (b.referralCount !== a.referralCount) return b.referralCount - a.referralCount;
-        return a.member.memberNo.localeCompare(b.member.memberNo);
+        return (a.member.memberNo || '').localeCompare(b.member.memberNo || '');
       })
       .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
@@ -72,9 +74,9 @@ export function ReferralRankingPage({ navigate }: ReferralRankingPageProps) {
     if (!q) return leaderboard;
     return leaderboard.filter(
       (entry) =>
-        entry.member.name.toLowerCase().includes(q) ||
-        entry.member.memberNo.toLowerCase().includes(q) ||
-        entry.member.area.toLowerCase().includes(q) ||
+        (entry.member.name || '').toLowerCase().includes(q) ||
+        (entry.member.memberNo || '').toLowerCase().includes(q) ||
+        (entry.member.area || '').toLowerCase().includes(q) ||
         (entry.member.username && entry.member.username.toLowerCase().includes(q.replace(/^@+/, ''))),
     );
   }, [leaderboard, search]);

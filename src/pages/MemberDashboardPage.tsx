@@ -70,6 +70,7 @@ import {
   renderLetterCardOgDataUrl,
   renderLetterCardPngBlob,
 } from '../utils/letterImageRenderer';
+import { getNetworkQuality } from '../utils/networkAdaptive';
 
 const DigitalIdCardModal = lazy(() =>
   import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
@@ -379,13 +380,19 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     [currentMemberAuth, fetchMemberLetters],
   );
 
-  // Initial load & periodic background refresh for inbox/groups/letters badges
+  // Initial load & adaptive background refresh for inbox/groups/letters badges
   useEffect(() => {
     if (!currentMemberAuth) return;
     void loadInboxSummary();
     void loadGroupsSummary();
     void loadLettersSummary();
+    let lastSlowPollAt = Date.now();
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      const quality = getNetworkQuality();
+      if (quality === 'offline') return;
+      if (quality === 'slow' && Date.now() - lastSlowPollAt < 45_000) return;
+      lastSlowPollAt = Date.now();
       void loadInboxSummary(true);
       void loadGroupsSummary(true);
       void loadLettersSummary(true);
@@ -753,9 +760,9 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       .filter((m) => {
         if (m.id === currentMemberAuth.id) return false;
         return (
-          m.name.toLowerCase().includes(q) ||
-          m.memberNo.toLowerCase().includes(q) ||
-          m.area.toLowerCase().includes(q) ||
+          (m.name || '').toLowerCase().includes(q) ||
+          (m.memberNo || '').toLowerCase().includes(q) ||
+          (m.area || '').toLowerCase().includes(q) ||
           (m.username && m.username.toLowerCase().includes(q.replace(/^@+/, '')))
         );
       })
@@ -1667,12 +1674,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   const myReferralStats = (() => {
     const byId = new Map<string, Member>();
     const byNo = new Map<string, Member>();
-    for (const m of state.members) {
+    for (const m of state.members || []) {
       byId.set(m.id, m);
-      byNo.set(m.memberNo.toUpperCase(), m);
+      if (m.memberNo) {
+        byNo.set(m.memberNo.toUpperCase(), m);
+      }
     }
     const counts = new Map<string, Member[]>();
-    for (const m of state.members) {
+    for (const m of state.members || []) {
       let ref = m.referredByMemberId ? byId.get(m.referredByMemberId) : undefined;
       if (!ref && m.referredByMemberNo) {
         ref = byNo.get(m.referredByMemberNo.toUpperCase());
@@ -1685,10 +1694,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     }
     const sorted = Array.from(counts.entries())
       .map(([id, list]) => ({ id, memberNo: byId.get(id)?.memberNo || '', count: list.length }))
-      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.memberNo.localeCompare(b.memberNo)));
+      .sort((a, b) =>
+        b.count !== a.count ? b.count - a.count : (a.memberNo || '').localeCompare(b.memberNo || ''),
+      );
     const rankIdx = sorted.findIndex((x) => x.id === member.id);
     const referredMembers = (counts.get(member.id) || []).sort((a, b) =>
-      b.joinedAt.localeCompare(a.joinedAt),
+      (b.joinedAt || '').localeCompare(a.joinedAt || ''),
     );
     return {
       referredMembers,
@@ -2430,7 +2441,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                             </div>
                           ) : (
                             groups.map((grp) => {
-                              const onlineMembersCount = grp.members.filter(
+                              const onlineMembersCount = (grp.members || []).filter(
                                 (gm) =>
                                   gm.id !== member.id &&
                                   (presenceMap[gm.id]?.isOnline ?? gm.isOnline),
@@ -2635,7 +2646,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                           <p className="text-[11px] text-slate-500 truncate tabular-nums">
                             {toBnDigits(activeGroup.memberIds.length)} জন সদস্য
                             {(() => {
-                              const onlineCnt = activeGroup.members.filter(
+                              const onlineCnt = (activeGroup.members || []).filter(
                                 (gm) =>
                                   gm.id !== member.id &&
                                   (presenceMap[gm.id]?.isOnline ?? gm.isOnline),
@@ -4562,9 +4573,9 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                       const q = newGroupSearch.trim().toLowerCase();
                       if (!q) return true;
                       return (
-                        m.name.toLowerCase().includes(q) ||
-                        m.memberNo.toLowerCase().includes(q) ||
-                        m.area.toLowerCase().includes(q)
+                        (m.name || '').toLowerCase().includes(q) ||
+                        (m.memberNo || '').toLowerCase().includes(q) ||
+                        (m.area || '').toLowerCase().includes(q)
                       );
                     })
                     .slice(0, 80)
@@ -4717,9 +4728,9 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                       if (activeGroup.memberIds.includes(m.id)) return false;
                       const q = groupAddMemberSearch.trim().toLowerCase();
                       return (
-                        m.name.toLowerCase().includes(q) ||
-                        m.memberNo.toLowerCase().includes(q) ||
-                        m.area.toLowerCase().includes(q)
+                        (m.name || '').toLowerCase().includes(q) ||
+                        (m.memberNo || '').toLowerCase().includes(q) ||
+                        (m.area || '').toLowerCase().includes(q)
                       );
                     })
                     .slice(0, 8)

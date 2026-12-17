@@ -14,8 +14,13 @@ import {
 import { StoreProvider } from './context/StoreContext';
 import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
+import {
+  NETWORK_FAST_EVENT,
+  getNetworkQuality,
+  recordNetworkObservation,
+} from './utils/networkAdaptive';
 
-function isChunkLoadError(err: unknown): boolean {
+function isStaleChunkDeployError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
   return (
     /chunkloaderror|loading chunk|failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module/i.test(
@@ -26,50 +31,97 @@ function isChunkLoadError(err: unknown): boolean {
 }
 
 async function importWithRetry<T>(loader: () => Promise<T>): Promise<T> {
-  try {
-    return await loader();
-  } catch (err) {
-    // Brief retry first for transient mobile network blips (e.g. Messenger WebView)
-    await new Promise((r) => setTimeout(r, 350));
+  const delays = [450, 1200, 2400];
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
-      return await loader();
-    } catch (retryErr) {
-      // If a stale deploy changed chunk hashes, clear stale SW/caches and reload once
-      if (isChunkLoadError(retryErr) && typeof window !== 'undefined') {
-        try {
-          const guardKey = 'cksb_chunk_reload_at';
-          const lastAt = Number(sessionStorage.getItem(guardKey) || 0);
-          if (Date.now() - lastAt > 20_000) {
-            sessionStorage.setItem(guardKey, String(Date.now()));
-            if (typeof caches !== 'undefined') {
-              const keys = await caches.keys().catch(() => []);
-              await Promise.all(
-                keys
-                  .filter((k) => k !== 'cksb-fonts-v1')
-                  .map((k) => caches.delete(k).catch(() => false)),
-              );
-            }
-            window.location.reload();
-            return await new Promise<T>(() => {});
-          }
-        } catch {
-          // ignore storage/cache errors
-        }
+      const mod = await loader();
+      const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+      recordNetworkObservation(elapsed, true);
+      return mod;
+    } catch (err) {
+      lastErr = err;
+      const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+      recordNetworkObservation(elapsed, false);
+      if (attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
       }
-      throw retryErr;
     }
   }
+
+  // Only clear SW precache and reload if an actual stale deploy hash error occurred while online
+  if (
+    isStaleChunkDeployError(lastErr) &&
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    navigator.onLine !== false
+  ) {
+    try {
+      const guardKey = 'cksb_chunk_reload_at';
+      const lastAt = Number(sessionStorage.getItem(guardKey) || 0);
+      if (Date.now() - lastAt > 20_000) {
+        // Confirm server actually has a new build before wiping cached chunks on slow networks
+        let hasNewBuild = false;
+        try {
+          const verRes = await fetch(`/api/app-version?t=${Date.now()}`, { cache: 'no-store' });
+          if (verRes.ok) {
+            const data = (await verRes.json().catch(() => null)) as { buildId?: string } | null;
+            if (data?.buildId && data.buildId !== 'dev') {
+              hasNewBuild = true;
+            }
+          }
+        } catch {
+          hasNewBuild = false;
+        }
+        if (hasNewBuild) {
+          sessionStorage.setItem(guardKey, String(Date.now()));
+          if (typeof caches !== 'undefined') {
+            const keys = await caches.keys().catch(() => []);
+            await Promise.all(
+              keys
+                .filter(
+                  (k) =>
+                    k !== 'cksb-fonts-v1' &&
+                    k !== 'cksb-media-cache-v1' &&
+                    k !== 'cksb-public-api-v1',
+                )
+                .map((k) => caches.delete(k).catch(() => false)),
+            );
+          }
+          window.location.reload();
+          return await new Promise<T>(() => {});
+        }
+      }
+    } catch {
+      // ignore storage/cache errors
+    }
+  }
+  throw lastErr;
 }
 
 function lazyNamed<T extends ComponentType<any>>(
   loader: () => Promise<Record<string, unknown>>,
   exportName: string,
-) {
-  return lazy(() =>
-    importWithRetry(loader).then((mod) => ({
-      default: mod[exportName] as T,
-    })),
-  );
+): ComponentType<React.ComponentProps<T>> {
+  const makeLazy = () =>
+    lazy(() =>
+      importWithRetry(loader)
+        .then((mod) => ({
+          default: mod[exportName] as T,
+        }))
+        .catch((err) => {
+          // Reset LazyComp so retrying or revisiting fetches fresh instead of re-throwing cached rejection
+          LazyComp = makeLazy();
+          throw err;
+        }),
+    );
+
+  let LazyComp = makeLazy();
+
+  return function RetryableLazyRoute(props: React.ComponentProps<T>) {
+    return <LazyComp {...props} />;
+  };
 }
 
 const loadMembersPage = () => import('./pages/MembersPage');
@@ -186,7 +238,6 @@ export function preloadRoute(rawPath: string) {
     void loadMemberDashboardPage();
   } else if (path.startsWith('/member/login') || path === '/login') {
     void loadMemberLoginPage();
-    void loadMemberDashboardPage();
   } else if (path.startsWith('/member/')) void loadMemberDetailPage();
   else if (path.startsWith('/letter/mltr_')) void loadLetterSharePage();
   else if (path.startsWith('/letter/')) void loadWriteLetterPage();
@@ -255,12 +306,13 @@ function RouteLoadingFallback() {
 
 class RouteErrorBoundary extends Component<
   { routeKey: string; onGoHome: () => void; children: ReactNode },
-  { hasError: boolean; prevKey: string }
+  { hasError: boolean; prevKey: string; errorHint: string; retryNonce: number }
 > {
-  state = { hasError: false, prevKey: '' };
+  state = { hasError: false, prevKey: '', errorHint: '', retryNonce: 0 };
 
-  static getDerivedStateFromError() {
-    return { hasError: true };
+  static getDerivedStateFromError(error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error || '');
+    return { hasError: true, errorHint: msg.slice(0, 140) };
   }
 
   static getDerivedStateFromProps(
@@ -268,10 +320,34 @@ class RouteErrorBoundary extends Component<
     state: { hasError: boolean; prevKey: string },
   ) {
     if (props.routeKey !== state.prevKey) {
-      return { hasError: false, prevKey: props.routeKey };
+      return { hasError: false, prevKey: props.routeKey, errorHint: '' };
     }
     return null;
   }
+
+  private handleInPlaceRetry = () => {
+    this.setState((prev) => ({
+      hasError: false,
+      errorHint: '',
+      retryNonce: prev.retryNonce + 1,
+    }));
+  };
+
+  private handleCleanReload = async () => {
+    try {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys().catch(() => []);
+        await Promise.all(
+          keys
+            .filter((k) => k !== 'cksb-fonts-v1')
+            .map((k) => caches.delete(k).catch(() => false)),
+        );
+      }
+    } catch {
+      // ignore cache cleanup failures
+    }
+    window.location.reload();
+  };
 
   render() {
     if (this.state.hasError) {
@@ -282,27 +358,39 @@ class RouteErrorBoundary extends Component<
             <p className="text-sm text-slate-600">
               নেটওয়ার্ক সংযোগ ধীর বা নতুন আপডেটের কারণে পৃষ্ঠাটি খুলতে সমস্যা হয়েছে।
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={this.handleInPlaceRetry}
                 className="px-5 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+              >
+                আবার চেষ্টা করুন
+              </button>
+              <button
+                type="button"
+                onClick={() => void this.handleCleanReload()}
+                className="px-4 py-2.5 min-h-[42px] text-sm font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer"
               >
                 রিলোড করুন
               </button>
               <button
                 type="button"
                 onClick={this.props.onGoHome}
-                className="px-5 py-2.5 min-h-[42px] text-sm font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer"
+                className="px-4 py-2.5 min-h-[42px] text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
               >
                 হোমে ফিরুন
               </button>
             </div>
+            {this.state.errorHint ? (
+              <p className="text-[11px] text-slate-400 break-words pt-1" dir="ltr">
+                {this.state.errorHint}
+              </p>
+            ) : null}
           </div>
         </section>
       );
     }
-    return this.props.children;
+    return <div key={this.state.retryNonce}>{this.props.children}</div>;
   }
 }
 
@@ -411,43 +499,76 @@ function AppRoutes() {
   const historyDepthRef = useRef(0);
 
   useEffect(() => {
-    const warmAllPublicRoutes = () => {
-      const loaders = [
-        loadMembersPage,
-        loadMemberDetailPage,
-        loadWriteLetterPage,
-        loadLetterSharePage,
-        loadBiodataPage,
-        loadNoticesPage,
-        loadEventsPage,
-        loadNewsPage,
-        loadPollsPage,
-        loadBloodSearchPage,
-        loadCommitteesPage,
-        loadConstitutionPage,
-        loadReferralRankingPage,
-        loadNotificationsPage,
-        loadDonatePage,
-        loadContactPage,
-        loadMemberLoginPage,
-        loadMemberDashboardPage,
-      ];
-      let idx = 0;
-      const step = () => {
-        if (idx >= loaders.length) return;
-        const batch = loaders.slice(idx, idx + 3);
-        idx += 3;
-        batch.forEach((fn) => {
-          void fn().catch(() => undefined);
-        });
-        if (idx < loaders.length) {
-          window.setTimeout(step, 180);
+    // When network is FAST in production, sequentially pre-cache all public route bundles one-by-one
+    // into Workbox CacheStorage so subsequent visits on slow/offline networks open straight from cache (< 0.5s).
+    // Automatically resumes when network transitions from slow -> fast.
+    if (import.meta.env.DEV) return;
+
+    let cancelled = false;
+    let warming = false;
+    const warmedLoaders = new Set<() => Promise<unknown>>();
+    const allPublicLoaders: Array<() => Promise<unknown>> = [
+      loadMembersPage,
+      loadNoticesPage,
+      loadEventsPage,
+      loadNewsPage,
+      loadMemberLoginPage,
+      loadMemberDashboardPage,
+      loadBiodataPage,
+      loadBloodSearchPage,
+      loadCommitteesPage,
+      loadPollsPage,
+      loadReferralRankingPage,
+      loadMemberDetailPage,
+      loadWriteLetterPage,
+      loadLetterSharePage,
+      loadNotificationsPage,
+      loadDonatePage,
+      loadContactPage,
+      loadConstitutionPage,
+    ];
+
+    const warmRoutesWhenFast = async () => {
+      if (cancelled || warming || getNetworkQuality() !== 'fast') return;
+      warming = true;
+      try {
+        for (const fn of allPublicLoaders) {
+          if (cancelled || getNetworkQuality() !== 'fast') return;
+          if (warmedLoaders.has(fn)) continue;
+          const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          try {
+            await fn();
+            warmedLoaders.add(fn);
+            recordNetworkObservation(
+              (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+              true,
+            );
+          } catch {
+            return;
+          }
+          await new Promise((r) => window.setTimeout(r, 260));
         }
-      };
-      step();
+      } finally {
+        warming = false;
+      }
     };
-    const timer = window.setTimeout(warmAllPublicRoutes, 450);
-    return () => window.clearTimeout(timer);
+
+    const timer = window.setTimeout(() => {
+      void warmRoutesWhenFast();
+    }, 1800);
+
+    const onFastRecovery = () => {
+      void warmRoutesWhenFast();
+    };
+    window.addEventListener(NETWORK_FAST_EVENT, onFastRecovery);
+    window.addEventListener('online', onFastRecovery);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener(NETWORK_FAST_EVENT, onFastRecovery);
+      window.removeEventListener('online', onFastRecovery);
+    };
   }, []);
 
   useEffect(() => {

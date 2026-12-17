@@ -43,6 +43,13 @@ import {
   loadIndexedDbSnapshot,
   persistCloudSnapshot,
 } from '../utils/cloudCache';
+import {
+  NETWORK_FAST_EVENT,
+  fetchWithAdaptiveTimeout,
+  getNetworkQuality,
+  readCachedJsonFallback,
+  writeCachedJsonFallback,
+} from '../utils/networkAdaptive';
 import type { BootstrapDeltaResponse, SyncMetaHashes } from '../utils/syncHash';
 
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
@@ -480,6 +487,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         schemaPending: schemaPendingVal,
         syncHashes,
       });
+      void writeCachedJsonFallback('/api/bootstrap', {
+        configured: true,
+        hasAdmins: hasAdminsVal,
+        schemaPending: schemaPendingVal,
+        mediaPending: false,
+        currentAdmin: null,
+        currentRole: null,
+        syncHashes,
+        data: {
+          members: snapshot.members,
+          committees: snapshot.committees,
+          events: snapshot.events,
+          notices: snapshot.notices,
+          news: snapshot.news,
+          notifications: snapshot.notifications.slice(0, 120).map((n) => ({ ...n, read: false })),
+          polls: snapshot.polls || [],
+          payments: snapshot.payments,
+          contactMessages: [],
+          settings: snapshot.settings,
+        },
+      });
     },
     [],
   );
@@ -493,15 +521,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       syncHashes?: SyncMetaHashes,
     ) => {
       try {
-        const mRes = await fetch('/api/media-manifest', {
+        const quality = getNetworkQuality();
+        const mRes = await fetchWithAdaptiveTimeout('/api/media-manifest', {
           headers: adminTokenRef.current
             ? { Authorization: `Bearer ${adminTokenRef.current}` }
             : undefined,
           credentials: 'include',
-          cache: 'no-store',
+          cache: quality === 'fast' ? 'no-cache' : 'default',
+          timeoutMs: quality === 'fast' ? 16_000 : 28_000,
         });
         if (!mRes.ok) return;
         const manifest = await mRes.json();
+        if (!isStaffUser) {
+          void writeCachedJsonFallback('/api/media-manifest', manifest);
+        }
         if (!manifest?.configured || mediaSyncEpochRef.current !== syncEpoch) return;
 
         const curr = stateRef.current;
@@ -603,7 +636,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             syncHashes: syncHashesRef.current,
             isStaff: Boolean(sentToken || currentAdminRef.current),
           });
-          const deltaRes = await fetch('/api/bootstrap-delta', {
+          const quality = getNetworkQuality();
+          const deltaRes = await fetchWithAdaptiveTimeout('/api/bootstrap-delta', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -611,6 +645,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             },
             credentials: 'include',
             cache: 'no-store',
+            timeoutMs: quality === 'fast' ? 14_000 : 28_000,
             body: JSON.stringify(fingerprints),
           });
 
@@ -685,11 +720,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        // First Visit / Full Fallback Path: GET /api/bootstrap
-        const res = await fetch('/api/bootstrap', {
+        // First Visit / Full Fallback Path: GET /api/bootstrap (Workbox NetworkFirst 0.5s cache fallback when slow)
+        const bootQuality = getNetworkQuality();
+        const res = await fetchWithAdaptiveTimeout('/api/bootstrap', {
           headers: sentToken ? { Authorization: `Bearer ${sentToken}` } : undefined,
           credentials: 'include',
-          cache: 'no-store',
+          cache: bootQuality === 'fast' ? 'no-cache' : 'default',
+          timeoutMs: bootQuality === 'fast' ? 16_000 : 28_000,
         });
         if (!res.ok) {
           setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
@@ -825,17 +862,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
 
     let cancelled = false;
+    // Enforce <= 500ms UI boot guard when network is slow/offline while background sync finishes cleanly
+    const slowBootGuardTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (stateRef.current === EMPTY_BOOT_STATE && getNetworkQuality() !== 'fast') {
+        const localFallback = loadInitialLocalState();
+        stateRef.current = localFallback;
+        setState(localFallback);
+        setIsBootstrapping(false);
+      }
+    }, 480);
+
     void (async () => {
       const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
       const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
-      const idbSnap = await loadIndexedDbSnapshot(
-        readIds,
-        rsvpIds,
-        INITIAL_STORE_STATE.settings,
-        INITIAL_STORE_STATE.payments,
-      );
+      const [idbSnap, apiCachedBoot] = await Promise.all([
+        loadIndexedDbSnapshot(
+          readIds,
+          rsvpIds,
+          INITIAL_STORE_STATE.settings,
+          INITIAL_STORE_STATE.payments,
+        ),
+        readCachedJsonFallback<{
+          configured?: boolean;
+          hasAdmins?: boolean;
+          schemaPending?: boolean;
+          syncHashes?: SyncMetaHashes;
+          data?: Partial<StoreState>;
+        }>('/api/bootstrap'),
+      ]);
       if (cancelled) return;
-      if (idbSnap && stateRef.current === EMPTY_BOOT_STATE) {
+
+      if (idbSnap && (stateRef.current === EMPTY_BOOT_STATE || !hasCachedCloudRef.current)) {
+        window.clearTimeout(slowBootGuardTimer);
         stateRef.current = idbSnap.state;
         hasCachedCloudRef.current = true;
         hasAdminsRef.current = idbSnap.hasAdmins;
@@ -848,13 +907,82 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setIsBootstrapping(false);
         prewarmSiteMedia(idbSnap.state);
         void refreshFromServer({ background: true });
-      } else {
-        void refreshFromServer();
+        return;
       }
+
+      if (
+        apiCachedBoot?.configured &&
+        apiCachedBoot?.data &&
+        Array.isArray(apiCachedBoot.data.members) &&
+        (stateRef.current === EMPTY_BOOT_STATE || !hasCachedCloudRef.current)
+      ) {
+        window.clearTimeout(slowBootGuardTimer);
+        const hydratedFromSw: StoreState = {
+          members: apiCachedBoot.data.members || [],
+          committees: apiCachedBoot.data.committees || [],
+          events: apiCachedBoot.data.events || [],
+          notices: apiCachedBoot.data.notices || [],
+          news: apiCachedBoot.data.news || [],
+          notifications: (apiCachedBoot.data.notifications || []).map((n) => ({
+            ...n,
+            read: readIds.has(n.id),
+          })),
+          polls: Array.isArray(apiCachedBoot.data.polls) ? apiCachedBoot.data.polls : [],
+          payments:
+            Array.isArray(apiCachedBoot.data.payments) && apiCachedBoot.data.payments.length > 0
+              ? apiCachedBoot.data.payments
+              : INITIAL_STORE_STATE.payments,
+          contactMessages: [],
+          admins: [],
+          settings: {
+            ...INITIAL_STORE_STATE.settings,
+            ...(apiCachedBoot.data.settings || {}),
+            heroImages: Array.isArray(apiCachedBoot.data.settings?.heroImages)
+              ? apiCachedBoot.data.settings.heroImages
+              : [],
+          },
+          rsvpEventIds: rsvpIds,
+        };
+        stateRef.current = hydratedFromSw;
+        hasCachedCloudRef.current = true;
+        hasAdminsRef.current = Boolean(apiCachedBoot.hasAdmins);
+        schemaPendingRef.current = Boolean(apiCachedBoot.schemaPending);
+        syncHashesRef.current = apiCachedBoot.syncHashes;
+        setState(hydratedFromSw);
+        setIsCloudSynced(true);
+        setCloudHasAdmins(Boolean(apiCachedBoot.hasAdmins));
+        setSchemaPending(Boolean(apiCachedBoot.schemaPending));
+        setIsBootstrapping(false);
+        prewarmSiteMedia(hydratedFromSw);
+        void refreshFromServer({ background: true });
+        return;
+      }
+
+      void refreshFromServer();
     })();
 
     return () => {
       cancelled = true;
+      window.clearTimeout(slowBootGuardTimer);
+    };
+  }, [refreshFromServer]);
+
+  // Auto-sync latest updates & warm CacheStorage media whenever connection turns fast or reconnects
+  useEffect(() => {
+    const syncWhenFast = () => {
+      if (getNetworkQuality() !== 'fast') return;
+      if (Date.now() - lastBgCheckAtRef.current > 4000) {
+        void refreshFromServer({ background: true });
+      }
+      if (stateRef.current && stateRef.current !== EMPTY_BOOT_STATE) {
+        prewarmSiteMedia(stateRef.current);
+      }
+    };
+    window.addEventListener(NETWORK_FAST_EVENT, syncWhenFast);
+    window.addEventListener('online', syncWhenFast);
+    return () => {
+      window.removeEventListener(NETWORK_FAST_EVENT, syncWhenFast);
+      window.removeEventListener('online', syncWhenFast);
     };
   }, [refreshFromServer]);
 
@@ -863,12 +991,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch('/api/member-auth/session', {
+        const authQuality = getNetworkQuality();
+        const res = await fetchWithAdaptiveTimeout('/api/member-auth/session', {
           headers: memberTokenRef.current
             ? { Authorization: `Bearer ${memberTokenRef.current}` }
             : undefined,
           credentials: 'include',
           cache: 'no-store',
+          timeoutMs: authQuality === 'fast' ? 10_000 : 4_500,
         });
         if (!res.ok || cancelled) return;
         const body = (await res.json().catch(() => null)) as {
@@ -967,23 +1097,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.notifications, isBootstrapping]);
 
-  // Silent background auto-refresh: 20s poll + instant check when returning to tab or reconnecting
+  // Silent background auto-refresh: 20s poll on fast net, 60s when slow, plus instant check on reconnect/focus
   useEffect(() => {
     if (!isCloudSynced) return;
-    const maybeSilentRefresh = () => {
+    const maybeSilentRefresh = (force = false) => {
       if (document.visibilityState !== 'visible') return;
-      if (Date.now() - lastBgCheckAtRef.current < 10_000) return;
+      const quality = getNetworkQuality();
+      if (quality === 'offline') return;
+      const minGap = quality === 'fast' ? 10_000 : 45_000;
+      if (!force && Date.now() - lastBgCheckAtRef.current < minGap) return;
       void refreshFromServer({ background: true });
     };
-    const timer = window.setInterval(maybeSilentRefresh, 20_000);
-    document.addEventListener('visibilitychange', maybeSilentRefresh);
-    window.addEventListener('focus', maybeSilentRefresh);
-    window.addEventListener('online', maybeSilentRefresh);
+    const timer = window.setInterval(() => maybeSilentRefresh(false), 20_000);
+    const onFocusOrVisible = () => maybeSilentRefresh(false);
+    const onOnline = () => maybeSilentRefresh(true);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onOnline);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', maybeSilentRefresh);
-      window.removeEventListener('focus', maybeSilentRefresh);
-      window.removeEventListener('online', maybeSilentRefresh);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onOnline);
     };
   }, [isCloudSynced, refreshFromServer]);
 

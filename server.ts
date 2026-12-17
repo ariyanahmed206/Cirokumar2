@@ -844,7 +844,8 @@ interface BootstrapCacheEntry {
   brotliBuffer: Buffer;
   jsonString: string;
   etag: string;
-  expiresAt: number;
+  freshUntil: number;
+  staleUntil: number;
 }
 
 interface MediaManifestPayload {
@@ -867,7 +868,8 @@ interface MediaManifestCacheEntry {
   brotliBuffer: Buffer;
   jsonString: string;
   etag: string;
-  expiresAt: number;
+  freshUntil: number;
+  staleUntil: number;
 }
 
 interface BinaryMediaEntry {
@@ -880,17 +882,44 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 300_000;
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 12_000 : 300_000;
+const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 1_800_000;
 const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 30_000 : 600_000;
-const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 8_000 : 120_000;
+const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 360_000 : 1_800_000;
+const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 20_000 : 120_000;
+const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
+const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 120_000;
+const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
+const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 180_000;
+const POLLS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
 const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
 let cacheEpoch = 0;
 let publicBootstrapCache: BootstrapCacheEntry | null = null;
+let publicBootstrapInFlight: Promise<BootstrapCacheEntry | null> | null = null;
+let publicBootstrapBgRefreshing = false;
 let mediaManifestCache: MediaManifestCacheEntry | null = null;
 let mediaWarmupPromise: Promise<MediaManifestCacheEntry | null> | null = null;
-let siteExtrasCache: { data: StoredSiteExtras; expiresAt: number } | null = null;
+let mediaBgRefreshing = false;
+let siteExtrasCache: { data: StoredSiteExtras; freshUntil: number; staleUntil: number } | null = null;
+let siteExtrasInFlight: Promise<StoredSiteExtras> | null = null;
+let siteExtrasBgRefreshing = false;
+let pollsCache: { data: { polls: any[]; schemaPending: boolean }; freshUntil: number; staleUntil: number } | null = null;
+let pollsInFlight: Promise<{ polls: any[]; schemaPending: boolean }> | null = null;
+let pollsBgRefreshing = false;
+const publicMemberCache = new Map<
+  string,
+  {
+    payload: Record<string, any>;
+    gzipBuffer: Buffer;
+    brotliBuffer: Buffer;
+    jsonString: string;
+    etag: string;
+    freshUntil: number;
+    staleUntil: number;
+  }
+>();
 const binaryMediaCache = new Map<string, BinaryMediaEntry>();
 let binaryCacheBytes = 0;
 
@@ -994,9 +1023,18 @@ function serveBinaryEntry(
 function invalidateBootstrapCache() {
   cacheEpoch += 1;
   publicBootstrapCache = null;
+  publicBootstrapInFlight = null;
+  publicBootstrapBgRefreshing = false;
   mediaManifestCache = null;
   mediaWarmupPromise = null;
+  mediaBgRefreshing = false;
   siteExtrasCache = null;
+  siteExtrasInFlight = null;
+  siteExtrasBgRefreshing = false;
+  pollsCache = null;
+  pollsInFlight = null;
+  pollsBgRefreshing = false;
+  publicMemberCache.clear();
   binaryMediaCache.clear();
   binaryCacheBytes = 0;
 }
@@ -1079,16 +1117,8 @@ function sendCompressedJson(
   res.send(jsonString);
 }
 
-async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null> {
+async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestCacheEntry | null> {
   if (!supabase) return null;
-  if (MEDIA_MANIFEST_TTL_MS > 0 && mediaManifestCache && mediaManifestCache.expiresAt > Date.now()) {
-    return mediaManifestCache;
-  }
-  if (mediaWarmupPromise) {
-    return mediaWarmupPromise;
-  }
-
-  const startEpoch = cacheEpoch;
   mediaWarmupPromise = (async () => {
     try {
       const evCols = eventsMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
@@ -1226,13 +1256,15 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
         },
       };
 
+      const now = Date.now();
       const encodedManifest = buildPrecomputedPayload(publicManifest);
       const entry: MediaManifestCacheEntry = {
         publicManifest,
         staffMembers,
         hiddenMemberIds,
         ...encodedManifest,
-        expiresAt: Date.now() + MEDIA_MANIFEST_TTL_MS,
+        freshUntil: now + MEDIA_MANIFEST_TTL_MS,
+        staleUntil: now + MEDIA_MANIFEST_STALE_TTL_MS,
       };
       if (MEDIA_MANIFEST_TTL_MS > 0) {
         mediaManifestCache = entry;
@@ -1269,10 +1301,12 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
           },
         };
         const encodedBoot = buildPrecomputedPayload(hydratedBody);
+        const updatedNow = Date.now();
         publicBootstrapCache = {
           body: hydratedBody,
           ...encodedBoot,
-          expiresAt: Date.now() + BOOTSTRAP_CACHE_TTL_MS,
+          freshUntil: updatedNow + BOOTSTRAP_CACHE_TTL_MS,
+          staleUntil: updatedNow + BOOTSTRAP_STALE_TTL_MS,
         };
       }
       return entry;
@@ -1281,10 +1315,27 @@ async function warmMediaManifestCache(): Promise<MediaManifestCacheEntry | null>
       return null;
     } finally {
       mediaWarmupPromise = null;
+      mediaBgRefreshing = false;
     }
   })();
 
   return mediaWarmupPromise;
+}
+
+async function warmMediaManifestCache(forceFresh = false): Promise<MediaManifestCacheEntry | null> {
+  if (!supabase) return null;
+  const now = Date.now();
+  if (!forceFresh && MEDIA_MANIFEST_TTL_MS > 0 && mediaManifestCache && mediaManifestCache.staleUntil > now) {
+    if (mediaManifestCache.freshUntil <= now && !mediaBgRefreshing && !mediaWarmupPromise) {
+      mediaBgRefreshing = true;
+      void runMediaManifestQuery(cacheEpoch).catch(() => undefined);
+    }
+    return mediaManifestCache;
+  }
+  if (mediaWarmupPromise) {
+    return mediaWarmupPromise;
+  }
+  return runMediaManifestQuery(cacheEpoch);
 }
 
 function mapBootstrapMemberRow(
@@ -1380,33 +1431,58 @@ interface StoredSiteExtras {
   };
 }
 
-async function loadSiteExtras(): Promise<StoredSiteExtras> {
+async function fetchFreshSiteExtras(): Promise<StoredSiteExtras> {
   if (!supabase) return {};
-  if (siteExtrasCache && siteExtrasCache.expiresAt > Date.now()) {
+  if (siteExtrasInFlight) return siteExtrasInFlight;
+  const startEpoch = cacheEpoch;
+  siteExtrasInFlight = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('id', 'sys_site_extras_v1')
+        .maybeSingle();
+      if (error || !data?.after_data || typeof data.after_data !== 'object') {
+        return siteExtrasCache?.data || {};
+      }
+      const parsed = data.after_data as StoredSiteExtras;
+      if (cacheEpoch === startEpoch) {
+        const now = Date.now();
+        siteExtrasCache = {
+          data: parsed,
+          freshUntil: now + SITE_EXTRAS_CACHE_TTL_MS,
+          staleUntil: now + SITE_EXTRAS_STALE_TTL_MS,
+        };
+      }
+      return parsed;
+    } catch {
+      return siteExtrasCache?.data || {};
+    } finally {
+      siteExtrasInFlight = null;
+      siteExtrasBgRefreshing = false;
+    }
+  })();
+  return siteExtrasInFlight;
+}
+
+async function loadSiteExtras(bypassCache = false): Promise<StoredSiteExtras> {
+  if (!supabase) return {};
+  const now = Date.now();
+  if (!bypassCache && siteExtrasCache && siteExtrasCache.staleUntil > now) {
+    if (siteExtrasCache.freshUntil <= now && !siteExtrasBgRefreshing && !siteExtrasInFlight) {
+      siteExtrasBgRefreshing = true;
+      void fetchFreshSiteExtras().catch(() => undefined);
+    }
     return siteExtrasCache.data;
   }
-  try {
-    const { data, error } = await supabase
-      .from('moderator_activities')
-      .select('after_data')
-      .eq('id', 'sys_site_extras_v1')
-      .maybeSingle();
-    if (error || !data?.after_data || typeof data.after_data !== 'object') return {};
-    const parsed = data.after_data as StoredSiteExtras;
-    siteExtrasCache = {
-      data: parsed,
-      expiresAt: Date.now() + SITE_EXTRAS_CACHE_TTL_MS,
-    };
-    return parsed;
-  } catch {
-    return {};
-  }
+  return fetchFreshSiteExtras();
 }
 
 async function saveSiteExtras(patch: Partial<StoredSiteExtras>): Promise<boolean> {
   if (!supabase) return false;
   siteExtrasCache = null;
-  const current = await loadSiteExtras();
+  siteExtrasInFlight = null;
+  const current = await loadSiteExtras(true);
   const next: StoredSiteExtras = { ...current, ...patch };
   const { error } = await supabase.from('moderator_activities').upsert({
     id: 'sys_site_extras_v1',
@@ -1419,16 +1495,18 @@ async function saveSiteExtras(patch: Partial<StoredSiteExtras>): Promise<boolean
     expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
   });
   if (!error) {
+    const now = Date.now();
     siteExtrasCache = {
       data: next,
-      expiresAt: Date.now() + SITE_EXTRAS_CACHE_TTL_MS,
+      freshUntil: now + SITE_EXTRAS_CACHE_TTL_MS,
+      staleUntil: now + SITE_EXTRAS_STALE_TTL_MS,
     };
   }
   return !error;
 }
 
 async function saveMemberBloodGroupExtra(memberId: string, bloodGroup: string | null): Promise<boolean> {
-  const current = await loadSiteExtras();
+  const current = await loadSiteExtras(true);
   const nextMap: Record<string, string> = { ...(current.memberBloodGroups || {}) };
   if (bloodGroup) {
     nextMap[memberId] = bloodGroup;
@@ -1443,8 +1521,9 @@ type ContentViewsStore = Record<ContentViewKind, Record<string, number>>;
 
 const CONTENT_VIEW_KINDS: readonly ContentViewKind[] = ['notice', 'event', 'news', 'notification'];
 const CONTENT_VIEW_KIND_SET = new Set<string>(CONTENT_VIEW_KINDS);
-const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 8_000 : 120_000;
-let contentViewsCache: { data: ContentViewsStore; expiresAt: number } | null = null;
+let contentViewsCache: { data: ContentViewsStore; freshUntil: number; staleUntil: number } | null = null;
+let contentViewsInFlight: Promise<ContentViewsStore> | null = null;
+let contentViewsBgRefreshing = false;
 let contentViewsWriteQueue: Promise<void> = Promise.resolve();
 
 function createEmptyContentViewsStore(): ContentViewsStore {
@@ -1474,29 +1553,48 @@ function normalizeContentViewsStore(raw: unknown): ContentViewsStore {
   return out;
 }
 
+async function fetchFreshContentViews(): Promise<ContentViewsStore> {
+  if (!supabase) return createEmptyContentViewsStore();
+  if (contentViewsInFlight) return contentViewsInFlight;
+  contentViewsInFlight = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('id', 'sys_content_views_v1')
+        .maybeSingle();
+      if (error || !data?.after_data || typeof data.after_data !== 'object') {
+        return contentViewsCache?.data || createEmptyContentViewsStore();
+      }
+      const parsed = normalizeContentViewsStore(data.after_data);
+      const now = Date.now();
+      contentViewsCache = {
+        data: parsed,
+        freshUntil: now + CONTENT_VIEWS_CACHE_TTL_MS,
+        staleUntil: now + CONTENT_VIEWS_STALE_TTL_MS,
+      };
+      return parsed;
+    } catch {
+      return contentViewsCache?.data || createEmptyContentViewsStore();
+    } finally {
+      contentViewsInFlight = null;
+      contentViewsBgRefreshing = false;
+    }
+  })();
+  return contentViewsInFlight;
+}
+
 async function loadContentViews(bypassCache = false): Promise<ContentViewsStore> {
   if (!supabase) return createEmptyContentViewsStore();
-  if (!bypassCache && contentViewsCache && contentViewsCache.expiresAt > Date.now()) {
+  const now = Date.now();
+  if (!bypassCache && contentViewsCache && contentViewsCache.staleUntil > now) {
+    if (contentViewsCache.freshUntil <= now && !contentViewsBgRefreshing && !contentViewsInFlight) {
+      contentViewsBgRefreshing = true;
+      void fetchFreshContentViews().catch(() => undefined);
+    }
     return contentViewsCache.data;
   }
-  try {
-    const { data, error } = await supabase
-      .from('moderator_activities')
-      .select('after_data')
-      .eq('id', 'sys_content_views_v1')
-      .maybeSingle();
-    if (error || !data?.after_data || typeof data.after_data !== 'object') {
-      return createEmptyContentViewsStore();
-    }
-    const parsed = normalizeContentViewsStore(data.after_data);
-    contentViewsCache = {
-      data: parsed,
-      expiresAt: Date.now() + CONTENT_VIEWS_CACHE_TTL_MS,
-    };
-    return parsed;
-  } catch {
-    return createEmptyContentViewsStore();
-  }
+  return fetchFreshContentViews();
 }
 
 async function incrementContentViewsBatch(
@@ -1533,9 +1631,11 @@ async function incrementContentViewsBatch(
     });
 
     if (!error) {
+      const now = Date.now();
       contentViewsCache = {
         data: next,
-        expiresAt: Date.now() + CONTENT_VIEWS_CACHE_TTL_MS,
+        freshUntil: now + CONTENT_VIEWS_CACHE_TTL_MS,
+        staleUntil: now + CONTENT_VIEWS_STALE_TTL_MS,
       };
       cacheEpoch += 1;
       publicBootstrapCache = null;
@@ -1574,52 +1674,18 @@ type BootstrapPayloadBody = {
   };
 };
 
-async function resolveBootstrapState(
-  req: Request,
-  res: Response,
-): Promise<
-  | { kind: 'ok'; payload: BootstrapPayloadBody; isStaff: boolean; hasAuthAttempt: boolean; cacheEntry?: BootstrapCacheEntry }
+async function fetchFreshBootstrapPayload(options: {
+  isStaff: boolean;
+  staffSession: StaffSession | null;
+  startEpoch: number;
+}): Promise<
+  | { kind: 'ok'; payload: BootstrapPayloadBody; cacheEntry?: BootstrapCacheEntry }
   | { kind: 'error'; status: number; body: Record<string, unknown> }
 > {
   if (!supabase) {
     return { kind: 'error', status: 200, body: { configured: false } };
   }
-  const resolvedAuth = await resolveStaffSessionWithMeta(req);
-  const staffSession = resolvedAuth?.session || null;
-  const isStaff = Boolean(staffSession);
-  if (
-    resolvedAuth &&
-    resolvedAuth.viaCookie &&
-    resolvedAuth.exp - Date.now() < SESSION_TTL_MS * 0.75
-  ) {
-    setSessionCookie(
-      req,
-      res,
-      signSessionToken(resolvedAuth.session.username, resolvedAuth.session.role),
-    );
-  }
-
-  const hasAuthAttempt =
-    Boolean(req.headers.authorization) ||
-    Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
-
-  if (
-    !isStaff &&
-    !hasAuthAttempt &&
-    BOOTSTRAP_CACHE_TTL_MS > 0 &&
-    publicBootstrapCache &&
-    publicBootstrapCache.expiresAt > Date.now()
-  ) {
-    return {
-      kind: 'ok',
-      payload: publicBootstrapCache.body as BootstrapPayloadBody,
-      isStaff,
-      hasAuthAttempt,
-      cacheEntry: publicBootstrapCache,
-    };
-  }
-
-  const startEpoch = cacheEpoch;
+  const { isStaff, staffSession, startEpoch } = options;
 
   try {
     let schemaPending = false;
@@ -1755,13 +1821,17 @@ async function resolveBootstrapState(
       return { kind: 'error', status: 200, body: { configured: false, schemaPending: true } };
     }
 
+    const nowMedia = Date.now();
     const warmManifest =
-      MEDIA_MANIFEST_TTL_MS > 0 && mediaManifestCache && mediaManifestCache.expiresAt > Date.now()
+      MEDIA_MANIFEST_TTL_MS > 0 && mediaManifestCache && mediaManifestCache.staleUntil > nowMedia
         ? mediaManifestCache
         : null;
     const mediaPending = !warmManifest;
-    if (mediaPending && !IS_SERVERLESS) {
+    if (mediaPending) {
       void warmMediaManifestCache().catch(() => undefined);
+    } else if (warmManifest.freshUntil <= nowMedia && !mediaBgRefreshing && !mediaWarmupPromise) {
+      mediaBgRefreshing = true;
+      void runMediaManifestQuery(cacheEpoch).catch(() => undefined);
     }
 
     const memberPhotoMap = warmManifest
@@ -1933,10 +2003,12 @@ async function resolveBootstrapState(
 
     if (!isStaff && cacheEpoch === startEpoch) {
       const encoded = buildPrecomputedPayload(payload);
+      const now = Date.now();
       const cacheEntry: BootstrapCacheEntry = {
         body: payload,
         ...encoded,
-        expiresAt: Date.now() + BOOTSTRAP_CACHE_TTL_MS,
+        freshUntil: now + BOOTSTRAP_CACHE_TTL_MS,
+        staleUntil: now + BOOTSTRAP_STALE_TTL_MS,
       };
       if (BOOTSTRAP_CACHE_TTL_MS > 0) {
         publicBootstrapCache = cacheEntry;
@@ -1944,17 +2016,135 @@ async function resolveBootstrapState(
       return {
         kind: 'ok',
         payload,
-        isStaff,
-        hasAuthAttempt,
-        cacheEntry: hasAuthAttempt ? undefined : cacheEntry,
+        cacheEntry,
       };
     }
 
-    return { kind: 'ok', payload, isStaff, hasAuthAttempt };
+    return { kind: 'ok', payload };
   } catch (err) {
     console.error('Bootstrap unexpected error:', err);
     return { kind: 'error', status: 500, body: { error: 'ডেটা লোড করতে সমস্যা হয়েছে' } };
   }
+}
+
+function triggerBackgroundPublicBootstrapRefresh(): void {
+  if (!supabase || publicBootstrapBgRefreshing || publicBootstrapInFlight) return;
+  publicBootstrapBgRefreshing = true;
+  const startEpoch = cacheEpoch;
+  void fetchFreshBootstrapPayload({
+    isStaff: false,
+    staffSession: null,
+    startEpoch,
+  })
+    .catch(() => undefined)
+    .finally(() => {
+      publicBootstrapBgRefreshing = false;
+    });
+}
+
+async function resolveBootstrapState(
+  req: Request,
+  res: Response,
+): Promise<
+  | { kind: 'ok'; payload: BootstrapPayloadBody; isStaff: boolean; hasAuthAttempt: boolean; cacheEntry?: BootstrapCacheEntry }
+  | { kind: 'error'; status: number; body: Record<string, unknown> }
+> {
+  if (!supabase) {
+    return { kind: 'error', status: 200, body: { configured: false } };
+  }
+  const resolvedAuth = await resolveStaffSessionWithMeta(req);
+  const staffSession = resolvedAuth?.session || null;
+  const isStaff = Boolean(staffSession);
+  if (
+    resolvedAuth &&
+    resolvedAuth.viaCookie &&
+    resolvedAuth.exp - Date.now() < SESSION_TTL_MS * 0.75
+  ) {
+    setSessionCookie(
+      req,
+      res,
+      signSessionToken(resolvedAuth.session.username, resolvedAuth.session.role),
+    );
+  }
+
+  const hasAuthAttempt =
+    Boolean(req.headers.authorization) ||
+    Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
+
+  const now = Date.now();
+  if (
+    !isStaff &&
+    !hasAuthAttempt &&
+    BOOTSTRAP_CACHE_TTL_MS > 0 &&
+    publicBootstrapCache &&
+    publicBootstrapCache.staleUntil > now
+  ) {
+    if (publicBootstrapCache.freshUntil <= now) {
+      triggerBackgroundPublicBootstrapRefresh();
+    }
+    return {
+      kind: 'ok',
+      payload: publicBootstrapCache.body as BootstrapPayloadBody,
+      isStaff,
+      hasAuthAttempt,
+      cacheEntry: publicBootstrapCache,
+    };
+  }
+
+  if (!isStaff && !hasAuthAttempt && publicBootstrapInFlight) {
+    const awaited = await publicBootstrapInFlight;
+    if (awaited) {
+      return {
+        kind: 'ok',
+        payload: awaited.body as BootstrapPayloadBody,
+        isStaff,
+        hasAuthAttempt,
+        cacheEntry: awaited,
+      };
+    }
+  }
+
+  const startEpoch = cacheEpoch;
+  if (!isStaff && !hasAuthAttempt) {
+    const pendingPromise = fetchFreshBootstrapPayload({
+      isStaff: false,
+      staffSession: null,
+      startEpoch,
+    })
+      .then((r) => (r.kind === 'ok' ? r.cacheEntry || null : null))
+      .finally(() => {
+        if (publicBootstrapInFlight === pendingPromise) {
+          publicBootstrapInFlight = null;
+        }
+      });
+    publicBootstrapInFlight = pendingPromise;
+    const entry = await pendingPromise;
+    if (entry) {
+      return {
+        kind: 'ok',
+        payload: entry.body as BootstrapPayloadBody,
+        isStaff,
+        hasAuthAttempt,
+        cacheEntry: entry,
+      };
+    }
+  }
+
+  const direct = await fetchFreshBootstrapPayload({
+    isStaff,
+    staffSession,
+    startEpoch,
+  });
+  if (direct.kind === 'error') {
+    return direct;
+  }
+  return {
+    kind: 'ok',
+    payload: direct.payload,
+    isStaff,
+    hasAuthAttempt,
+    cacheEntry: hasAuthAttempt ? undefined : direct.cacheEntry,
+  };
 }
 
 // Health / bootstrap (text & structure first — zero image blobs queried from DB)
@@ -1968,7 +2158,7 @@ app.get('/api/bootstrap', async (req, res) => {
     req,
     res,
     result.payload,
-    'private, no-store',
+    result.isStaff ? 'private, no-store' : 'private, max-age=0, must-revalidate',
     result.cacheEntry,
     'Cookie, Authorization, Accept-Encoding',
   );
@@ -5515,13 +5705,16 @@ app.post('/api/push/test', requireSupabase, requireStaff, async (req, res) => {
 // Polls & Member Voting ("ভোট ও মতামত")
 // ============================================================================
 
-async function loadAllPollsWithVotes(): Promise<{ polls: any[]; schemaPending: boolean }> {
+async function fetchFreshPollsWithVotes(): Promise<{ polls: any[]; schemaPending: boolean }> {
   if (!supabase) return { polls: [], schemaPending: false };
-
-  const [pollsRes, votesRes] = await Promise.all([
-    supabase.from('polls').select('*').order('created_at', { ascending: false }).limit(100),
-    supabase.from('poll_votes').select('*').order('created_at', { ascending: false }).limit(5000),
-  ]);
+  if (pollsInFlight) return pollsInFlight;
+  const startEpoch = cacheEpoch;
+  pollsInFlight = (async () => {
+    try {
+      const [pollsRes, votesRes] = await Promise.all([
+        supabase.from('polls').select('*').order('created_at', { ascending: false }).limit(100),
+        supabase.from('poll_votes').select('*').order('created_at', { ascending: false }).limit(5000),
+      ]);
 
   let pollRows: Record<string, any>[] = [];
   let voteRows: Record<string, any>[] = [];
@@ -5660,7 +5853,35 @@ async function loadAllPollsWithVotes(): Promise<{ polls: any[]; schemaPending: b
     };
   });
 
-  return { polls, schemaPending };
+  const result = { polls, schemaPending };
+      if (cacheEpoch === startEpoch) {
+        const now = Date.now();
+        pollsCache = {
+          data: result,
+          freshUntil: now + POLLS_CACHE_TTL_MS,
+          staleUntil: now + POLLS_STALE_TTL_MS,
+        };
+      }
+      return result;
+    } finally {
+      pollsInFlight = null;
+      pollsBgRefreshing = false;
+    }
+  })();
+  return pollsInFlight;
+}
+
+async function loadAllPollsWithVotes(bypassCache = false): Promise<{ polls: any[]; schemaPending: boolean }> {
+  if (!supabase) return { polls: [], schemaPending: false };
+  const now = Date.now();
+  if (!bypassCache && pollsCache && pollsCache.staleUntil > now) {
+    if (pollsCache.freshUntil <= now && !pollsBgRefreshing && !pollsInFlight) {
+      pollsBgRefreshing = true;
+      void fetchFreshPollsWithVotes().catch(() => undefined);
+    }
+    return pollsCache.data;
+  }
+  return fetchFreshPollsWithVotes();
 }
 
 app.get('/api/polls', requireSupabase, async (_req, res) => {
@@ -11051,6 +11272,50 @@ app.get('/api/public/member/:id', async (req, res) => {
     res.status(400).json({ ok: false, error: 'Invalid member id' });
     return;
   }
+
+  const normalizedLookup = id.toLowerCase();
+  const normalizedNoAt = normalizedLookup.replace(/^@+/, '');
+  const now = Date.now();
+
+  // Fast Path 1: Serve directly from warm bootstrap RAM cache (< 1ms, zero DB query)
+  if (publicBootstrapCache && publicBootstrapCache.staleUntil > now) {
+    const bootMembers = Array.isArray(publicBootstrapCache.body?.data?.members)
+      ? (publicBootstrapCache.body.data.members as Record<string, any>[])
+      : [];
+    const hit = bootMembers.find(
+      (m) =>
+        m.id === id ||
+        String(m.memberNo || '').toLowerCase() === normalizedLookup ||
+        (m.username && String(m.username).toLowerCase() === normalizedNoAt),
+    );
+    if (hit) {
+      if (publicBootstrapCache.freshUntil <= now) {
+        triggerBackgroundPublicBootstrapRefresh();
+      }
+      sendCompressedJson(
+        req,
+        res,
+        { ok: true, member: hit },
+        'public, max-age=15, stale-while-revalidate=120',
+      );
+      return;
+    }
+  }
+
+  // Fast Path 2: Per-member RAM SWR cache
+  const cacheKey = normalizedNoAt || normalizedLookup;
+  const cachedMember = publicMemberCache.get(cacheKey);
+  if (cachedMember && cachedMember.staleUntil > now) {
+    sendCompressedJson(
+      req,
+      res,
+      cachedMember.payload,
+      'public, max-age=15, stale-while-revalidate=120',
+      cachedMember,
+    );
+    return;
+  }
+
   let [{ data, error }, extras] = await Promise.all([
     findMemberRowByIdOrNo(
       id,
@@ -11068,17 +11333,36 @@ app.get('/api/public/member/:id', async (req, res) => {
     res.status(404).json({ ok: false, error: 'সদস্য পাওয়া যায়নি' });
     return;
   }
-  res.json({
-    ok: true,
-    member: mapMemberRow(
-      data,
-      false,
-      false,
-      extras.memberBloodGroups,
-      extras.memberUsernames,
-      extras.memberReferrals,
-    ),
-  });
+
+  const mappedMember = mapMemberRow(
+    data,
+    false,
+    false,
+    extras.memberBloodGroups,
+    extras.memberUsernames,
+    extras.memberReferrals,
+  );
+  const responsePayload = { ok: true, member: mappedMember };
+  const encoded = buildPrecomputedPayload(responsePayload);
+  const freshEntry = {
+    payload: responsePayload,
+    ...encoded,
+    freshUntil: Date.now() + 30_000,
+    staleUntil: Date.now() + 300_000,
+  };
+  if (publicMemberCache.size > 250) {
+    const oldestKey = publicMemberCache.keys().next().value;
+    if (oldestKey) publicMemberCache.delete(oldestKey);
+  }
+  publicMemberCache.set(cacheKey, freshEntry);
+
+  sendCompressedJson(
+    req,
+    res,
+    responsePayload,
+    'public, max-age=15, stale-while-revalidate=120',
+    freshEntry,
+  );
 });
 
 function guessImageContentType(filePath: string): string {

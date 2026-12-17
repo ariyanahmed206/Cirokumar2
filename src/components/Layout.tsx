@@ -31,6 +31,7 @@ import { ASSETS } from '../data/seed';
 import { toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
+import { PWAInstallAndPermissionModal } from './PWAInstallAndPermissionModal';
 import { LiveChatWidget } from './LiveChatWidget';
 import { MemberCallOverlay } from './MemberCallOverlay';
 import { ShareModal } from './ShareAndPreview';
@@ -577,6 +578,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
         ))}
       </div>
       <OfflineIndicator />
+      <PWAInstallAndPermissionModal currentPath={currentPath} />
 
       <ShareModal
         isOpen={pageShareOpen}

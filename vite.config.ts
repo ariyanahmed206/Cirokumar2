@@ -96,10 +96,42 @@ export default defineConfig(({ command }) => {
             'fonts/Li-Shadhinata2-2.0.ttf',
             'assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg',
           ],
-          globIgnores: ['**/Screenshot*', '**/image_*.png'],
+          globIgnores: [
+            '**/Screenshot*',
+            '**/image_*.png',
+            '**/pwa-*512*.png',
+            '**/AdminDashboardPage-*.js',
+            '**/MemberDashboardPage-*.js',
+            '**/ConstitutionPage-*.js',
+            '**/BloodSearchPage-*.js',
+            '**/BiodataPage-*.js',
+            '**/DigitalIdCardModal-*.js',
+            '**/letterImageRenderer-*.js',
+            '**/bnTransliterate-*.js',
+            '**/constitution-*.js',
+          ],
           navigateFallbackDenylist: [/^\/api\//, /^\/Share(?:\/|$)/i],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /^\/assets\/.*\.(js|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cksb-hashed-assets-v1',
+                expiration: {maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
+            {
+              urlPattern: /^\/api\/(?:bootstrap|media-manifest|public\/.*)/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'cksb-public-api-v1',
+                networkTimeoutSeconds: 0.5,
+                expiration: {maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 14},
+                cacheableResponse: {statuses: [200]},
+              },
+            },
             {
               urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)/i,
               handler: 'CacheFirst',

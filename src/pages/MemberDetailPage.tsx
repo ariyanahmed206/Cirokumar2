@@ -17,6 +17,12 @@ import { useStore } from '../context/StoreContext';
 import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
 import { buildShareUrl } from '../utils/shareUrl';
+import {
+  fetchWithAdaptiveTimeout,
+  getNetworkQuality,
+  readCachedJsonFallback,
+  writeCachedJsonFallback,
+} from '../utils/networkAdaptive';
 
 interface MemberDetailPageProps {
   memberId: string;
@@ -60,21 +66,44 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     }
     let cancelled = false;
     setLoadingFallback(true);
-    void fetch(`/api/public/member/${encodeURIComponent(memberId)}`, {
-      cache: 'no-store',
+    const endpoint = `/api/public/member/${encodeURIComponent(memberId)}`;
+    const quality = getNetworkQuality();
+
+    void readCachedJsonFallback<{ ok?: boolean; member?: (typeof state.members)[number] }>(
+      endpoint,
+    ).then((cached) => {
+      if (!cancelled && cached?.ok && cached.member) {
+        setFallbackMember(cached.member);
+        setLoadingFallback(false);
+      }
+    });
+
+    const slowFallbackTimer =
+      quality !== 'fast'
+        ? window.setTimeout(() => {
+            if (!cancelled) setLoadingFallback(false);
+          }, 500)
+        : undefined;
+
+    void fetchWithAdaptiveTimeout(endpoint, {
+      cache: quality === 'fast' ? 'no-cache' : 'default',
+      timeoutMs: quality === 'fast' ? 12_000 : 25_000,
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => {
         if (!cancelled && body?.ok && body.member) {
           setFallbackMember(body.member);
+          void writeCachedJsonFallback(endpoint, body);
         }
       })
       .catch(() => undefined)
       .finally(() => {
+        if (slowFallbackTimer !== undefined) window.clearTimeout(slowFallbackTimer);
         if (!cancelled) setLoadingFallback(false);
       });
     return () => {
       cancelled = true;
+      if (slowFallbackTimer !== undefined) window.clearTimeout(slowFallbackTimer);
     };
   }, [memberId, stateMember]);
 

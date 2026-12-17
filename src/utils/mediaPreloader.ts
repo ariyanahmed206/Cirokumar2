@@ -5,6 +5,7 @@ import {
   MEDIA_CACHE_NAME,
   preloadPhotocardAssets,
 } from './photocardCache';
+import { getNetworkQuality } from './networkAdaptive';
 
 const WARMED_STORAGE_KEY = 'cksb_warmed_urls_v3';
 
@@ -51,28 +52,28 @@ function collectMediaUrls(state: StoreState): string[] {
     }
   };
 
-  // Tier 1: Photocard template, font, branding, hero banner & recent 6 editorial media
+  // Tier 1: Photocard template, font, branding, hero banner & recent 10 editorial media
   push(BLANK_TEMPLATE_URL);
   push(CARD_FONT_URL);
   push(state.settings.logoUrl);
   for (const h of state.settings.heroImages || []) push(h);
-  for (const item of (state.news || []).slice(0, 6)) {
+  for (const item of (state.news || []).slice(0, 10)) {
     push(item.imageUrl);
-    for (const img of (item.images || []).slice(0, 2)) push(img);
+    for (const img of (item.images || []).slice(0, 3)) push(img);
   }
-  for (const item of (state.events || []).slice(0, 6)) {
+  for (const item of (state.events || []).slice(0, 10)) {
     push(item.imageUrl);
-    for (const img of (item.images || []).slice(0, 2)) push(img);
+    for (const img of (item.images || []).slice(0, 3)) push(img);
   }
-  for (const item of (state.notices || []).slice(0, 6)) {
+  for (const item of (state.notices || []).slice(0, 10)) {
     push(item.imageUrl);
-    for (const img of (item.images || []).slice(0, 2)) push(img);
+    for (const img of (item.images || []).slice(0, 3)) push(img);
   }
 
-  // Tier 2: First 16 visible member avatars only (rest load cleanly on demand & cache automatically)
+  // Tier 2: First 32 visible member avatars when fast (rest load on demand & cache automatically)
   let avatarCount = 0;
   for (const m of state.members || []) {
-    if (avatarCount >= 16) break;
+    if (avatarCount >= 32) break;
     if (m.photoVisible && m.photoUrl) {
       push(m.photoUrl);
       avatarCount += 1;
@@ -165,23 +166,27 @@ function scheduleIdle(cb: () => void, delayMs = 1000): number {
  */
 export function prewarmSiteMedia(state: StoreState): void {
   if (typeof window === 'undefined') return;
+  if (getNetworkQuality() !== 'fast') {
+    return;
+  }
 
   const warmed = loadWarmedUrls();
   const pending = collectMediaUrls(state).filter((u) => !warmed.has(u));
 
   const runId = ++activeRunId;
   scheduleIdle(() => {
+    if (getNetworkQuality() !== 'fast') return;
     preloadPhotocardAssets();
     if (pending.length === 0) return;
     void (async () => {
       const cachesByName = new Map<string, Cache | null>();
-      const CONCURRENCY = 3;
+      const CONCURRENCY = 2;
       for (let i = 0; i < pending.length; i += CONCURRENCY) {
-        if (runId !== activeRunId) return;
+        if (runId !== activeRunId || getNetworkQuality() !== 'fast') return;
         const batch = pending.slice(i, i + CONCURRENCY);
         await Promise.all(batch.map((url) => warmSingleUrl(url, cachesByName)));
-        await new Promise((r) => window.setTimeout(r, 35));
+        await new Promise((r) => window.setTimeout(r, 80));
       }
     })();
-  }, 1000);
+  }, 1800);
 }
