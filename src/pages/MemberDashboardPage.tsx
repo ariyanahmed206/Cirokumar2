@@ -769,6 +769,22 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       .slice(0, 12);
   }, [inboxSearch, state.members, currentMemberAuth]);
 
+  const memberLetterUrl = currentMemberAuth ? buildMemberLetterUrl(currentMemberAuth) : '';
+
+  const syncLetterOgImage = useCallback(
+    async (letter: MemberLetter): Promise<string | null> => {
+      if (!memberLetterUrl) return null;
+      try {
+        const dataUrl = await renderLetterCardOgDataUrl(letter, memberLetterUrl);
+        await saveMemberLetterCardImage(letter.id, dataUrl);
+        return dataUrl;
+      } catch {
+        return null;
+      }
+    },
+    [memberLetterUrl, saveMemberLetterCardImage],
+  );
+
   if (isCheckingMemberAuth) {
     return (
       <section className="py-20 bg-slate-50/70 min-h-[75vh] flex items-center justify-center">
@@ -1483,21 +1499,6 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       setRequestActionBusy(false);
     }
   };
-
-  const memberLetterUrl = buildMemberLetterUrl(member);
-
-  const syncLetterOgImage = useCallback(
-    async (letter: MemberLetter): Promise<string | null> => {
-      try {
-        const dataUrl = await renderLetterCardOgDataUrl(letter, memberLetterUrl);
-        await saveMemberLetterCardImage(letter.id, dataUrl);
-        return dataUrl;
-      } catch {
-        return null;
-      }
-    },
-    [memberLetterUrl, saveMemberLetterCardImage],
-  );
 
   const handleCopyLetterLink = async () => {
     try {
