@@ -10,6 +10,8 @@ import {
   MemberDmRequestStatus,
   MemberEditProposal,
   MemberEditRequest,
+  MemberGroup,
+  MemberGroupMessage,
   MemberInboxPartner,
   MemberInboxThread,
   MemberLetter,
@@ -68,10 +70,18 @@ interface StoreContextValue {
 
   // Members
   addMember: (
-    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
+    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & {
+      password?: string;
+      memberNo?: string;
+      referralCode?: string;
+    },
   ) => Promise<Member | null>;
   registerMemberBiodata: (
-    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
+    data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & {
+      password?: string;
+      memberNo?: string;
+      referralCode?: string;
+    },
   ) => Promise<RegisterMemberResult>;
   updateMember: (id: string, data: Partial<Omit<Member, 'id'>>) => Promise<boolean>;
   updateMemberBloodGroup: (
@@ -225,6 +235,12 @@ interface StoreContextValue {
   sendMemberDirectMessage: (
     toMemberId: string,
     text: string,
+    options?: {
+      kind?: 'text' | 'image' | 'voice';
+      imageUrl?: string;
+      audioUrl?: string;
+      audioDurationSec?: number;
+    },
   ) => Promise<{
     ok: boolean;
     message?: MemberDirectMessage;
@@ -245,6 +261,35 @@ interface StoreContextValue {
     canCall?: boolean;
     error?: string;
   }>;
+  pingMemberPresence: (
+    memberIds: string[],
+  ) => Promise<Record<string, { isOnline: boolean; lastSeenAt?: string }>>;
+  fetchMemberGroups: () => Promise<{ ok: boolean; groups: MemberGroup[]; error?: string }>;
+  createMemberGroup: (
+    name: string,
+    memberIds: string[],
+  ) => Promise<{ ok: boolean; group?: MemberGroup; error?: string }>;
+  fetchMemberGroupMessages: (groupId: string) => Promise<{
+    ok: boolean;
+    group?: MemberGroup;
+    messages: MemberGroupMessage[];
+    error?: string;
+  }>;
+  sendMemberGroupMessage: (
+    groupId: string,
+    payload: {
+      kind?: 'text' | 'image' | 'voice';
+      text?: string;
+      imageUrl?: string;
+      audioUrl?: string;
+      audioDurationSec?: number;
+    },
+  ) => Promise<{ ok: boolean; message?: MemberGroupMessage; error?: string }>;
+  manageMemberGroup: (
+    groupId: string,
+    payload: { action: 'add' | 'remove' | 'rename'; memberId?: string; name?: string },
+  ) => Promise<{ ok: boolean; group?: MemberGroup; error?: string }>;
+  leaveMemberGroup: (groupId: string) => Promise<{ ok: boolean; error?: string }>;
   startMemberAudioCall: (partner: MemberInboxPartner) => void;
   sendPublicMemberLetter: (
     memberId: string,
@@ -954,7 +999,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const registerMemberBiodata = useCallback(
     async (
-      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
+      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & {
+        password?: string;
+        memberNo?: string;
+        referralCode?: string;
+      },
     ): Promise<RegisterMemberResult> => {
       if (isCloudSynced) {
         try {
@@ -1052,7 +1101,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addMember = useCallback(
     async (
-      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & { password?: string; memberNo?: string },
+      data: Omit<Member, 'id' | 'memberNo' | 'joinedAt'> & {
+        password?: string;
+        memberNo?: string;
+        referralCode?: string;
+      },
     ): Promise<Member | null> => {
       const result = await registerMemberBiodata(data);
       return result.ok ? result.member : null;
@@ -2681,6 +2734,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (
       toMemberId: string,
       text: string,
+      options?: {
+        kind?: 'text' | 'image' | 'voice';
+        imageUrl?: string;
+        audioUrl?: string;
+        audioDurationSec?: number;
+      },
     ): Promise<{
       ok: boolean;
       message?: MemberDirectMessage;
@@ -2701,7 +2760,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         headers: memberAuthHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ toMemberId, text }),
+        body: JSON.stringify({
+          toMemberId,
+          text,
+          kind: options?.kind || 'text',
+          ...(options?.imageUrl ? { imageUrl: options.imageUrl } : {}),
+          ...(options?.audioUrl ? { audioUrl: options.audioUrl } : {}),
+          ...(options?.audioDurationSec !== undefined
+            ? { audioDurationSec: options.audioDurationSec }
+            : {}),
+        }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
@@ -2750,6 +2818,174 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         canChat: Boolean(body.canChat),
         canCall: Boolean(body.canCall),
       };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const pingMemberPresence = useCallback(
+    async (
+      memberIds: string[],
+    ): Promise<Record<string, { isOnline: boolean; lastSeenAt?: string }>> => {
+      if (!currentMemberAuth || !isCloudSynced) return {};
+      try {
+        const res = await fetch('/api/member-presence/ping', {
+          method: 'POST',
+          headers: memberAuthHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ memberIds }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok && body.ok && body.presence) {
+          return body.presence as Record<string, { isOnline: boolean; lastSeenAt?: string }>;
+        }
+      } catch {
+        // ignore transient ping failure
+      }
+      return {};
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const fetchMemberGroups = useCallback(async (): Promise<{
+    ok: boolean;
+    groups: MemberGroup[];
+    error?: string;
+  }> => {
+    if (!currentMemberAuth || !isCloudSynced) {
+      return { ok: false, groups: [] };
+    }
+    const res = await fetch('/api/member-groups', {
+      headers: memberAuthHeaders(),
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.ok) {
+      return { ok: false, groups: [], error: body.error || 'গ্রুপ লোড করা যায়নি' };
+    }
+    return { ok: true, groups: (body.groups || []) as MemberGroup[] };
+  }, [currentMemberAuth, isCloudSynced, memberAuthHeaders]);
+
+  const createMemberGroup = useCallback(
+    async (
+      name: string,
+      memberIds: string[],
+    ): Promise<{ ok: boolean; group?: MemberGroup; error?: string }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, error: 'লগইন বা ক্লাউড সংযোগ নেই' };
+      }
+      const res = await fetch('/api/member-groups', {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ name, memberIds }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'গ্রুপ তৈরি করা যায়নি' };
+      }
+      return { ok: true, group: body.group as MemberGroup };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const fetchMemberGroupMessages = useCallback(
+    async (
+      groupId: string,
+    ): Promise<{
+      ok: boolean;
+      group?: MemberGroup;
+      messages: MemberGroupMessage[];
+      error?: string;
+    }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, messages: [] };
+      }
+      const res = await fetch(`/api/member-groups/${encodeURIComponent(groupId)}/messages`, {
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, messages: [], error: body.error || 'গ্রুপ মেসেজ লোড করা যায়নি' };
+      }
+      return {
+        ok: true,
+        group: body.group as MemberGroup | undefined,
+        messages: (body.messages || []) as MemberGroupMessage[],
+      };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const sendMemberGroupMessage = useCallback(
+    async (
+      groupId: string,
+      payload: {
+        kind?: 'text' | 'image' | 'voice';
+        text?: string;
+        imageUrl?: string;
+        audioUrl?: string;
+        audioDurationSec?: number;
+      },
+    ): Promise<{ ok: boolean; message?: MemberGroupMessage; error?: string }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, error: 'লগইন বা ক্লাউড সংযোগ নেই' };
+      }
+      const res = await fetch(`/api/member-groups/${encodeURIComponent(groupId)}/messages`, {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'গ্রুপ মেসেজ পাঠানো যায়নি' };
+      }
+      return { ok: true, message: body.message as MemberGroupMessage };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const manageMemberGroup = useCallback(
+    async (
+      groupId: string,
+      payload: { action: 'add' | 'remove' | 'rename'; memberId?: string; name?: string },
+    ): Promise<{ ok: boolean; group?: MemberGroup; error?: string }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, error: 'লগইন বা ক্লাউড সংযোগ নেই' };
+      }
+      const res = await fetch(`/api/member-groups/${encodeURIComponent(groupId)}/members`, {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'গ্রুপ আপডেট করা যায়নি' };
+      }
+      return { ok: true, group: body.group as MemberGroup };
+    },
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+  );
+
+  const leaveMemberGroup = useCallback(
+    async (groupId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!currentMemberAuth || !isCloudSynced) {
+        return { ok: false, error: 'লগইন বা ক্লাউড সংযোগ নেই' };
+      }
+      const res = await fetch(`/api/member-groups/${encodeURIComponent(groupId)}/leave`, {
+        method: 'POST',
+        headers: memberAuthHeaders(),
+        credentials: 'include',
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'গ্রুপ থেকে বের হওয়া যায়নি' };
+      }
+      return { ok: true };
     },
     [currentMemberAuth, isCloudSynced, memberAuthHeaders],
   );
@@ -2939,8 +3175,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
 
     connect();
+    const presenceKeepalive = window.setInterval(() => {
+      if (ws?.readyState === WebSocket.OPEN && document.visibilityState !== 'hidden') {
+        try {
+          ws.send(JSON.stringify({ type: 'ping' }));
+        } catch {
+          // ignore
+        }
+      }
+    }, 35_000);
     return () => {
       disposed = true;
+      window.clearInterval(presenceKeepalive);
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       try {
         ws?.close();
@@ -3499,6 +3745,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       fetchMemberConversation,
       sendMemberDirectMessage,
       respondMemberDmRequest,
+      pingMemberPresence,
+      fetchMemberGroups,
+      createMemberGroup,
+      fetchMemberGroupMessages,
+      sendMemberGroupMessage,
+      manageMemberGroup,
+      leaveMemberGroup,
       startMemberAudioCall,
       sendPublicMemberLetter,
       fetchMemberLetters,
@@ -3590,6 +3843,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       fetchMemberConversation,
       sendMemberDirectMessage,
       respondMemberDmRequest,
+      pingMemberPresence,
+      fetchMemberGroups,
+      createMemberGroup,
+      fetchMemberGroupMessages,
+      sendMemberGroupMessage,
+      manageMemberGroup,
+      leaveMemberGroup,
       startMemberAudioCall,
       sendPublicMemberLetter,
       fetchMemberLetters,

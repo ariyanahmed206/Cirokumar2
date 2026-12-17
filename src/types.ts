@@ -18,6 +18,9 @@ export interface Member {
   photoVisible: boolean;
   joinedAt: string; // YYYY-MM-DD
   username?: string;
+  referredByMemberId?: string;
+  referredByMemberNo?: string;
+  referredByName?: string;
 }
 
 export interface DuplicateMemberMatch {
@@ -42,7 +45,10 @@ export interface MemberDirectMessage {
   toMemberNo: string;
   toName: string;
   text: string;
-  kind?: 'text' | 'call';
+  kind?: 'text' | 'call' | 'image' | 'voice';
+  imageUrl?: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
   callId?: string;
   callOutcome?: 'completed' | 'missed';
   callDurationSec?: number;
@@ -60,6 +66,8 @@ export interface MemberInboxPartner {
   photoUrl?: string;
   photoVisible: boolean;
   username?: string;
+  isOnline?: boolean;
+  lastSeenAt?: string;
 }
 
 export type MemberDmRequestStatus = 'none' | 'pending' | 'accepted' | 'rejected';
@@ -75,6 +83,37 @@ export interface MemberInboxThread {
   recipientId?: string;
   canChat: boolean;
   canCall: boolean;
+}
+
+export interface MemberGroup {
+  id: string;
+  name: string;
+  createdByMemberId: string;
+  adminIds: string[];
+  memberIds: string[];
+  members: MemberInboxPartner[];
+  lastMessage: string;
+  lastSenderName?: string;
+  lastSenderId?: string;
+  lastCreatedAt: string;
+  unreadCount: number;
+  createdAt: string;
+}
+
+export interface MemberGroupMessage {
+  id: string;
+  groupId: string;
+  fromMemberId: string;
+  fromMemberNo: string;
+  fromName: string;
+  fromPhotoUrl?: string;
+  text: string;
+  kind: 'text' | 'image' | 'voice' | 'system';
+  imageUrl?: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
+  createdAt: string;
+  localStatus?: 'sending' | 'failed';
 }
 
 export type MemberCallStatus = 'ringing' | 'active' | 'rejected' | 'ended';

@@ -13,7 +13,9 @@ import {
   Droplets,
   Eye,
   EyeOff,
+  Gift,
   Heart,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   LogOut,
@@ -33,16 +35,25 @@ import {
   Send,
   Share2,
   ShieldCheck,
+  Square,
   Trash2,
+  Trophy,
   Upload,
   User,
+  UserMinus,
+  UserPlus,
+  Users,
+  UsersRound,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
   BLOOD_GROUPS,
+  Member,
   MemberDirectMessage,
   MemberDmRequestStatus,
+  MemberGroup,
+  MemberGroupMessage,
   MemberInboxPartner,
   MemberInboxThread,
   MemberLetter,
@@ -64,7 +75,7 @@ const DigitalIdCardModal = lazy(() =>
   import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
 );
 
-type DashboardSection = null | 'inbox' | 'letters' | 'username' | 'password' | 'blood';
+type DashboardSection = null | 'inbox' | 'letters' | 'invite' | 'username' | 'password' | 'blood';
 
 interface MemberDashboardPageProps {
   navigate: (path: string) => void;
@@ -78,6 +89,34 @@ function formatBnTime(iso: string): string {
   } catch {
     return '';
   }
+}
+
+function formatAudioClockBn(totalSec: number): string {
+  const safe = Math.max(0, Math.round(totalSec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${toBnDigits(m)}:${toBnDigits(String(s).padStart(2, '0'))}`;
+}
+
+function formatPresenceStatus(partner?: { isOnline?: boolean; lastSeenAt?: string } | null): {
+  isOnline: boolean;
+  label: string;
+} {
+  if (!partner) return { isOnline: false, label: '' };
+  if (partner.isOnline) {
+    return { isOnline: true, label: 'সক্রিয় আছেন' };
+  }
+  if (!partner.lastSeenAt) {
+    return { isOnline: false, label: '' };
+  }
+  const ts = new Date(partner.lastSeenAt).getTime();
+  if (Number.isNaN(ts)) return { isOnline: false, label: '' };
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 1) return { isOnline: false, label: 'কিছুক্ষণ আগে সক্রিয়' };
+  if (diffMin < 60) return { isOnline: false, label: `${toBnDigits(diffMin)} মিনিট আগে সক্রিয়` };
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return { isOnline: false, label: `${toBnDigits(diffHr)} ঘণ্টা আগে সক্রিয়` };
+  return { isOnline: false, label: `${formatBnDate(partner.lastSeenAt.slice(0, 10))} সক্রিয়` };
 }
 
 function formatCallDurationWordsBn(totalSec: number): string {
@@ -108,6 +147,13 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     fetchMemberConversation,
     sendMemberDirectMessage,
     respondMemberDmRequest,
+    pingMemberPresence,
+    fetchMemberGroups,
+    createMemberGroup,
+    fetchMemberGroupMessages,
+    sendMemberGroupMessage,
+    manageMemberGroup,
+    leaveMemberGroup,
     startMemberAudioCall,
     fetchMemberLetters,
     replyToMemberLetter,
@@ -118,7 +164,24 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     showToast,
   } = useStore();
 
-  const [activeSection, setActiveSection] = useState<DashboardSection>(null);
+  const [activeSection, setActiveSection] = useState<DashboardSection>(() => {
+    try {
+      const sec = new URLSearchParams(window.location.search).get('section');
+      if (
+        sec === 'inbox' ||
+        sec === 'letters' ||
+        sec === 'invite' ||
+        sec === 'username' ||
+        sec === 'password' ||
+        sec === 'blood'
+      ) {
+        return sec;
+      }
+    } catch {
+      // ignore invalid URL search
+    }
+    return null;
+  });
   const [idCardOpen, setIdCardOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [submittingEdit, setSubmittingEdit] = useState(false);
@@ -170,13 +233,13 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [usernameCopied, setUsernameCopied] = useState(false);
 
-  // Inbox (Messenger-style Member-to-Member DM + Message Requests) state
+  // Inbox (Messenger-style Member-to-Member DM + Message Requests + Groups) state
   const [inboxThreads, setInboxThreads] = useState<MemberInboxThread[]>([]);
   const [inboxUnread, setInboxUnread] = useState(0);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [inboxLoading, setInboxLoading] = useState(false);
   const [inboxSearch, setInboxSearch] = useState('');
-  const [inboxTab, setInboxTab] = useState<'chats' | 'requests'>('chats');
+  const [inboxTab, setInboxTab] = useState<'chats' | 'groups' | 'requests'>('chats');
   const [activePartner, setActivePartner] = useState<MemberInboxPartner | null>(null);
   const [conversationMessages, setConversationMessages] = useState<MemberDirectMessage[]>([]);
   const [conversationLoading, setConversationLoading] = useState(false);
@@ -190,11 +253,53 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   const [requestActionBusy, setRequestActionBusy] = useState(false);
   const [dmText, setDmText] = useState('');
   const [dmSending, setDmSending] = useState(false);
+  const [dmImageBusy, setDmImageBusy] = useState(false);
+  const [previewImageModal, setPreviewImageModal] = useState<string | null>(null);
+  const [presenceMap, setPresenceMap] = useState<
+    Record<string, { isOnline: boolean; lastSeenAt?: string }>
+  >({});
+
+  // Voice recording shared state (DM & Group chat)
+  const [recordingTarget, setRecordingTarget] = useState<null | 'dm' | 'group'>(null);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [voiceSending, setVoiceSending] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+  const recordingDiscardRef = useRef(false);
+  const recordingTargetRef = useRef<null | 'dm' | 'group'>(null);
+  const recordingSecRef = useRef(0);
+  const composerImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Messenger-Style Groups state
+  const [groups, setGroups] = useState<MemberGroup[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [activeGroup, setActiveGroup] = useState<MemberGroup | null>(null);
+  const [groupMessages, setGroupMessages] = useState<MemberGroupMessage[]>([]);
+  const [groupMsgsLoading, setGroupMsgsLoading] = useState(false);
+  const [groupMsgText, setGroupMsgText] = useState('');
+  const [groupMsgSending, setGroupMsgSending] = useState(false);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupSearch, setNewGroupSearch] = useState('');
+  const [newGroupSelectedIds, setNewGroupSelectedIds] = useState<string[]>([]);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const [groupRenameInput, setGroupRenameInput] = useState('');
+  const [groupAddMemberSearch, setGroupAddMemberSearch] = useState('');
+  const [groupManageBusy, setGroupManageBusy] = useState(false);
+  const [confirmLeaveGroup, setConfirmLeaveGroup] = useState(false);
+
+  // Invite copy feedback state
+  const [inviteCopied, setInviteCopied] = useState(false);
+
   const [micPermission, setMicPermission] = useState<
     'granted' | 'prompt' | 'denied' | 'unsupported' | 'unknown'
   >('unknown');
   const [micGrantBusy, setMicGrantBusy] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const groupChatScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Letters ("চিঠি ও উত্তর") state
   const [letters, setLetters] = useState<MemberLetter[]>([]);
@@ -238,6 +343,25 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     [currentMemberAuth, fetchMemberInboxThreads],
   );
 
+  const loadGroupsSummary = useCallback(
+    async (silent = false) => {
+      if (!currentMemberAuth) return;
+      if (!silent) setGroupsLoading(true);
+      try {
+        const res = await fetchMemberGroups();
+        if (res.ok) {
+          setGroups(res.groups);
+          setActiveGroup((prev) =>
+            prev ? res.groups.find((g) => g.id === prev.id) || prev : null,
+          );
+        }
+      } finally {
+        if (!silent) setGroupsLoading(false);
+      }
+    },
+    [currentMemberAuth, fetchMemberGroups],
+  );
+
   const loadLettersSummary = useCallback(
     async (silent = false) => {
       if (!currentMemberAuth) return;
@@ -255,20 +379,23 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     [currentMemberAuth, fetchMemberLetters],
   );
 
-  // Initial load & periodic background refresh for inbox/letters badges
+  // Initial load & periodic background refresh for inbox/groups/letters badges
   useEffect(() => {
     if (!currentMemberAuth) return;
     void loadInboxSummary();
+    void loadGroupsSummary();
     void loadLettersSummary();
     const timer = window.setInterval(() => {
       void loadInboxSummary(true);
+      void loadGroupsSummary(true);
       void loadLettersSummary(true);
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [currentMemberAuth, loadInboxSummary, loadLettersSummary]);
+  }, [currentMemberAuth, loadInboxSummary, loadGroupsSummary, loadLettersSummary]);
 
   const openPartnerConversation = useCallback(
     async (partner: MemberInboxPartner, silent = false) => {
+      setActiveGroup(null);
       setActivePartner(partner);
       if (!silent) {
         setConversationLoading(true);
@@ -316,7 +443,42 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     [fetchMemberConversation, inboxThreads, loadInboxSummary, showToast],
   );
 
-  // Poll active conversation when Inbox chat screen is open (fallback when WS unavailable)
+  const openGroupConversation = useCallback(
+    async (group: MemberGroup, silent = false) => {
+      setActivePartner(null);
+      setActiveGroup(group);
+      setGroupRenameInput(group.name);
+      setConfirmLeaveGroup(false);
+      if (!silent) setGroupMsgsLoading(true);
+      try {
+        const res = await fetchMemberGroupMessages(group.id);
+        if (res.ok) {
+          if (res.group) {
+            setActiveGroup(res.group);
+            setGroups((prev) =>
+              prev.map((g) => (g.id === res.group!.id ? res.group! : g)),
+            );
+          }
+          setGroupMessages((prev) => {
+            const pendingLocal = prev.filter(
+              (m) => m.localStatus === 'sending' || m.localStatus === 'failed',
+            );
+            if (pendingLocal.length === 0) return res.messages;
+            const serverIds = new Set(res.messages.map((m) => m.id));
+            const remainingLocal = pendingLocal.filter((m) => !serverIds.has(m.id));
+            return [...res.messages, ...remainingLocal];
+          });
+        } else if (!silent && res.error) {
+          showToast(res.error, 'error');
+        }
+      } finally {
+        if (!silent) setGroupMsgsLoading(false);
+      }
+    },
+    [fetchMemberGroupMessages, showToast],
+  );
+
+  // Poll active conversation when Inbox DM chat screen is open (fallback when WS unavailable)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activePartner) return;
     const timer = window.setInterval(() => {
@@ -325,7 +487,50 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     return () => window.clearInterval(timer);
   }, [activeSection, activePartner, openPartnerConversation]);
 
-  // Real-time WebSocket updates for Inbox messages & Message Request actions
+  // Poll active group conversation when Group chat screen is open
+  useEffect(() => {
+    if (activeSection !== 'inbox' || !activeGroup) return;
+    const timer = window.setInterval(() => {
+      void openGroupConversation(activeGroup, true);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [activeSection, activeGroup, openGroupConversation]);
+
+  // Live online presence ping while Inbox is open
+  useEffect(() => {
+    if (!currentMemberAuth || activeSection !== 'inbox') return;
+    const collectIds = () => {
+      const idSet = new Set<string>();
+      for (const t of inboxThreads) idSet.add(t.partner.id);
+      if (activePartner) idSet.add(activePartner.id);
+      if (activeGroup) {
+        for (const mid of activeGroup.memberIds) idSet.add(mid);
+      }
+      return Array.from(idSet).slice(0, 120);
+    };
+
+    const runPing = async () => {
+      const ids = collectIds();
+      const map = await pingMemberPresence(ids);
+      if (Object.keys(map).length > 0) {
+        setPresenceMap((prev) => ({ ...prev, ...map }));
+      }
+    };
+    void runPing();
+    const timer = window.setInterval(() => {
+      void runPing();
+    }, 25_000);
+    return () => window.clearInterval(timer);
+  }, [
+    currentMemberAuth,
+    activeSection,
+    inboxThreads,
+    activePartner,
+    activeGroup,
+    pingMemberPresence,
+  ]);
+
+  // Real-time WebSocket updates for Inbox DMs, Message Requests, and Group Chats
   useEffect(() => {
     if (!currentMemberAuth) return;
     const handleWsEvent = (evt: Event) => {
@@ -370,11 +575,47 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
             canCall: nextStatus === 'accepted',
           }));
         }
+      } else if (detail.event === 'group:message') {
+        const wsGroupId = String(detail.payload?.groupId || '');
+        const msg = detail.payload?.message as MemberGroupMessage | undefined;
+        void loadGroupsSummary(true);
+        if (activeGroup && wsGroupId === activeGroup.id && msg) {
+          setGroupMessages((prev) =>
+            prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+          );
+          if (activeSection === 'inbox' && msg.fromMemberId !== currentMemberAuth.id) {
+            void openGroupConversation(activeGroup, true);
+          }
+        }
+      } else if (detail.event === 'group:updated') {
+        void loadGroupsSummary(true);
+        const updatedGroup = detail.payload?.group as MemberGroup | undefined;
+        const removed = Boolean(detail.payload?.removed);
+        if (updatedGroup && activeGroup?.id === updatedGroup.id) {
+          if (removed) {
+            setActiveGroup(null);
+            setGroupMessages([]);
+            setGroupInfoOpen(false);
+            showToast('আপনাকে এই গ্রুপ থেকে সরানো হয়েছে', 'info');
+          } else {
+            setActiveGroup(updatedGroup);
+          }
+        }
       }
     };
     window.addEventListener('cksb:member-ws', handleWsEvent);
     return () => window.removeEventListener('cksb:member-ws', handleWsEvent);
-  }, [currentMemberAuth, activeSection, activePartner, loadInboxSummary, openPartnerConversation]);
+  }, [
+    currentMemberAuth,
+    activeSection,
+    activePartner,
+    activeGroup,
+    loadInboxSummary,
+    loadGroupsSummary,
+    openPartnerConversation,
+    openGroupConversation,
+    showToast,
+  ]);
 
   // Refresh active thread immediately when a call ends/misses on either side
   useEffect(() => {
@@ -454,12 +695,34 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     }
   };
 
-  // Auto-scroll conversation pane to newest message
+  // Auto-scroll conversation panes to newest message
   useEffect(() => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
   }, [conversationMessages.length, activePartner?.id]);
+
+  useEffect(() => {
+    if (groupChatScrollRef.current) {
+      groupChatScrollRef.current.scrollTop = groupChatScrollRef.current.scrollHeight;
+    }
+  }, [groupMessages.length, activeGroup?.id]);
+
+  // Cleanup active voice recording stream on unmount
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
+      if (mediaStreamRef.current) {
+        for (const tr of mediaStreamRef.current.getTracks()) {
+          try {
+            tr.stop();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+  }, []);
 
   // Split Inbox threads into Connected Chats ("চ্যাটসমূহ") vs Message Requests ("মেসেজ রিকোয়েস্ট")
   const { chatThreads, requestThreads } = useMemo(() => {
@@ -759,11 +1022,22 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     }
   };
 
-  const dispatchOptimisticDm = async (partnerId: string, text: string, existingTempId?: string) => {
+  const dispatchOptimisticDm = async (
+    partnerId: string,
+    text: string,
+    existingTempId?: string,
+    media?: {
+      kind?: 'text' | 'image' | 'voice';
+      imageUrl?: string;
+      audioUrl?: string;
+      audioDurationSec?: number;
+    },
+  ) => {
     const tempId =
       existingTempId || `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const partnerObj =
       activePartner && activePartner.id === partnerId ? activePartner : null;
+    const msgKind = media?.kind || 'text';
     const optimisticMsg: MemberDirectMessage = {
       id: tempId,
       threadKey: [member.id, partnerId].sort().join('__'),
@@ -773,7 +1047,15 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       toMemberId: partnerId,
       toMemberNo: partnerObj?.memberNo || '',
       toName: partnerObj?.name || '',
-      text,
+      text:
+        text ||
+        (msgKind === 'image' ? '📷 ছবি পাঠিয়েছেন' : msgKind === 'voice' ? '🎤 ভয়েস মেসেজ' : ''),
+      kind: msgKind,
+      ...(media?.imageUrl ? { imageUrl: media.imageUrl } : {}),
+      ...(media?.audioUrl ? { audioUrl: media.audioUrl } : {}),
+      ...(media?.audioDurationSec !== undefined
+        ? { audioDurationSec: media.audioDurationSec }
+        : {}),
       createdAt: new Date().toISOString(),
       readAt: null,
       localStatus: 'sending',
@@ -785,7 +1067,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     );
     setDmSending(true);
     try {
-      const res = await sendMemberDirectMessage(partnerId, text);
+      const res = await sendMemberDirectMessage(partnerId, text, media);
       if (!res.ok || !res.message) {
         setConversationMessages((prev) =>
           prev.map((m) => (m.id === tempId ? { ...m, localStatus: 'failed' } : m)),
@@ -814,6 +1096,66 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     }
   };
 
+  const dispatchOptimisticGroupMessage = async (
+    groupId: string,
+    payload: {
+      kind?: 'text' | 'image' | 'voice';
+      text?: string;
+      imageUrl?: string;
+      audioUrl?: string;
+      audioDurationSec?: number;
+    },
+    existingTempId?: string,
+  ) => {
+    const tempId =
+      existingTempId || `tmpg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const msgKind = payload.kind || 'text';
+    const optimisticMsg: MemberGroupMessage = {
+      id: tempId,
+      groupId,
+      fromMemberId: member.id,
+      fromMemberNo: member.memberNo,
+      fromName: member.name,
+      fromPhotoUrl: member.photoVisible ? member.photoUrl : undefined,
+      text:
+        payload.text ||
+        (msgKind === 'image' ? '📷 ছবি পাঠিয়েছেন' : msgKind === 'voice' ? '🎤 ভয়েস মেসেজ' : ''),
+      kind: msgKind,
+      ...(payload.imageUrl ? { imageUrl: payload.imageUrl } : {}),
+      ...(payload.audioUrl ? { audioUrl: payload.audioUrl } : {}),
+      ...(payload.audioDurationSec !== undefined
+        ? { audioDurationSec: payload.audioDurationSec }
+        : {}),
+      createdAt: new Date().toISOString(),
+      localStatus: 'sending',
+    };
+    setGroupMessages((prev) =>
+      existingTempId
+        ? prev.map((m) => (m.id === existingTempId ? optimisticMsg : m))
+        : [...prev, optimisticMsg],
+    );
+    setGroupMsgSending(true);
+    try {
+      const res = await sendMemberGroupMessage(groupId, payload);
+      if (!res.ok || !res.message) {
+        setGroupMessages((prev) =>
+          prev.map((m) => (m.id === tempId ? { ...m, localStatus: 'failed' } : m)),
+        );
+        showToast(res.error || 'গ্রুপ মেসেজ পাঠানো যায়নি', 'error');
+        return;
+      }
+      const saved = res.message;
+      setGroupMessages((prev) => {
+        const alreadyReal = prev.some((m) => m.id === saved.id);
+        if (alreadyReal) return prev.filter((m) => m.id !== tempId);
+        return prev.map((m) => (m.id === tempId ? saved : m));
+      });
+      void loadGroupsSummary(true);
+    } finally {
+      setGroupMsgSending(false);
+    }
+  };
+
   const handleSendDm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePartner) return;
@@ -821,6 +1163,285 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     if (!text) return;
     setDmText('');
     void dispatchOptimisticDm(activePartner.id, text);
+  };
+
+  const handleSendGroupMessage = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeGroup) return;
+    const text = groupMsgText.trim();
+    if (!text) return;
+    setGroupMsgText('');
+    void dispatchOptimisticGroupMessage(activeGroup.id, { kind: 'text', text });
+  };
+
+  const handleComposerImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (composerImageInputRef.current) composerImageInputRef.current.value = '';
+    if (!file) return;
+    setDmImageBusy(true);
+    try {
+      const res = await readImageFile(file, {
+        maxDim: 1000,
+        quality: 0.8,
+        targetBytes: 220_000,
+      });
+      if (!res.ok) {
+        showToast(res.error || 'ছবি পড়া যায়নি', 'error');
+        return;
+      }
+      if (activeGroup) {
+        const caption = groupMsgText.trim();
+        if (caption) setGroupMsgText('');
+        await dispatchOptimisticGroupMessage(activeGroup.id, {
+          kind: 'image',
+          text: caption,
+          imageUrl: res.dataUrl,
+        });
+      } else if (activePartner) {
+        const caption = dmText.trim();
+        if (caption) setDmText('');
+        await dispatchOptimisticDm(activePartner.id, caption, undefined, {
+          kind: 'image',
+          imageUrl: res.dataUrl,
+        });
+      }
+    } finally {
+      setDmImageBusy(false);
+    }
+  };
+
+  const cleanupVoiceStreams = () => {
+    if (recordingTimerRef.current) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      for (const tr of mediaStreamRef.current.getTracks()) {
+        try {
+          tr.stop();
+        } catch {
+          // ignore
+        }
+      }
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+  };
+
+  const cancelVoiceRecording = () => {
+    recordingDiscardRef.current = true;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    } else {
+      cleanupVoiceStreams();
+    }
+    audioChunksRef.current = [];
+    setRecordingTarget(null);
+    recordingTargetRef.current = null;
+    setRecordingSec(0);
+    recordingSecRef.current = 0;
+  };
+
+  const finishAndSendVoiceRecording = () => {
+    recordingDiscardRef.current = false;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        cleanupVoiceStreams();
+      }
+    }
+  };
+
+  const startVoiceRecording = async (target: 'dm' | 'group') => {
+    if (recordingTarget || voiceSending) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast('আপনার ব্রাউজারে ভয়েস রেকর্ডিং সমর্থিত নয়', 'error');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      setMicPermission('granted');
+      window.dispatchEvent(new CustomEvent('cksb:mic-permission-updated'));
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      recordingDiscardRef.current = false;
+      recordingTargetRef.current = target;
+      recordingSecRef.current = 0;
+
+      const mimeCandidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const shouldDiscard = recordingDiscardRef.current;
+        const duration = Math.max(1, recordingSecRef.current);
+        const recTarget = recordingTargetRef.current;
+        const blobType = recorder.mimeType || chosenMime || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: blobType });
+        audioChunksRef.current = [];
+        cleanupVoiceStreams();
+        setRecordingTarget(null);
+        recordingTargetRef.current = null;
+        setRecordingSec(0);
+        recordingSecRef.current = 0;
+
+        if (shouldDiscard || blob.size < 400) {
+          return;
+        }
+        setVoiceSending(true);
+        const reader = new FileReader();
+        reader.onload = async () => {
+          try {
+            const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+            if (!dataUrl || dataUrl.length > 1_250_000) {
+              showToast('ভয়েস মেসেজটি খুব বড় হয়েছে — অনুগ্রহ করে একটু ছোট করে রেকর্ড করুন', 'error');
+              return;
+            }
+            if (recTarget === 'group' && activeGroup) {
+              await dispatchOptimisticGroupMessage(activeGroup.id, {
+                kind: 'voice',
+                audioUrl: dataUrl,
+                audioDurationSec: duration,
+              });
+            } else if (recTarget === 'dm' && activePartner) {
+              await dispatchOptimisticDm(activePartner.id, '', undefined, {
+                kind: 'voice',
+                audioUrl: dataUrl,
+                audioDurationSec: duration,
+              });
+            }
+          } finally {
+            setVoiceSending(false);
+          }
+        };
+        reader.onerror = () => {
+          setVoiceSending(false);
+          showToast('ভয়েস মেসেজ প্রক্রিয়া করা যায়নি', 'error');
+        };
+        reader.readAsDataURL(blob);
+      };
+
+      recorder.start(250);
+      setRecordingTarget(target);
+      setRecordingSec(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        recordingSecRef.current += 1;
+        setRecordingSec(recordingSecRef.current);
+        if (recordingSecRef.current >= 60) {
+          finishAndSendVoiceRecording();
+        }
+      }, 1000);
+    } catch {
+      setMicPermission('denied');
+      showToast(
+        'মাইক্রোফোন চালু করা যায়নি — ফ্লোটিং বাবল/চ্যাট হেড থাকলে পাশে সরিয়ে অনুমতি দিন',
+        'error',
+      );
+    }
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newGroupName.trim();
+    if (name.length < 2) {
+      showToast('অনুগ্রহ করে গ্রুপের নাম লিখুন', 'error');
+      return;
+    }
+    if (newGroupSelectedIds.length === 0) {
+      showToast('অন্তত ১ জন সদস্য নির্বাচন করুন', 'error');
+      return;
+    }
+    setCreatingGroup(true);
+    try {
+      const res = await createMemberGroup(name, newGroupSelectedIds);
+      if (!res.ok || !res.group) {
+        showToast(res.error || 'গ্রুপ তৈরি করা যায়নি', 'error');
+        return;
+      }
+      setCreateGroupOpen(false);
+      setNewGroupName('');
+      setNewGroupSearch('');
+      setNewGroupSelectedIds([]);
+      setInboxTab('groups');
+      setGroups((prev) => [res.group!, ...prev.filter((g) => g.id !== res.group!.id)]);
+      showToast(`“${res.group.name}” গ্রুপ তৈরি হয়েছে!`);
+      void openGroupConversation(res.group);
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
+
+  const handleManageGroup = async (
+    payload: { action: 'add' | 'remove' | 'rename'; memberId?: string; name?: string },
+  ) => {
+    if (!activeGroup || groupManageBusy) return;
+    setGroupManageBusy(true);
+    try {
+      const res = await manageMemberGroup(activeGroup.id, payload);
+      if (!res.ok || !res.group) {
+        showToast(res.error || 'গ্রুপ আপডেট করা যায়নি', 'error');
+        return;
+      }
+      setActiveGroup(res.group);
+      setGroups((prev) => prev.map((g) => (g.id === res.group!.id ? res.group! : g)));
+      if (payload.action === 'add') {
+        setGroupAddMemberSearch('');
+        showToast('নতুন সদস্য গ্রুপে যুক্ত হয়েছেন');
+      } else if (payload.action === 'remove') {
+        showToast('সদস্যকে গ্রুপ থেকে সরানো হয়েছে');
+      } else if (payload.action === 'rename') {
+        showToast('গ্রুপের নাম পরিবর্তন হয়েছে');
+      }
+      void openGroupConversation(res.group, true);
+    } finally {
+      setGroupManageBusy(false);
+    }
+  };
+
+  const handleLeaveGroup = async () => {
+    if (!activeGroup || groupManageBusy) return;
+    setGroupManageBusy(true);
+    try {
+      const res = await leaveMemberGroup(activeGroup.id);
+      if (!res.ok) {
+        showToast(res.error || 'গ্রুপ ছাড়া যায়নি', 'error');
+        return;
+      }
+      const leftId = activeGroup.id;
+      setGroupInfoOpen(false);
+      setConfirmLeaveGroup(false);
+      setActiveGroup(null);
+      setGroupMessages([]);
+      setGroups((prev) => prev.filter((g) => g.id !== leftId));
+      showToast('আপনি গ্রুপ থেকে বের হয়ে গেছেন');
+    } finally {
+      setGroupManageBusy(false);
+    }
   };
 
   const handleDmRequestAction = async (partnerId: string, action: 'accept' | 'reject') => {
@@ -1035,6 +1656,47 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     }
   };
 
+  const groupsUnread = groups.reduce((sum, g) => sum + (g.unreadCount || 0), 0);
+  const totalInboxUnread = inboxUnread + groupsUnread;
+
+  const memberInviteUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/biodata?ref=${encodeURIComponent(member.memberNo)}`
+      : `/biodata?ref=${encodeURIComponent(member.memberNo)}`;
+
+  const myReferralStats = (() => {
+    const byId = new Map<string, Member>();
+    const byNo = new Map<string, Member>();
+    for (const m of state.members) {
+      byId.set(m.id, m);
+      byNo.set(m.memberNo.toUpperCase(), m);
+    }
+    const counts = new Map<string, Member[]>();
+    for (const m of state.members) {
+      let ref = m.referredByMemberId ? byId.get(m.referredByMemberId) : undefined;
+      if (!ref && m.referredByMemberNo) {
+        ref = byNo.get(m.referredByMemberNo.toUpperCase());
+      }
+      if (ref && ref.id !== m.id) {
+        const arr = counts.get(ref.id) || [];
+        arr.push(m);
+        counts.set(ref.id, arr);
+      }
+    }
+    const sorted = Array.from(counts.entries())
+      .map(([id, list]) => ({ id, memberNo: byId.get(id)?.memberNo || '', count: list.length }))
+      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.memberNo.localeCompare(b.memberNo)));
+    const rankIdx = sorted.findIndex((x) => x.id === member.id);
+    const referredMembers = (counts.get(member.id) || []).sort((a, b) =>
+      b.joinedAt.localeCompare(a.joinedAt),
+    );
+    return {
+      referredMembers,
+      rank: rankIdx >= 0 ? rankIdx + 1 : null,
+      totalActiveReferrers: sorted.length,
+    };
+  })();
+
   const dashboardCards: Array<{
     id: string;
     label: string;
@@ -1046,31 +1708,50 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   }> = [
     {
       id: 'inbox',
-      label: 'ইনবক্স',
+      label: 'ইনবক্স ও গ্রুপ',
       subtitle:
         pendingRequestCount > 0
           ? `${toBnDigits(pendingRequestCount)} টি নতুন মেসেজ রিকোয়েস্ট`
-          : chatThreads.length > 0
-            ? `${toBnDigits(chatThreads.length)} জন যুক্ত · মেসেজ ও অডিও কল`
-            : 'অন্য সদস্যদের মেসেজ ও অডিও কল',
+          : chatThreads.length > 0 || groups.length > 0
+            ? `${toBnDigits(chatThreads.length)} চ্যাট · ${toBnDigits(groups.length)} গ্রুপ · ভয়েস ও ছবি`
+            : 'মেসেজ, গ্রুপ, ভয়েস ও অডিও কল',
       icon: MessageSquare,
       badgeText:
-        pendingRequestCount > 0 && inboxUnread > 0
-          ? `${toBnDigits(inboxUnread)} নতুন · ${toBnDigits(pendingRequestCount)} রিকোয়েস্ট`
+        pendingRequestCount > 0 && totalInboxUnread > 0
+          ? `${toBnDigits(totalInboxUnread)} নতুন · ${toBnDigits(pendingRequestCount)} রিকোয়েস্ট`
           : pendingRequestCount > 0
             ? `${toBnDigits(pendingRequestCount)} রিকোয়েস্ট`
-            : inboxUnread > 0
-              ? `${toBnDigits(inboxUnread)} নতুন`
+            : totalInboxUnread > 0
+              ? `${toBnDigits(totalInboxUnread)} নতুন`
               : undefined,
-      highlight: pendingRequestCount > 0 ? 'amber' : inboxUnread > 0 ? 'blue' : undefined,
+      highlight: pendingRequestCount > 0 ? 'amber' : totalInboxUnread > 0 ? 'blue' : undefined,
       onClick: () => {
         setActiveSection('inbox');
         setActivePartner(null);
-        if (pendingRequestCount > 0 && chatThreads.length === 0) {
+        setActiveGroup(null);
+        if (pendingRequestCount > 0 && chatThreads.length === 0 && groups.length === 0) {
           setInboxTab('requests');
         }
         void loadInboxSummary();
+        void loadGroupsSummary();
       },
+    },
+    {
+      id: 'invite',
+      label: 'ইনভাইট ও রেফারেল',
+      subtitle:
+        myReferralStats.referredMembers.length > 0
+          ? `${toBnDigits(myReferralStats.referredMembers.length)} জন যুক্ত${
+              myReferralStats.rank ? ` · র‍্যাংক #${toBnDigits(myReferralStats.rank)}` : ''
+            }`
+          : 'ইনভাইট লিংক শেয়ার করে সদস্য যুক্ত করুন',
+      icon: Gift,
+      badgeText:
+        myReferralStats.referredMembers.length > 0
+          ? `${toBnDigits(myReferralStats.referredMembers.length)} জন`
+          : undefined,
+      highlight: myReferralStats.referredMembers.length > 0 ? 'blue' : undefined,
+      onClick: () => setActiveSection('invite'),
     },
     {
       id: 'letters',
@@ -1154,7 +1835,8 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     Exclude<DashboardSection, null>,
     { title: string; icon: React.ComponentType<{ className?: string }> }
   > = {
-    inbox: { title: 'সদস্য ইনবক্স (সরাসরি মেসেজ)', icon: MessageSquare },
+    inbox: { title: 'সদস্য ইনবক্স (মেসেজ ও গ্রুপ)', icon: MessageSquare },
+    invite: { title: 'ইনভাইট ও রেফারেল লিংক', icon: Gift },
     letters: { title: 'চিঠি ও উত্তর', icon: MailOpen },
     username: { title: 'প্রোফাইল শেয়ার ইউজারনেম', icon: AtSign },
     password: { title: 'পাসওয়ার্ড পরিবর্তন', icon: KeyRound },
@@ -1372,8 +2054,10 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                     <button
                       type="button"
                       onClick={() => {
+                        cancelVoiceRecording();
                         setActiveSection(null);
                         setActivePartner(null);
+                        setActiveGroup(null);
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
                     >
@@ -1393,7 +2077,9 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                       type="button"
                       onClick={() => {
                         void loadInboxSummary();
+                        void loadGroupsSummary();
                         if (activePartner) void openPartnerConversation(activePartner);
+                        if (activeGroup) void openGroupConversation(activeGroup);
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 cursor-pointer"
                     >
@@ -1440,614 +2126,1362 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                   </div>
                 ) : null}
 
-                {!activePartner ? (
-                  /* VIEW 1: INBOX MEMBER LIST + MESSAGE REQUESTS */
+                <input
+                  ref={composerImageInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleComposerImagePick}
+                  className="hidden"
+                />
+
+                {!activePartner && !activeGroup ? (
+                  /* VIEW 1: INBOX MEMBER LIST + GROUPS + MESSAGE REQUESTS */
                   <div className="space-y-4">
-                    {/* Search Member Bar */}
+                    {/* Search Member Bar & Create Group Trigger */}
                     <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-xs">
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={inboxSearch}
-                        onChange={(e) => setInboxSearch(e.target.value)}
-                        placeholder="সদস্য নং (যেমন CKS-101) বা নাম দিয়ে সার্চ করে মেসেজ দিন..."
-                        aria-label="সদস্য সার্চ করুন"
-                        className="w-full pl-10 pr-10 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
-                      />
-                      {inboxSearch ? (
+                      <div className="flex flex-col sm:flex-row gap-2.5">
+                        <div className="relative flex-1">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={inboxSearch}
+                            onChange={(e) => setInboxSearch(e.target.value)}
+                            placeholder="সদস্য নং (যেমন CKS-101) বা নাম দিয়ে সার্চ করে মেসেজ দিন..."
+                            aria-label="সদস্য সার্চ করুন"
+                            className="w-full pl-10 pr-10 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                          />
+                          {inboxSearch ? (
+                            <button
+                              type="button"
+                              onClick={() => setInboxSearch('')}
+                              aria-label="সার্চ মুছুন"
+                              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          ) : null}
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setInboxSearch('')}
-                          aria-label="সার্চ মুছুন"
-                          className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          onClick={() => {
+                            setNewGroupName('');
+                            setNewGroupSearch('');
+                            setNewGroupSelectedIds([]);
+                            setCreateGroupOpen(true);
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <X className="w-4 h-4" />
+                          <UsersRound className="w-4 h-4" />
+                          <span>+ নতুন গ্রুপ</span>
                         </button>
+                      </div>
+
+                      {inboxSearch.trim() ? (
+                        inboxSearchResults.length === 0 ? (
+                          <p className="text-xs text-slate-500 px-1">
+                            “{inboxSearch}” দিয়ে কোনো সদস্য পাওয়া যায়নি।
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                            {inboxSearchResults.map((candidate) => {
+                              const liveOnline = presenceMap[candidate.id]?.isOnline;
+                              return (
+                                <button
+                                  key={candidate.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setInboxSearch('');
+                                    void openPartnerConversation({
+                                      id: candidate.id,
+                                      memberNo: candidate.memberNo,
+                                      name: candidate.name,
+                                      profession: candidate.profession,
+                                      area: candidate.area,
+                                      photoUrl: candidate.photoVisible ? candidate.photoUrl : undefined,
+                                      photoVisible: candidate.photoVisible,
+                                      username: candidate.username,
+                                      isOnline: liveOnline,
+                                      lastSeenAt: presenceMap[candidate.id]?.lastSeenAt,
+                                    });
+                                  }}
+                                  className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-blue-50 hover:border-blue-300 text-left transition-colors cursor-pointer"
+                                >
+                                  <div className="relative shrink-0">
+                                    {candidate.photoVisible && candidate.photoUrl ? (
+                                      <ResilientImage
+                                        src={candidate.photoUrl}
+                                        alt={candidate.name}
+                                        className="w-9 h-9 rounded-full object-cover border border-slate-200"
+                                      />
+                                    ) : (
+                                      <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center">
+                                        {getInitials(candidate.name)}
+                                      </div>
+                                    )}
+                                    {liveOnline ? (
+                                      <span
+                                        className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                                        title="সক্রিয় আছেন"
+                                      />
+                                    ) : null}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-bold text-slate-900 truncate">
+                                      {candidate.name}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                                      {candidate.memberNo} · {candidate.area}
+                                    </p>
+                                  </div>
+                                  <span className="text-[11px] font-semibold text-blue-700 shrink-0">
+                                    মেসেজ →
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )
                       ) : null}
                     </div>
 
-                    {inboxSearch.trim() ? (
-                      inboxSearchResults.length === 0 ? (
-                        <p className="text-xs text-slate-500 px-1">
-                          “{inboxSearch}” দিয়ে কোনো সদস্য পাওয়া যায়নি।
-                        </p>
-                      ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
-                          {inboxSearchResults.map((candidate) => (
-                            <button
-                              key={candidate.id}
-                              type="button"
-                              onClick={() => {
-                                setInboxSearch('');
-                                void openPartnerConversation({
-                                  id: candidate.id,
-                                  memberNo: candidate.memberNo,
-                                  name: candidate.name,
-                                  profession: candidate.profession,
-                                  area: candidate.area,
-                                  photoUrl: candidate.photoVisible ? candidate.photoUrl : undefined,
-                                  photoVisible: candidate.photoVisible,
-                                  username: candidate.username,
-                                });
-                              }}
-                              className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-blue-50 hover:border-blue-300 text-left transition-colors cursor-pointer"
-                            >
-                              {candidate.photoVisible && candidate.photoUrl ? (
-                                <ResilientImage
-                                  src={candidate.photoUrl}
-                                  alt={candidate.name}
-                                  className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-                                />
-                              ) : (
-                                <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
-                                  {getInitials(candidate.name)}
-                                </div>
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-bold text-slate-900 truncate">
-                                  {candidate.name}
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate tabular-nums">
-                                  {candidate.memberNo} · {candidate.area}
-                                </p>
-                              </div>
-                              <span className="text-[11px] font-semibold text-blue-700 shrink-0">
-                                মেসেজ →
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )
-                    ) : null}
-                  </div>
-
-                  {/* Messenger Conversations & Requests Card */}
-                  <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
-                    {/* Messenger Tabs */}
-                    <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50/70">
-                      <button
-                        type="button"
-                        onClick={() => setInboxTab('chats')}
-                        className={`py-3 px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors cursor-pointer ${
-                          inboxTab === 'chats'
-                            ? 'border-blue-700 text-blue-700 bg-white'
-                            : 'border-transparent text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        <span>চ্যাটসমূহ</span>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 tabular-nums">
-                          {toBnDigits(chatThreads.length)}
-                        </span>
-                        {inboxUnread > 0 ? (
-                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-700 text-white tabular-nums">
-                            {toBnDigits(inboxUnread)}
+                    {/* Messenger Conversations, Groups & Requests Card */}
+                    <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+                      {/* Messenger Tabs */}
+                      <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50/70">
+                        <button
+                          type="button"
+                          onClick={() => setInboxTab('chats')}
+                          className={`py-3 px-2 sm:px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                            inboxTab === 'chats'
+                              ? 'border-blue-700 text-blue-700 bg-white'
+                              : 'border-transparent text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <span>চ্যাটসমূহ</span>
+                          <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                            ({toBnDigits(chatThreads.length)})
                           </span>
-                        ) : null}
-                      </button>
+                          {inboxUnread > 0 ? (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-700 text-white tabular-nums">
+                              {toBnDigits(inboxUnread)}
+                            </span>
+                          ) : null}
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setInboxTab('requests')}
-                        className={`py-3 px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors cursor-pointer ${
-                          inboxTab === 'requests'
-                            ? 'border-amber-600 text-amber-700 bg-white'
-                            : 'border-transparent text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        <span>মেসেজ রিকোয়েস্ট</span>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 tabular-nums">
-                          {toBnDigits(requestThreads.length)}
-                        </span>
-                        {pendingRequestCount > 0 ? (
-                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-600 text-white tabular-nums">
-                            {toBnDigits(pendingRequestCount)} নতুন
+                        <button
+                          type="button"
+                          onClick={() => setInboxTab('groups')}
+                          className={`py-3 px-2 sm:px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                            inboxTab === 'groups'
+                              ? 'border-indigo-700 text-indigo-700 bg-white'
+                              : 'border-transparent text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <span>গ্রুপ</span>
+                          <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                            ({toBnDigits(groups.length)})
                           </span>
-                        ) : null}
-                      </button>
-                    </div>
+                          {groupsUnread > 0 ? (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-indigo-700 text-white tabular-nums">
+                              {toBnDigits(groupsUnread)}
+                            </span>
+                          ) : null}
+                        </button>
 
-                    {/* Active Tab List */}
-                    <div className="divide-y divide-slate-100 min-h-[340px] max-h-[540px] overflow-y-auto">
-                      {inboxLoading && inboxThreads.length === 0 ? (
-                        <div className="p-10 text-center text-xs text-slate-500">লোড হচ্ছে...</div>
-                      ) : inboxTab === 'chats' ? (
-                        chatThreads.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setInboxTab('requests')}
+                          className={`py-3 px-2 sm:px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                            inboxTab === 'requests'
+                              ? 'border-amber-600 text-amber-700 bg-white'
+                              : 'border-transparent text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <span>রিকোয়েস্ট</span>
+                          <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                            ({toBnDigits(requestThreads.length)})
+                          </span>
+                          {pendingRequestCount > 0 ? (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-600 text-white tabular-nums">
+                              {toBnDigits(pendingRequestCount)}
+                            </span>
+                          ) : null}
+                        </button>
+                      </div>
+
+                      {/* Active Tab List */}
+                      <div className="divide-y divide-slate-100 min-h-[340px] max-h-[540px] overflow-y-auto">
+                        {inboxTab === 'chats' ? (
+                          inboxLoading && inboxThreads.length === 0 ? (
+                            <div className="p-10 text-center text-xs text-slate-500">লোড হচ্ছে...</div>
+                          ) : chatThreads.length === 0 ? (
+                            <div className="p-10 text-center space-y-2">
+                              <MessageSquare className="w-9 h-9 text-slate-300 mx-auto" />
+                              <p className="text-sm font-semibold text-slate-800">
+                                এখনো কোনো যুক্ত কথোপকথন নেই
+                              </p>
+                              <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                                {pendingRequestCount > 0
+                                  ? `আপনার ${toBnDigits(pendingRequestCount)} টি নতুন মেসেজ রিকোয়েস্ট আছে — উপরের “রিকোয়েস্ট” ট্যাবে গিয়ে এক্সেপ্ট করুন। অথবা সার্চ বারে অন্য সদস্যকে মেসেজ দিন।`
+                                  : 'উপরের সার্চ বারে যেকোনো সদস্যের নাম বা সদস্য নম্বর লিখে সার্চ করে প্রথম মেসেজ পাঠান।'}
+                              </p>
+                            </div>
+                          ) : (
+                            chatThreads.map((t) => {
+                              const live = presenceMap[t.partner.id];
+                              const mergedPartner = live
+                                ? { ...t.partner, isOnline: live.isOnline, lastSeenAt: live.lastSeenAt }
+                                : t.partner;
+                              const presence = formatPresenceStatus(mergedPartner);
+                              return (
+                                <button
+                                  key={t.partner.id}
+                                  type="button"
+                                  onClick={() => void openPartnerConversation(mergedPartner)}
+                                  className="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-blue-50/60 transition-colors cursor-pointer"
+                                >
+                                  <div className="relative shrink-0">
+                                    {mergedPartner.photoVisible && mergedPartner.photoUrl ? (
+                                      <ResilientImage
+                                        src={mergedPartner.photoUrl}
+                                        alt={mergedPartner.name}
+                                        className="w-12 h-12 rounded-full object-cover border border-slate-200"
+                                      />
+                                    ) : (
+                                      <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-700 font-bold text-sm flex items-center justify-center">
+                                        {getInitials(mergedPartner.name)}
+                                      </div>
+                                    )}
+                                    {presence.isOnline ? (
+                                      <span
+                                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white"
+                                        title="সক্রিয় আছেন"
+                                      />
+                                    ) : null}
+                                  </div>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p className="text-sm font-bold text-slate-900 truncate">
+                                        {mergedPartner.name}
+                                      </p>
+                                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                                        {formatBnTime(t.lastCreatedAt)}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p
+                                        className={`text-xs truncate ${
+                                          t.unreadCount > 0
+                                            ? 'font-semibold text-slate-900'
+                                            : 'text-slate-600'
+                                        }`}
+                                      >
+                                        {t.lastSenderId === member.id ? 'আপনি: ' : ''}
+                                        {t.lastMessage}
+                                      </p>
+                                      {t.unreadCount > 0 ? (
+                                        <span className="px-2 py-0.5 rounded-full bg-blue-700 text-white text-[10px] font-bold tabular-nums shrink-0">
+                                          {toBnDigits(t.unreadCount)}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 tabular-nums truncate">
+                                      {mergedPartner.memberNo}
+                                      {presence.isOnline ? (
+                                        <span className="text-emerald-600 font-semibold">
+                                          {' · '}সক্রিয় আছেন
+                                        </span>
+                                      ) : presence.label ? (
+                                        <span>{' · '}{presence.label}</span>
+                                      ) : mergedPartner.area ? (
+                                        <span>{' · '}{mergedPartner.area}</span>
+                                      ) : null}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })
+                          )
+                        ) : inboxTab === 'groups' ? (
+                          groupsLoading && groups.length === 0 ? (
+                            <div className="p-10 text-center text-xs text-slate-500">গ্রুপ লোড হচ্ছে...</div>
+                          ) : groups.length === 0 ? (
+                            <div className="p-10 text-center space-y-3">
+                              <UsersRound className="w-10 h-10 text-slate-300 mx-auto" />
+                              <p className="text-sm font-semibold text-slate-800">
+                                এখনো কোনো মেসেঞ্জার গ্রুপ নেই
+                              </p>
+                              <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                                পছন্দের সদস্যদের নিয়ে নতুন গ্রুপ খুলুন এবং সবাই মিলে টেক্সট, ছবি ও ভয়েস মেসেজে আড্ডা দিন।
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNewGroupName('');
+                                  setNewGroupSearch('');
+                                  setNewGroupSelectedIds([]);
+                                  setCreateGroupOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+                              >
+                                <UsersRound className="w-4 h-4" />
+                                <span>নতুন গ্রুপ তৈরি করুন</span>
+                              </button>
+                            </div>
+                          ) : (
+                            groups.map((grp) => {
+                              const onlineMembersCount = grp.members.filter(
+                                (gm) =>
+                                  gm.id !== member.id &&
+                                  (presenceMap[gm.id]?.isOnline ?? gm.isOnline),
+                              ).length;
+                              return (
+                                <button
+                                  key={grp.id}
+                                  type="button"
+                                  onClick={() => void openGroupConversation(grp)}
+                                  className="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-indigo-50/50 transition-colors cursor-pointer"
+                                >
+                                  <div className="relative w-12 h-12 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                                    <UsersRound className="w-5 h-5" />
+                                    {onlineMembersCount > 0 ? (
+                                      <span
+                                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white"
+                                        title="সক্রিয় সদস্য আছেন"
+                                      />
+                                    ) : null}
+                                  </div>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p className="text-sm font-bold text-slate-900 truncate">
+                                        {grp.name}
+                                      </p>
+                                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                                        {formatBnTime(grp.lastCreatedAt)}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p
+                                        className={`text-xs truncate ${
+                                          grp.unreadCount > 0
+                                            ? 'font-semibold text-slate-900'
+                                            : 'text-slate-600'
+                                        }`}
+                                      >
+                                        {grp.lastSenderId === member.id
+                                          ? 'আপনি: '
+                                          : grp.lastSenderName
+                                            ? `${grp.lastSenderName}: `
+                                            : ''}
+                                        {grp.lastMessage}
+                                      </p>
+                                      {grp.unreadCount > 0 ? (
+                                        <span className="px-2 py-0.5 rounded-full bg-indigo-700 text-white text-[10px] font-bold tabular-nums shrink-0">
+                                          {toBnDigits(grp.unreadCount)}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 tabular-nums">
+                                      {toBnDigits(grp.memberIds.length)} জন সদস্য
+                                      {onlineMembersCount > 0 ? (
+                                        <span className="text-emerald-600 font-semibold">
+                                          {' · '}
+                                          {toBnDigits(onlineMembersCount)} জন সক্রিয়
+                                        </span>
+                                      ) : null}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })
+                          )
+                        ) : requestThreads.length === 0 ? (
                           <div className="p-10 text-center space-y-2">
-                            <MessageSquare className="w-9 h-9 text-slate-300 mx-auto" />
+                            <MessageCircle className="w-9 h-9 text-slate-300 mx-auto" />
                             <p className="text-sm font-semibold text-slate-800">
-                              এখনো কোনো যুক্ত কথোপকথন নেই
+                              কোনো মেসেজ রিকোয়েস্ট নেই
                             </p>
                             <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-                              {pendingRequestCount > 0
-                                ? `আপনার ${toBnDigits(pendingRequestCount)} টি নতুন মেসেজ রিকোয়েস্ট আছে — উপরের “মেসেজ রিকোয়েস্ট” ট্যাবে গিয়ে এক্সেপ্ট করুন। অথবা সার্চ বারে অন্য সদস্যকে মেসেজ দিন।`
-                                : 'উপরের সার্চ বারে যেকোনো সদস্যের নাম বা সদস্য নম্বর লিখে সার্চ করে প্রথম মেসেজ পাঠান।'}
+                              নতুন কোনো সদস্য আপনাকে প্রথম মেসেজ পাঠালে এখানে দেখতে পাবেন — এক্সেপ্ট করলে কথা বলতে ও অডিও কল করতে পারবেন।
                             </p>
                           </div>
                         ) : (
-                          chatThreads.map((t) => (
-                            <button
-                              key={t.partner.id}
-                              type="button"
-                              onClick={() => void openPartnerConversation(t.partner)}
-                              className="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-blue-50/60 transition-colors cursor-pointer"
-                            >
-                              {t.partner.photoVisible && t.partner.photoUrl ? (
-                                <ResilientImage
-                                  src={t.partner.photoUrl}
-                                  alt={t.partner.name}
-                                  className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
-                                />
-                              ) : (
-                                <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-700 font-bold text-sm flex items-center justify-center shrink-0">
-                                  {getInitials(t.partner.name)}
+                          requestThreads.map((t) => {
+                            const isIncomingPending =
+                              t.requestStatus === 'pending' && t.recipientId === member.id;
+                            const isOutgoingPending =
+                              t.requestStatus === 'pending' && t.initiatorId === member.id;
+                            const isRejected = t.requestStatus === 'rejected';
+                            return (
+                              <div
+                                key={t.partner.id}
+                                onClick={() => void openPartnerConversation(t.partner)}
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    void openPartnerConversation(t.partner);
+                                  }
+                                }}
+                                className="w-full px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 hover:bg-amber-50/40 transition-colors cursor-pointer"
+                              >
+                                <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                                  {t.partner.photoVisible && t.partner.photoUrl ? (
+                                    <ResilientImage
+                                      src={t.partner.photoUrl}
+                                      alt={t.partner.name}
+                                      className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-800 font-bold text-sm flex items-center justify-center shrink-0">
+                                      {getInitials(t.partner.name)}
+                                    </div>
+                                  )}
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <p className="text-sm font-bold text-slate-900 truncate">
+                                        {t.partner.name}
+                                      </p>
+                                      {isIncomingPending ? (
+                                        <span className="text-[11px] font-bold text-amber-700">
+                                          · নতুন রিকোয়েস্ট
+                                        </span>
+                                      ) : isOutgoingPending ? (
+                                        <span className="text-[11px] font-semibold text-blue-700">
+                                          · অপেক্ষমাণ
+                                        </span>
+                                      ) : isRejected ? (
+                                        <span className="text-[11px] font-semibold text-red-700">
+                                          · রিজেক্ট করা হয়েছে
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <p className="text-xs text-slate-600 truncate">
+                                      {t.lastSenderId === member.id ? 'আপনি: ' : ''}
+                                      {t.lastMessage}
+                                    </p>
+                                    <p className="text-[11px] text-slate-400 tabular-nums">
+                                      {t.partner.memberNo} · {formatBnTime(t.lastCreatedAt)}
+                                    </p>
+                                  </div>
                                 </div>
-                              )}
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  <p className="text-sm font-bold text-slate-900 truncate">
-                                    {t.partner.name}
-                                  </p>
-                                  <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                                    {formatBnTime(t.lastCreatedAt)}
-                                  </span>
-                                </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <p
-                                    className={`text-xs truncate ${
-                                      t.unreadCount > 0
-                                        ? 'font-semibold text-slate-900'
-                                        : 'text-slate-600'
-                                    }`}
+
+                                {isIncomingPending ? (
+                                  <div
+                                    className="flex items-center gap-2 shrink-0"
+                                    onClick={(e) => e.stopPropagation()}
                                   >
-                                    {t.lastSenderId === member.id ? 'আপনি: ' : ''}
-                                    {t.lastMessage}
-                                  </p>
-                                  {t.unreadCount > 0 ? (
-                                    <span className="px-2 py-0.5 rounded-full bg-blue-700 text-white text-[10px] font-bold tabular-nums shrink-0">
-                                      {toBnDigits(t.unreadCount)}
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <p className="text-[11px] text-slate-400 tabular-nums">
-                                  {t.partner.memberNo}
-                                  {t.partner.area ? ` · ${t.partner.area}` : ''}
-                                </p>
+                                    <button
+                                      type="button"
+                                      disabled={requestActionBusy}
+                                      onClick={() => void handleDmRequestAction(t.partner.id, 'accept')}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-60 cursor-pointer"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>এক্সেপ্ট</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={requestActionBusy}
+                                      onClick={() => void handleDmRequestAction(t.partner.id, 'reject')}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg disabled:opacity-60 cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      <span>রিজেক্ট</span>
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-xs font-semibold text-blue-700 shrink-0">
+                                    খুলুন →
+                                  </span>
+                                )}
                               </div>
-                            </button>
-                          ))
-                        )
-                      ) : requestThreads.length === 0 ? (
-                        <div className="p-10 text-center space-y-2">
-                          <MessageCircle className="w-9 h-9 text-slate-300 mx-auto" />
-                          <p className="text-sm font-semibold text-slate-800">
-                            কোনো মেসেজ রিকোয়েস্ট নেই
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : activeGroup ? (
+                  /* VIEW 2B: FULL-WIDTH MESSENGER GROUP CHAT SCREEN */
+                  <div className="rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col shadow-xs min-h-[480px] max-h-[650px]">
+                    {/* Group Conversation Top Bar */}
+                    <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 bg-slate-50/90 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            cancelVoiceRecording();
+                            setActiveGroup(null);
+                            setGroupMessages([]);
+                            setGroupMsgText('');
+                          }}
+                          aria-label="গ্রুপ তালিকায় ফিরে যান"
+                          className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-bold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                          <span>ব্যাক</span>
+                        </button>
+
+                        <div className="w-10 h-10 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                          <UsersRound className="w-5 h-5" />
+                        </div>
+
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 truncate">
+                            {activeGroup.name}
                           </p>
-                          <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-                            নতুন কোনো সদস্য আপনাকে প্রথম মেসেজ পাঠালে এখানে দেখতে পাবেন — এক্সেপ্ট করলে কথা বলতে ও অডিও কল করতে পারবেন।
+                          <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                            {toBnDigits(activeGroup.memberIds.length)} জন সদস্য
+                            {(() => {
+                              const onlineCnt = activeGroup.members.filter(
+                                (gm) =>
+                                  gm.id !== member.id &&
+                                  (presenceMap[gm.id]?.isOnline ?? gm.isOnline),
+                              ).length;
+                              return onlineCnt > 0 ? (
+                                <span className="text-emerald-600 font-semibold">
+                                  {' · '}
+                                  {toBnDigits(onlineCnt)} জন সক্রিয়
+                                </span>
+                              ) : null;
+                            })()}
                           </p>
                         </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGroupRenameInput(activeGroup.name);
+                          setGroupAddMemberSearch('');
+                          setConfirmLeaveGroup(false);
+                          setGroupInfoOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>গ্রুপ তথ্য</span>
+                      </button>
+                    </div>
+
+                    {/* Group Messages Feed */}
+                    <div
+                      ref={groupChatScrollRef}
+                      className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40"
+                    >
+                      {groupMsgsLoading && groupMessages.length === 0 ? (
+                        <div className="py-12 text-center text-xs text-slate-500">
+                          গ্রুপ মেসেজ লোড হচ্ছে...
+                        </div>
+                      ) : groupMessages.length === 0 ? (
+                        <div className="py-12 text-center text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                          “{activeGroup.name}” গ্রুপে প্রথম মেসেজ, ছবি বা ভয়েস পাঠিয়ে আলোচনা শুরু করুন!
+                        </div>
                       ) : (
-                        requestThreads.map((t) => {
-                          const isIncomingPending =
-                            t.requestStatus === 'pending' && t.recipientId === member.id;
-                          const isOutgoingPending =
-                            t.requestStatus === 'pending' && t.initiatorId === member.id;
-                          const isRejected = t.requestStatus === 'rejected';
+                        groupMessages.map((msg) => {
+                          if (msg.kind === 'system') {
+                            return (
+                              <div key={msg.id} className="flex justify-center py-1">
+                                <span className="text-[11px] text-slate-500 bg-slate-100 px-3 py-1 rounded-full text-center">
+                                  {msg.text}
+                                </span>
+                              </div>
+                            );
+                          }
+
+                          const isMine = msg.fromMemberId === member.id;
+                          const isSending = msg.localStatus === 'sending';
+                          const isFailed = msg.localStatus === 'failed';
+
                           return (
                             <div
-                              key={t.partner.id}
-                              onClick={() => void openPartnerConversation(t.partner)}
-                              role="button"
-                              tabIndex={0}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  void openPartnerConversation(t.partner);
-                                }
-                              }}
-                              className="w-full px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 hover:bg-amber-50/40 transition-colors cursor-pointer"
+                              key={msg.id}
+                              className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                             >
-                              <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                                {t.partner.photoVisible && t.partner.photoUrl ? (
-                                  <ResilientImage
-                                    src={t.partner.photoUrl}
-                                    alt={t.partner.name}
-                                    className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
-                                  />
-                                ) : (
-                                  <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-800 font-bold text-sm flex items-center justify-center shrink-0">
-                                    {getInitials(t.partner.name)}
-                                  </div>
-                                )}
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <p className="text-sm font-bold text-slate-900 truncate">
-                                      {t.partner.name}
-                                    </p>
-                                    {isIncomingPending ? (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                                        নতুন রিকোয়েস্ট
-                                      </span>
-                                    ) : isOutgoingPending ? (
-                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
-                                        অপেক্ষমাণ
-                                      </span>
-                                    ) : isRejected ? (
-                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-700">
-                                        রিজেক্ট করা হয়েছে
-                                      </span>
+                              {!isMine ? (
+                                <div className="flex items-center gap-1.5 mb-1 px-1">
+                                  {msg.fromPhotoUrl ? (
+                                    <ResilientImage
+                                      src={msg.fromPhotoUrl}
+                                      alt={msg.fromName}
+                                      className="w-5 h-5 rounded-full object-cover border border-slate-200"
+                                    />
+                                  ) : (
+                                    <span className="w-5 h-5 rounded-full bg-indigo-100 text-indigo-700 text-[9px] font-bold flex items-center justify-center">
+                                      {getInitials(msg.fromName)}
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] font-semibold text-slate-600">
+                                    {msg.fromName}
+                                  </span>
+                                </div>
+                              ) : null}
+
+                              <div
+                                className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
+                                  isMine
+                                    ? isFailed
+                                      ? 'bg-red-600 text-white rounded-br-sm'
+                                      : 'bg-indigo-600 text-white rounded-br-sm'
+                                    : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-2xs'
+                                }`}
+                              >
+                                {msg.kind === 'image' && msg.imageUrl ? (
+                                  <div className="space-y-1.5">
+                                    <img
+                                      src={msg.imageUrl}
+                                      alt="গ্রুপ ছবি"
+                                      onClick={() => setPreviewImageModal(msg.imageUrl || null)}
+                                      className="max-h-60 w-auto rounded-xl object-cover cursor-pointer border border-black/10"
+                                    />
+                                    {msg.text && msg.text !== '📷 ছবি পাঠিয়েছেন' ? (
+                                      <p className="pt-0.5">{msg.text}</p>
                                     ) : null}
                                   </div>
-                                  <p className="text-xs text-slate-600 truncate">
-                                    {t.lastSenderId === member.id ? 'আপনি: ' : ''}
-                                    {t.lastMessage}
-                                  </p>
-                                  <p className="text-[11px] text-slate-400 tabular-nums">
-                                    {t.partner.memberNo} · {formatBnTime(t.lastCreatedAt)}
-                                  </p>
-                                </div>
+                                ) : msg.kind === 'voice' && msg.audioUrl ? (
+                                  <div className="space-y-1">
+                                    <audio
+                                      controls
+                                      preload="metadata"
+                                      src={msg.audioUrl}
+                                      className="h-9 max-w-[220px] sm:max-w-[260px]"
+                                    />
+                                    <p
+                                      className={`text-[10px] tabular-nums ${
+                                        isMine ? 'text-indigo-100' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      ভয়েস মেসেজ
+                                      {typeof msg.audioDurationSec === 'number'
+                                        ? ` · ${formatAudioClockBn(msg.audioDurationSec)}`
+                                        : ''}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <span>{msg.text}</span>
+                                )}
+
+                                {isMine && isSending ? (
+                                  <span className="inline-flex items-center ml-2 align-bottom float-right mt-1">
+                                    <span
+                                      className="inline-block w-3 h-3 rounded-full border-[1.75px] border-white/90 border-t-transparent animate-spin"
+                                      aria-label="পাঠানো হচ্ছে"
+                                    />
+                                  </span>
+                                ) : isMine && isFailed ? (
+                                  <div className="mt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void dispatchOptimisticGroupMessage(
+                                          activeGroup.id,
+                                          {
+                                            kind:
+                                              msg.kind === 'image' || msg.kind === 'voice'
+                                                ? msg.kind
+                                                : 'text',
+                                            text: msg.text,
+                                            imageUrl: msg.imageUrl,
+                                            audioUrl: msg.audioUrl,
+                                            audioDurationSec: msg.audioDurationSec,
+                                          },
+                                          msg.id,
+                                        )
+                                      }
+                                      className="text-[10px] font-bold underline text-white/95 cursor-pointer"
+                                    >
+                                      আবার পাঠান
+                                    </button>
+                                  </div>
+                                ) : null}
                               </div>
 
-                              {isIncomingPending ? (
-                                <div
-                                  className="flex items-center gap-2 shrink-0"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <button
-                                    type="button"
-                                    disabled={requestActionBusy}
-                                    onClick={() => void handleDmRequestAction(t.partner.id, 'accept')}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-60 cursor-pointer"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>এক্সেপ্ট</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={requestActionBusy}
-                                    onClick={() => void handleDmRequestAction(t.partner.id, 'reject')}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg disabled:opacity-60 cursor-pointer"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                    <span>রিজেক্ট</span>
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="text-xs font-semibold text-blue-700 shrink-0">
-                                  খুলুন →
-                                </span>
-                              )}
+                              <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
+                                {formatBnTime(msg.createdAt)}
+                              </span>
                             </div>
                           );
                         })
                       )}
                     </div>
-                  </div>
-                </div>
-              ) : (
-                /* VIEW 2: FULL-WIDTH MESSENGER CONVERSATION SCREEN WITH TOP BACK BUTTON & AUDIO CALL */
-                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col shadow-xs min-h-[480px] max-h-[640px]">
-                  {/* Messenger Conversation Top Bar */}
-                  <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 bg-slate-50/90 flex items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActivePartner(null);
-                          setConversationMessages([]);
-                          setDmText('');
-                        }}
-                        aria-label="ইনবক্স তালিকায় ফিরে যান"
-                        className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-bold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
-                      >
-                        <ArrowLeft className="w-4 h-4" />
-                        <span>ব্যাক</span>
-                      </button>
 
-                      {activePartner.photoVisible && activePartner.photoUrl ? (
-                        <ResilientImage
-                          src={activePartner.photoUrl}
-                          alt={activePartner.name}
-                          className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
-                          {getInitials(activePartner.name)}
+                    {/* Group Composer */}
+                    <div className="border-t border-slate-200 bg-white">
+                      {recordingTarget === 'group' ? (
+                        <div className="p-3 flex items-center justify-between gap-2 bg-rose-50/90">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                            <span className="text-xs sm:text-sm font-bold text-rose-900 tabular-nums">
+                              রেকর্ড হচ্ছে... {formatAudioClockBn(recordingSec)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={cancelVoiceRecording}
+                              className="px-3 py-2 min-h-[38px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-full hover:bg-slate-100 cursor-pointer"
+                            >
+                              বাতিল
+                            </button>
+                            <button
+                              type="button"
+                              onClick={finishAndSendVoiceRecording}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-full cursor-pointer"
+                            >
+                              <Square className="w-3 h-3 fill-current" />
+                              <span>ভয়েস পাঠান</span>
+                            </button>
+                          </div>
                         </div>
+                      ) : (
+                        <form onSubmit={handleSendGroupMessage} className="p-3 flex items-center gap-1.5 sm:gap-2">
+                          <button
+                            type="button"
+                            disabled={dmImageBusy}
+                            onClick={() => composerImageInputRef.current?.click()}
+                            title="ছবি পাঠান"
+                            aria-label="ছবি পাঠান"
+                            className="w-10 h-10 rounded-full flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-indigo-700 shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {dmImageBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <ImageIcon className="w-5 h-5" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={voiceSending}
+                            onClick={() => void startVoiceRecording('group')}
+                            title="ভয়েস মেসেজ রেকর্ড করুন"
+                            aria-label="ভয়েস মেসেজ রেকর্ড করুন"
+                            className="w-10 h-10 rounded-full flex items-center justify-center text-slate-600 hover:bg-rose-50 hover:text-rose-600 shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {voiceSending ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Mic className="w-5 h-5" />
+                            )}
+                          </button>
+
+                          <input
+                            type="text"
+                            maxLength={1500}
+                            value={groupMsgText}
+                            onChange={(e) => setGroupMsgText(e.target.value)}
+                            placeholder={`${activeGroup.name}-এ মেসেজ লিখুন...`}
+                            className="flex-1 min-w-0 px-3.5 py-2.5 min-h-[42px] text-sm border border-slate-300 rounded-full focus:border-indigo-700 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!groupMsgText.trim()}
+                            className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full disabled:opacity-50 shrink-0 cursor-pointer"
+                          >
+                            {groupMsgSending ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            <span className="hidden sm:inline">পাঠান</span>
+                          </button>
+                        </form>
                       )}
-
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900 truncate">
-                          {activePartner.name}
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate tabular-nums">
-                          {activePartner.memberNo}
-                          {conversationState.requestStatus === 'accepted'
-                            ? ' · যুক্ত আছেন'
-                            : conversationState.requestStatus === 'pending'
-                              ? ' · মেসেজ রিকোয়েস্ট'
-                              : conversationState.requestStatus === 'rejected'
-                                ? ' · রিজেক্ট করা হয়েছে'
-                                : activePartner.area
-                                  ? ` · ${activePartner.area}`
-                                  : ''}
-                        </p>
-                      </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {conversationState.canCall ? (
+                  </div>
+                ) : activePartner ? (
+                  /* VIEW 2A: FULL-WIDTH MESSENGER DM CONVERSATION SCREEN */
+                  <div className="rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col shadow-xs min-h-[480px] max-h-[650px]">
+                    {/* Messenger Conversation Top Bar */}
+                    <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 bg-slate-50/90 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <button
                           type="button"
-                          onClick={() => startMemberAudioCall(activePartner)}
-                          aria-label={`${activePartner.name}-কে অডিও কল দিন`}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs cursor-pointer"
+                          onClick={() => {
+                            cancelVoiceRecording();
+                            setActivePartner(null);
+                            setConversationMessages([]);
+                            setDmText('');
+                          }}
+                          aria-label="ইনবক্স তালিকায় ফিরে যান"
+                          className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-bold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
                         >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>অডিও কল</span>
+                          <ArrowLeft className="w-4 h-4" />
+                          <span>ব্যাক</span>
                         </button>
-                      ) : null}
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigate(`/member/${activePartner.username || activePartner.id}`)
-                        }
-                        className="px-2.5 py-2 min-h-[38px] text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
-                      >
-                        প্রোফাইল
-                      </button>
+                        {(() => {
+                          const live = presenceMap[activePartner.id];
+                          const mergedPartner = live
+                            ? { ...activePartner, isOnline: live.isOnline, lastSeenAt: live.lastSeenAt }
+                            : activePartner;
+                          const presence = formatPresenceStatus(mergedPartner);
+                          return (
+                            <>
+                              <div className="relative shrink-0">
+                                {mergedPartner.photoVisible && mergedPartner.photoUrl ? (
+                                  <ResilientImage
+                                    src={mergedPartner.photoUrl}
+                                    alt={mergedPartner.name}
+                                    className="w-10 h-10 rounded-full object-cover border border-slate-200"
+                                  />
+                                ) : (
+                                  <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center">
+                                    {getInitials(mergedPartner.name)}
+                                  </div>
+                                )}
+                                {presence.isOnline ? (
+                                  <span
+                                    className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                                    title="সক্রিয় আছেন"
+                                  />
+                                ) : null}
+                              </div>
+
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold text-slate-900 truncate">
+                                  {mergedPartner.name}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                                  {presence.isOnline ? (
+                                    <span className="text-emerald-600 font-semibold">সক্রিয় আছেন</span>
+                                  ) : presence.label ? (
+                                    <span>{presence.label}</span>
+                                  ) : (
+                                    <span>{mergedPartner.memberNo}</span>
+                                  )}
+                                  {conversationState.requestStatus === 'accepted'
+                                    ? ' · যুক্ত আছেন'
+                                    : conversationState.requestStatus === 'pending'
+                                      ? ' · মেসেজ রিকোয়েস্ট'
+                                      : conversationState.requestStatus === 'rejected'
+                                        ? ' · রিজেক্ট করা হয়েছে'
+                                        : mergedPartner.area
+                                          ? ` · ${mergedPartner.area}`
+                                          : ''}
+                                </p>
+                              </div>
+                            </>
+                          );
+                        })()}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {conversationState.canCall ? (
+                          <button
+                            type="button"
+                            onClick={() => startMemberAudioCall(activePartner)}
+                            aria-label={`${activePartner.name}-কে অডিও কল দিন`}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs cursor-pointer"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">অডিও কল</span>
+                          </button>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate(`/member/${activePartner.username || activePartner.id}`)
+                          }
+                          className="px-2.5 py-2 min-h-[38px] text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                        >
+                          প্রোফাইল
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Chat Messages Feed */}
-                  <div
-                    ref={chatScrollRef}
-                    className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40"
-                  >
-                    {conversationLoading && conversationMessages.length === 0 ? (
-                      <div className="py-12 text-center text-xs text-slate-500">
-                        মেসেজ লোড হচ্ছে...
-                      </div>
-                    ) : conversationMessages.length === 0 ? (
-                      <div className="py-12 text-center text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-                        {activePartner.name}-কে আপনার প্রথম মেসেজ পাঠান। তিনি আপনার রিকোয়েস্ট এক্সেপ্ট করলে নিয়মিত চ্যাট ও অডিও কল করতে পারবেন।
-                      </div>
-                    ) : (
-                      conversationMessages.map((msg) => {
-                        const isMine = msg.fromMemberId === member.id;
+                    {/* Chat Messages Feed */}
+                    <div
+                      ref={chatScrollRef}
+                      className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40"
+                    >
+                      {conversationLoading && conversationMessages.length === 0 ? (
+                        <div className="py-12 text-center text-xs text-slate-500">
+                          মেসেজ লোড হচ্ছে...
+                        </div>
+                      ) : conversationMessages.length === 0 ? (
+                        <div className="py-12 text-center text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                          {activePartner.name}-কে আপনার প্রথম মেসেজ, ছবি বা ভয়েস পাঠান। তিনি রিকোয়েস্ট এক্সেপ্ট করলে নিয়মিত চ্যাট ও অডিও কল করতে পারবেন।
+                        </div>
+                      ) : (
+                        conversationMessages.map((msg) => {
+                          const isMine = msg.fromMemberId === member.id;
 
-                        if (msg.kind === 'call') {
-                          const isMissed = msg.callOutcome === 'missed';
-                          const durationWords =
-                            typeof msg.callDurationSec === 'number' && msg.callDurationSec > 0
-                              ? formatCallDurationWordsBn(msg.callDurationSec)
-                              : '';
+                          if (msg.kind === 'call') {
+                            const isMissed = msg.callOutcome === 'missed';
+                            const durationWords =
+                              typeof msg.callDurationSec === 'number' && msg.callDurationSec > 0
+                                ? formatCallDurationWordsBn(msg.callDurationSec)
+                                : '';
+                            return (
+                              <div
+                                key={msg.id}
+                                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                              >
+                                <div
+                                  className={`max-w-[85%] sm:max-w-[75%] rounded-2xl border px-3.5 py-2.5 flex items-center gap-3 shadow-2xs ${
+                                    isMissed
+                                      ? 'bg-rose-50/90 border-rose-200 text-rose-950'
+                                      : 'bg-white border-emerald-200 text-slate-900'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                                      isMissed
+                                        ? 'bg-rose-100 text-rose-600'
+                                        : 'bg-emerald-100 text-emerald-700'
+                                    }`}
+                                  >
+                                    {isMissed ? (
+                                      <PhoneMissed className="w-4 h-4" />
+                                    ) : (
+                                      <PhoneCall className="w-4 h-4" />
+                                    )}
+                                  </span>
+
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <p
+                                      className={`text-xs sm:text-sm font-bold leading-snug ${
+                                        isMissed ? 'text-rose-800' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {isMissed ? 'মিস কল' : 'অডিও কল'}
+                                    </p>
+                                    <p className="text-[11px] text-slate-600 leading-snug tabular-nums">
+                                      {isMissed
+                                        ? isMine
+                                          ? 'কলটি রিসিভ করা হয়নি'
+                                          : 'আপনি কলটি মিস করেছেন'
+                                        : durationWords
+                                          ? `কথা হয়েছে: ${durationWords}`
+                                          : msg.text}
+                                    </p>
+                                  </div>
+
+                                  {conversationState.canCall ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => startMemberAudioCall(activePartner)}
+                                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors ${
+                                        isMissed
+                                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                      }`}
+                                    >
+                                      {isMissed ? 'কল ব্যাক' : 'আবার কল'}
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
+                                  {formatBnTime(msg.createdAt)}
+                                </span>
+                              </div>
+                            );
+                          }
+
+                          const isSending = msg.localStatus === 'sending';
+                          const isFailed = msg.localStatus === 'failed';
+                          const isSeen = !msg.localStatus && Boolean(msg.readAt);
                           return (
                             <div
                               key={msg.id}
                               className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                             >
                               <div
-                                className={`max-w-[85%] sm:max-w-[75%] rounded-2xl border px-3.5 py-2.5 flex items-center gap-3 shadow-2xs ${
-                                  isMissed
-                                    ? 'bg-rose-50/90 border-rose-200 text-rose-950'
-                                    : 'bg-white border-emerald-200 text-slate-900'
+                                className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
+                                  isMine
+                                    ? isFailed
+                                      ? 'bg-red-600 text-white rounded-br-sm'
+                                      : 'bg-blue-700 text-white rounded-br-sm'
+                                    : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-2xs'
                                 }`}
                               >
-                                <span
-                                  className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                                    isMissed
-                                      ? 'bg-rose-100 text-rose-600'
-                                      : 'bg-emerald-100 text-emerald-700'
-                                  }`}
-                                >
-                                  {isMissed ? (
-                                    <PhoneMissed className="w-4 h-4" />
-                                  ) : (
-                                    <PhoneCall className="w-4 h-4" />
-                                  )}
-                                </span>
+                                {msg.kind === 'image' && msg.imageUrl ? (
+                                  <div className="space-y-1.5">
+                                    <img
+                                      src={msg.imageUrl}
+                                      alt="ইনবক্স ছবি"
+                                      onClick={() => setPreviewImageModal(msg.imageUrl || null)}
+                                      className="max-h-60 w-auto rounded-xl object-cover cursor-pointer border border-black/10"
+                                    />
+                                    {msg.text && msg.text !== '📷 ছবি পাঠিয়েছেন' ? (
+                                      <p className="pt-0.5">{msg.text}</p>
+                                    ) : null}
+                                  </div>
+                                ) : msg.kind === 'voice' && msg.audioUrl ? (
+                                  <div className="space-y-1">
+                                    <audio
+                                      controls
+                                      preload="metadata"
+                                      src={msg.audioUrl}
+                                      className="h-9 max-w-[220px] sm:max-w-[260px]"
+                                    />
+                                    <p
+                                      className={`text-[10px] tabular-nums ${
+                                        isMine ? 'text-blue-100' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      ভয়েস মেসেজ
+                                      {typeof msg.audioDurationSec === 'number'
+                                        ? ` · ${formatAudioClockBn(msg.audioDurationSec)}`
+                                        : ''}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <span>{msg.text}</span>
+                                )}
 
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  <p
-                                    className={`text-xs sm:text-sm font-bold leading-snug ${
-                                      isMissed ? 'text-rose-800' : 'text-slate-900'
-                                    }`}
-                                  >
-                                    {isMissed ? 'মিস কল' : 'অডিও কল'}
-                                  </p>
-                                  <p className="text-[11px] text-slate-600 leading-snug tabular-nums">
-                                    {isMissed
-                                      ? isMine
-                                        ? 'কলটি রিসিভ করা হয়নি'
-                                        : 'আপনি কলটি মিস করেছেন'
-                                      : durationWords
-                                        ? `কথা হয়েছে: ${durationWords}`
-                                        : msg.text}
-                                  </p>
-                                </div>
-
-                                {conversationState.canCall ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => startMemberAudioCall(activePartner)}
-                                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors ${
-                                      isMissed
-                                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
-                                    }`}
-                                  >
-                                    {isMissed ? 'কল ব্যাক' : 'আবার কল'}
-                                  </button>
+                                {isMine ? (
+                                  <span className="inline-flex items-center gap-1 ml-2 align-bottom float-right mt-1">
+                                    {isSending ? (
+                                      <span
+                                        className="inline-block w-3 h-3 rounded-full border-[1.75px] border-white/90 border-t-transparent animate-spin"
+                                        aria-label="মেসেজ যাচ্ছে"
+                                        title="মেসেজ যাচ্ছে..."
+                                      />
+                                    ) : isFailed ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void dispatchOptimisticDm(
+                                            activePartner.id,
+                                            msg.text,
+                                            msg.id,
+                                            {
+                                              kind:
+                                                msg.kind === 'image' || msg.kind === 'voice'
+                                                  ? msg.kind
+                                                  : 'text',
+                                              imageUrl: msg.imageUrl,
+                                              audioUrl: msg.audioUrl,
+                                              audioDurationSec: msg.audioDurationSec,
+                                            },
+                                          )
+                                        }
+                                        className="text-[10px] font-bold underline text-white/95 cursor-pointer"
+                                      >
+                                        আবার পাঠান
+                                      </button>
+                                    ) : isSeen ? (
+                                      <CheckCheck
+                                        className="w-3.5 h-3.5 text-emerald-300"
+                                        aria-label="সিন হয়েছে"
+                                      />
+                                    ) : (
+                                      <CheckCheck
+                                        className="w-3.5 h-3.5 text-white/75"
+                                        aria-label="পাঠানো হয়েছে"
+                                      />
+                                    )}
+                                  </span>
                                 ) : null}
                               </div>
-                              <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
-                                {formatBnTime(msg.createdAt)}
+                              <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums flex items-center gap-1">
+                                <span>{formatBnTime(msg.createdAt)}</span>
+                                {isMine && isSending ? (
+                                  <span className="text-blue-600 font-medium">· যাচ্ছে...</span>
+                                ) : isMine && isFailed ? (
+                                  <span className="text-red-600 font-semibold">· পাঠানো যায়নি</span>
+                                ) : isMine && isSeen ? (
+                                  <span className="text-emerald-600 font-semibold">· সিন</span>
+                                ) : null}
                               </span>
                             </div>
                           );
-                        }
+                        })
+                      )}
+                    </div>
 
-                        const isSending = msg.localStatus === 'sending';
-                        const isFailed = msg.localStatus === 'failed';
-                        const isSeen = !msg.localStatus && Boolean(msg.readAt);
-                        return (
-                          <div
-                            key={msg.id}
-                            className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                    {/* Bottom Bar: Accept/Reject Request OR Locked Notice OR Messenger Composer */}
+                    {conversationState.requestStatus === 'pending' &&
+                    conversationState.recipientId === member.id ? (
+                      <div className="p-4 border-t border-amber-200 bg-amber-50/90 space-y-3">
+                        <p className="text-xs sm:text-sm font-semibold text-amber-950 text-center">
+                          {activePartner.name} আপনাকে একটি মেসেজ রিকোয়েস্ট পাঠিয়েছেন। কথোপকথন ও অডিও কল চালু করতে এক্সেপ্ট করুন।
+                        </p>
+                        <div className="flex items-center justify-center gap-3">
+                          <button
+                            type="button"
+                            disabled={requestActionBusy}
+                            onClick={() => void handleDmRequestAction(activePartner.id, 'reject')}
+                            className="flex-1 max-w-[160px] inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] text-xs font-semibold text-red-700 bg-white border border-red-300 hover:bg-red-50 rounded-xl disabled:opacity-60 cursor-pointer"
                           >
-                            <div
-                              className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
-                                isMine
-                                  ? isFailed
-                                    ? 'bg-red-600 text-white rounded-br-sm'
-                                    : 'bg-blue-700 text-white rounded-br-sm'
-                                  : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-2xs'
-                              }`}
-                            >
-                              <span>{msg.text}</span>
-                              {isMine ? (
-                                <span className="inline-flex items-center gap-1 ml-2 align-bottom float-right mt-1">
-                                  {isSending ? (
-                                    <span
-                                      className="inline-block w-3 h-3 rounded-full border-[1.75px] border-white/90 border-t-transparent animate-spin"
-                                      aria-label="মেসেজ যাচ্ছে"
-                                      title="মেসেজ যাচ্ছে..."
-                                    />
-                                  ) : isFailed ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void dispatchOptimisticDm(activePartner.id, msg.text, msg.id)
-                                      }
-                                      className="text-[10px] font-bold underline text-white/95 cursor-pointer"
-                                    >
-                                      আবার পাঠান
-                                    </button>
-                                  ) : isSeen ? (
-                                    <CheckCheck
-                                      className="w-3.5 h-3.5 text-emerald-300"
-                                      aria-label="সিন হয়েছে"
-                                    />
-                                  ) : (
-                                    <CheckCheck
-                                      className="w-3.5 h-3.5 text-white/75"
-                                      aria-label="পাঠানো হয়েছে"
-                                    />
-                                  )}
-                                </span>
-                              ) : null}
-                            </div>
-                            <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums flex items-center gap-1">
-                              <span>{formatBnTime(msg.createdAt)}</span>
-                              {isMine && isSending ? (
-                                <span className="text-blue-600 font-medium">· যাচ্ছে...</span>
-                              ) : isMine && isFailed ? (
-                                <span className="text-red-600 font-semibold">· পাঠানো যায়নি</span>
-                              ) : isMine && isSeen ? (
-                                <span className="text-emerald-600 font-semibold">· সিন</span>
-                              ) : null}
-                            </span>
+                            <X className="w-4 h-4" />
+                            <span>রিজেক্ট করুন</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={requestActionBusy}
+                            onClick={() => void handleDmRequestAction(activePartner.id, 'accept')}
+                            className="flex-1 max-w-[180px] inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl disabled:opacity-60 cursor-pointer"
+                          >
+                            <Check className="w-4 h-4" />
+                            <span>এক্সেপ্ট করুন</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : conversationState.requestStatus === 'rejected' ? (
+                      <div className="p-4 border-t border-red-200 bg-red-50/80 text-center text-xs sm:text-sm font-medium text-red-800">
+                        এই মেসেজ রিকোয়েস্টটি রিজেক্ট করা হয়েছে — তাই আর কথোপকথন বা অডিও কল করা যাবে না।
+                      </div>
+                    ) : (
+                      <div className="border-t border-slate-200 bg-white">
+                        {conversationState.requestStatus === 'none' ? (
+                          <div className="px-4 py-2 bg-blue-50/70 border-b border-blue-100 text-[11px] text-blue-800">
+                            প্রথম মেসেজটি {activePartner.name}-এর “মেসেজ রিকোয়েস্ট”-এ যাবে; তিনি এক্সেপ্ট করলে অডিও কলও করতে পারবেন।
                           </div>
-                        );
-                      })
+                        ) : conversationState.requestStatus === 'pending' &&
+                          conversationState.initiatorId === member.id ? (
+                          <div className="px-4 py-2 bg-amber-50/70 border-b border-amber-100 text-[11px] text-amber-900">
+                            মেসেজ রিকোয়েস্ট পাঠানো হয়েছে — {activePartner.name} এক্সেপ্ট করলে অডিও কল করতে পারবেন।
+                          </div>
+                        ) : null}
+
+                        {recordingTarget === 'dm' ? (
+                          <div className="p-3 flex items-center justify-between gap-2 bg-rose-50/90">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                              <span className="text-xs sm:text-sm font-bold text-rose-900 tabular-nums">
+                                রেকর্ড হচ্ছে... {formatAudioClockBn(recordingSec)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={cancelVoiceRecording}
+                                className="px-3 py-2 min-h-[38px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-full hover:bg-slate-100 cursor-pointer"
+                              >
+                                বাতিল
+                              </button>
+                              <button
+                                type="button"
+                                onClick={finishAndSendVoiceRecording}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-full cursor-pointer"
+                              >
+                                <Square className="w-3 h-3 fill-current" />
+                                <span>ভয়েস পাঠান</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <form onSubmit={handleSendDm} className="p-3 flex items-center gap-1.5 sm:gap-2">
+                            <button
+                              type="button"
+                              disabled={dmImageBusy}
+                              onClick={() => composerImageInputRef.current?.click()}
+                              title="ছবি পাঠান"
+                              aria-label="ছবি পাঠান"
+                              className="w-10 h-10 rounded-full flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-blue-700 shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              {dmImageBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <ImageIcon className="w-5 h-5" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={voiceSending}
+                              onClick={() => void startVoiceRecording('dm')}
+                              title="ভয়েস মেসেজ রেকর্ড করুন"
+                              aria-label="ভয়েস মেসেজ রেকর্ড করুন"
+                              className="w-10 h-10 rounded-full flex items-center justify-center text-slate-600 hover:bg-rose-50 hover:text-rose-600 shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              {voiceSending ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Mic className="w-5 h-5" />
+                              )}
+                            </button>
+
+                            <input
+                              type="text"
+                              maxLength={1500}
+                              value={dmText}
+                              onChange={(e) => setDmText(e.target.value)}
+                              placeholder={`${activePartner.name}-কে মেসেজ লিখুন...`}
+                              className="flex-1 min-w-0 px-3.5 py-2.5 min-h-[42px] text-sm border border-slate-300 rounded-full focus:border-blue-700 focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!dmText.trim()}
+                              className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-full disabled:opacity-50 shrink-0 cursor-pointer"
+                            >
+                              {dmSending ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5" />
+                              )}
+                              <span className="hidden sm:inline">পাঠান</span>
+                            </button>
+                          </form>
+                        )}
+                      </div>
                     )}
                   </div>
+                ) : null}
+              </>
+            ) : null}
 
-                  {/* Bottom Bar: Accept/Reject Request OR Locked Notice OR Messenger Composer */}
-                  {conversationState.requestStatus === 'pending' &&
-                  conversationState.recipientId === member.id ? (
-                    <div className="p-4 border-t border-amber-200 bg-amber-50/90 space-y-3">
-                      <p className="text-xs sm:text-sm font-semibold text-amber-950 text-center">
-                        {activePartner.name} আপনাকে একটি মেসেজ রিকোয়েস্ট পাঠিয়েছেন। কথোপকথন ও অডিও কল চালু করতে এক্সেপ্ট করুন।
+            {/* 1B. INVITE & REFERRAL LINK WORKSPACE */}
+            {activeSection === 'invite' ? (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5 shadow-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                        আপনার ব্যক্তিগত ইনভাইট লিংক
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 max-w-2xl leading-relaxed">
+                        এই লিংক বন্ধুদের সাথে শেয়ার করুন। লিংকটি ব্যবহার করে কেউ বায়োডাটা জমা দিয়ে সদস্য হলে স্বয়ংক্রিয়ভাবে আপনার রেফারেন্স হিসেবে যুক্ত হবে এবং রেফারেন্স র‍্যাংকিংয়ে আপনার অবস্থান দেখাবে।
                       </p>
-                      <div className="flex items-center justify-center gap-3">
-                        <button
-                          type="button"
-                          disabled={requestActionBusy}
-                          onClick={() => void handleDmRequestAction(activePartner.id, 'reject')}
-                          className="flex-1 max-w-[160px] inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] text-xs font-semibold text-red-700 bg-white border border-red-300 hover:bg-red-50 rounded-xl disabled:opacity-60 cursor-pointer"
-                        >
-                          <X className="w-4 h-4" />
-                          <span>রিজেক্ট করুন</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={requestActionBusy}
-                          onClick={() => void handleDmRequestAction(activePartner.id, 'accept')}
-                          className="flex-1 max-w-[180px] inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl disabled:opacity-60 cursor-pointer"
-                        >
-                          <Check className="w-4 h-4" />
-                          <span>এক্সেপ্ট করুন</span>
-                        </button>
-                      </div>
                     </div>
-                  ) : conversationState.requestStatus === 'rejected' ? (
-                    <div className="p-4 border-t border-red-200 bg-red-50/80 text-center text-xs sm:text-sm font-medium text-red-800">
-                      এই মেসেজ রিকোয়েস্টটি রিজেক্ট করা হয়েছে — তাই আর কথোপকথন বা অডিও কল করা যাবে না।
+                    <button
+                      type="button"
+                      onClick={() => navigate('/referral-ranking')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg whitespace-nowrap cursor-pointer"
+                    >
+                      <Trophy className="w-3.5 h-3.5" />
+                      <span>রেফারেন্স র‍্যাংকিং দেখুন</span>
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-col sm:flex-row sm:items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={memberInviteUrl}
+                      onFocus={(e) => e.currentTarget.select()}
+                      aria-label="আপনার ইনভাইট লিংক"
+                      className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-mono text-slate-800 px-2 py-1 focus:outline-none"
+                    />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(memberInviteUrl);
+                            setInviteCopied(true);
+                            showToast('ইনভাইট লিংক কপি হয়েছে!');
+                            window.setTimeout(() => setInviteCopied(false), 2400);
+                          } catch {
+                            showToast('লিংক কপি করা যায়নি', 'error');
+                          }
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+                          inviteCopied
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-blue-700 hover:bg-blue-800 text-white'
+                        }`}
+                      >
+                        {inviteCopied ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{inviteCopied ? 'কপি হয়েছে' : 'লিংক কপি করুন'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShareModalData({
+                            title: `চিরকুমার সংঘ বাংলাদেশ-এ যোগ দিন (${member.name}-এর ইনভাইট)`,
+                            summary: `${member.name} (${member.memberNo}) আপনাকে চিরকুমার সংঘ বাংলাদেশে যোগ দিতে আমন্ত্রণ জানিয়েছেন।`,
+                            url: memberInviteUrl,
+                          })
+                        }
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>শেয়ার</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <p className="text-[11px] text-slate-500 font-medium">আপনার রেফারেন্স কোড</p>
+                      <p className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
+                        {member.memberNo}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <p className="text-[11px] text-slate-500 font-medium">আপনার মাধ্যমে যুক্ত সদস্য</p>
+                      <p className="text-base font-bold text-blue-700 tabular-nums mt-0.5">
+                        {toBnDigits(myReferralStats.referredMembers.length)} জন
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                      <p className="text-[11px] text-slate-500 font-medium">বর্তমান র‍্যাংকিং অবস্থান</p>
+                      <p className="text-base font-bold text-emerald-700 tabular-nums mt-0.5">
+                        {myReferralStats.rank
+                          ? `#${toBnDigits(myReferralStats.rank)} (মোট ${toBnDigits(myReferralStats.totalActiveReferrers)} জনে)`
+                          : 'এখনো কোনো রেফার নেই'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Referred Members List */}
+                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+                  <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-slate-900">
+                      আপনার ইনভাইটে যুক্ত সদস্যবৃন্দ ({toBnDigits(myReferralStats.referredMembers.length)} জন)
+                    </h4>
+                    <span className="text-xs text-slate-500">সর্বশেষ যুক্ত তালিকা</span>
+                  </div>
+
+                  {myReferralStats.referredMembers.length === 0 ? (
+                    <div className="p-8 text-center space-y-2">
+                      <Gift className="w-9 h-9 text-slate-300 mx-auto" />
+                      <p className="text-sm font-semibold text-slate-800">
+                        এখনো কেউ আপনার লিংক ব্যবহার করে যোগ দেয়নি
+                      </p>
+                      <p className="text-xs text-slate-500 max-w-md mx-auto">
+                        উপরের ইনভাইট লিংকটি কপি করে মেসেঞ্জার, হোয়াটসঅ্যাপ বা ফেসবুকে বন্ধুদের সাথে শেয়ার করুন।
+                      </p>
                     </div>
                   ) : (
-                    <div className="border-t border-slate-200 bg-white">
-                      {conversationState.requestStatus === 'none' ? (
-                        <div className="px-4 py-2 bg-blue-50/70 border-b border-blue-100 text-[11px] text-blue-800">
-                          প্রথম মেসেজটি {activePartner.name}-এর “মেসেজ রিকোয়েস্ট”-এ যাবে; তিনি এক্সেপ্ট করলে অডিও কলও করতে পারবেন।
-                        </div>
-                      ) : conversationState.requestStatus === 'pending' &&
-                        conversationState.initiatorId === member.id ? (
-                        <div className="px-4 py-2 bg-amber-50/70 border-b border-amber-100 text-[11px] text-amber-900">
-                          মেসেজ রিকোয়েস্ট পাঠানো হয়েছে — {activePartner.name} এক্সেপ্ট করলে অডিও কল করতে পারবেন।
-                        </div>
-                      ) : null}
-
-                      <form onSubmit={handleSendDm} className="p-3 flex items-center gap-2">
-                        <input
-                          type="text"
-                          maxLength={1500}
-                          value={dmText}
-                          onChange={(e) => setDmText(e.target.value)}
-                          placeholder={`${activePartner.name}-কে মেসেজ লিখুন...`}
-                          className="flex-1 px-3.5 py-2.5 min-h-[42px] text-sm border border-slate-300 rounded-full focus:border-blue-700 focus:outline-none"
-                        />
+                    <div className="divide-y divide-slate-100">
+                      {myReferralStats.referredMembers.map((rm) => (
                         <button
-                          type="submit"
-                          disabled={!dmText.trim()}
-                          className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-full disabled:opacity-50 shrink-0 cursor-pointer"
+                          key={rm.id}
+                          type="button"
+                          onClick={() => navigate(`/member/${rm.username || rm.id}`)}
+                          className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors cursor-pointer"
                         >
-                          {dmSending ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3.5 h-3.5" />
-                          )}
-                          <span>পাঠান</span>
+                          <div className="flex items-center gap-3 min-w-0">
+                            {rm.photoVisible && rm.photoUrl ? (
+                              <ResilientImage
+                                src={rm.photoUrl}
+                                alt={rm.name}
+                                className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center shrink-0">
+                                {getInitials(rm.name)}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-slate-900 truncate">{rm.name}</p>
+                              <p className="text-xs text-slate-500 truncate tabular-nums">
+                                {rm.memberNo} · {rm.area} · যোগদান: {formatBnDate(rm.joinedAt)}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-xs font-semibold text-blue-700 shrink-0">
+                            প্রোফাইল →
+                          </span>
                         </button>
-                      </form>
+                      ))}
                     </div>
                   )}
                 </div>
-              )}
-              </>
+              </div>
             ) : null}
 
             {/* 2. LETTERS ("চিঠি ও উত্তর") WORKSPACE */}
@@ -3040,6 +4474,435 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         <Suspense fallback={null}>
           <DigitalIdCardModal member={member} onClose={() => setIdCardOpen(false)} />
         </Suspense>
+      ) : null}
+
+      {/* Create Messenger Group Modal */}
+      {createGroupOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-group-title"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 no-print"
+          onClick={() => setCreateGroupOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-xl max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="create-group-title" className="text-lg font-bold text-slate-900">
+                  নতুন মেসেঞ্জার গ্রুপ খুলুন
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  গ্রুপের নাম লিখুন এবং একাধিক সদস্য নির্বাচন করুন।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateGroupOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateGroup} className="space-y-3.5 flex-1 flex flex-col min-h-0">
+              <div>
+                <label
+                  htmlFor="new-group-name"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  গ্রুপের নাম *
+                </label>
+                <input
+                  id="new-group-name"
+                  type="text"
+                  maxLength={80}
+                  required
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  placeholder="যেমন: চিরকুমার আড্ডা দল বা ঢাকা শাখা"
+                  className="w-full px-3.5 py-2.5 min-h-[42px] text-sm border border-slate-300 rounded-lg focus:border-indigo-700 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-2 flex-1 flex flex-col min-h-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700">
+                    সদস্য নির্বাচন করুন ({toBnDigits(newGroupSelectedIds.length)} জন নির্বাচিত)
+                  </span>
+                  {newGroupSelectedIds.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setNewGroupSelectedIds([])}
+                      className="text-[11px] font-semibold text-red-600 hover:underline cursor-pointer"
+                    >
+                      সব বাতিল
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={newGroupSearch}
+                    onChange={(e) => setNewGroupSearch(e.target.value)}
+                    placeholder="সদস্যের নাম, নং বা এলাকা দিয়ে খুঁজুন..."
+                    className="w-full pl-9 pr-3 py-2 min-h-[38px] text-xs sm:text-sm border border-slate-300 rounded-lg focus:border-indigo-700 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex-1 min-h-[180px] max-h-[260px] overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                  {state.members
+                    .filter((m) => {
+                      if (m.id === member.id) return false;
+                      const q = newGroupSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        m.name.toLowerCase().includes(q) ||
+                        m.memberNo.toLowerCase().includes(q) ||
+                        m.area.toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 80)
+                    .map((m) => {
+                      const checked = newGroupSelectedIds.includes(m.id);
+                      return (
+                        <label
+                          key={m.id}
+                          className={`px-3 py-2.5 flex items-center gap-3 cursor-pointer hover:bg-slate-50 ${
+                            checked ? 'bg-indigo-50/60' : ''
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewGroupSelectedIds((prev) =>
+                                prev.includes(m.id)
+                                  ? prev.filter((id) => id !== m.id)
+                                  : [...prev, m.id],
+                              )
+                            }
+                            className="accent-indigo-600 w-4 h-4 shrink-0"
+                          />
+                          {m.photoVisible && m.photoUrl ? (
+                            <ResilientImage
+                              src={m.photoUrl}
+                              alt={m.name}
+                              className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold text-[11px] flex items-center justify-center shrink-0">
+                              {getInitials(m.name)}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-slate-900 truncate">{m.name}</p>
+                            <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                              {m.memberNo} · {m.area}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateGroupOpen(false)}
+                  className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingGroup || newGroupSelectedIds.length === 0 || !newGroupName.trim()}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {creatingGroup ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                  <span>{creatingGroup ? 'তৈরি হচ্ছে...' : 'গ্রুপ তৈরি করুন'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Group Info & Management Modal */}
+      {groupInfoOpen && activeGroup ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="group-info-title"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 no-print"
+          onClick={() => setGroupInfoOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-5 sm:p-6 space-y-5 shadow-xl max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="group-info-title" className="text-lg font-bold text-slate-900">
+                  গ্রুপের তথ্য ও সদস্যবৃন্দ
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  মোট সদস্য: {toBnDigits(activeGroup.memberIds.length)} জন
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGroupInfoOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Rename Group */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (groupRenameInput.trim() && groupRenameInput.trim() !== activeGroup.name) {
+                  void handleManageGroup({ action: 'rename', name: groupRenameInput.trim() });
+                }
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                maxLength={80}
+                value={groupRenameInput}
+                onChange={(e) => setGroupRenameInput(e.target.value)}
+                aria-label="গ্রুপের নাম পরিবর্তন"
+                className="flex-1 px-3 py-2 min-h-[40px] text-sm border border-slate-300 rounded-lg focus:border-indigo-700 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={
+                  groupManageBusy ||
+                  !groupRenameInput.trim() ||
+                  groupRenameInput.trim() === activeGroup.name
+                }
+                className="px-3.5 py-2 min-h-[40px] text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                নাম বদলান
+              </button>
+            </form>
+
+            {/* Add New Member to Group */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">নতুন সদস্য যুক্ত করুন</p>
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={groupAddMemberSearch}
+                  onChange={(e) => setGroupAddMemberSearch(e.target.value)}
+                  placeholder="যুক্ত করতে নাম বা সদস্য নং লিখুন..."
+                  className="w-full pl-9 pr-3 py-2 min-h-[38px] text-xs sm:text-sm border border-slate-300 rounded-lg focus:border-indigo-700 focus:outline-none"
+                />
+              </div>
+              {groupAddMemberSearch.trim() ? (
+                <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                  {state.members
+                    .filter((m) => {
+                      if (activeGroup.memberIds.includes(m.id)) return false;
+                      const q = groupAddMemberSearch.trim().toLowerCase();
+                      return (
+                        m.name.toLowerCase().includes(q) ||
+                        m.memberNo.toLowerCase().includes(q) ||
+                        m.area.toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 8)
+                    .map((cand) => (
+                      <div
+                        key={cand.id}
+                        className="px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/60"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">{cand.name}</p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {cand.memberNo} · {cand.area}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={groupManageBusy}
+                          onClick={() =>
+                            void handleManageGroup({ action: 'add', memberId: cand.id })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          <UserPlus className="w-3 h-3" />
+                          <span>যুক্ত করুন</span>
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Group Member List */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">গ্রুপের সদস্য তালিকা</p>
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                {activeGroup.members.map((gm) => {
+                  const live = presenceMap[gm.id];
+                  const presence = formatPresenceStatus(
+                    live ? { ...gm, isOnline: live.isOnline, lastSeenAt: live.lastSeenAt } : gm,
+                  );
+                  const isGrpAdmin =
+                    activeGroup.adminIds?.includes(gm.id) ||
+                    activeGroup.createdByMemberId === gm.id;
+                  const canIRemove =
+                    gm.id !== member.id &&
+                    (activeGroup.adminIds?.includes(member.id) ||
+                      activeGroup.createdByMemberId === member.id);
+                  return (
+                    <div key={gm.id} className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="relative shrink-0">
+                          {gm.photoVisible && gm.photoUrl ? (
+                            <ResilientImage
+                              src={gm.photoUrl}
+                              alt={gm.name}
+                              className="w-9 h-9 rounded-full object-cover border border-slate-200"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center">
+                              {getInitials(gm.name)}
+                            </div>
+                          )}
+                          {presence.isOnline ? (
+                            <span
+                              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                              title="সক্রিয় আছেন"
+                            />
+                          ) : null}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">
+                            {gm.name}
+                            {gm.id === member.id ? ' (আপনি)' : ''}
+                            {isGrpAdmin ? (
+                              <span className="text-indigo-700 font-semibold"> · এডমিন</span>
+                            ) : null}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                            {gm.memberNo}
+                            {presence.isOnline ? (
+                              <span className="text-emerald-600 font-semibold">
+                                {' · '}সক্রিয় আছেন
+                              </span>
+                            ) : presence.label ? (
+                              <span>{' · '}{presence.label}</span>
+                            ) : null}
+                          </p>
+                        </div>
+                      </div>
+
+                      {canIRemove ? (
+                        <button
+                          type="button"
+                          disabled={groupManageBusy}
+                          onClick={() =>
+                            void handleManageGroup({ action: 'remove', memberId: gm.id })
+                          }
+                          aria-label={`${gm.name}-কে বাদ দিন`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          <UserMinus className="w-3 h-3" />
+                          <span>বাদ দিন</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Leave Group Footer */}
+            <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2">
+              {confirmLeaveGroup ? (
+                <div className="flex items-center gap-2 w-full justify-between">
+                  <span className="text-xs font-semibold text-red-700">
+                    আপনি কি সত্যিই গ্রুপ ছাড়তে চান?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLeaveGroup(false)}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                    >
+                      না
+                    </button>
+                    <button
+                      type="button"
+                      disabled={groupManageBusy}
+                      onClick={() => void handleLeaveGroup()}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      হ্যাঁ, বের হব
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmLeaveGroup(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>গ্রুপ ছাড়ুন</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGroupInfoOpen(false)}
+                    className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                  >
+                    বন্ধ করুন
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Full-Screen Chat Image Lightbox Modal */}
+      {previewImageModal ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ছবি প্রিভিউ"
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 no-print"
+          onClick={() => setPreviewImageModal(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImageModal(null)}
+            aria-label="বন্ধ করুন"
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={previewImageModal}
+            alt="চ্যাট ছবি প্রিভিউ"
+            className="max-w-full max-h-[88vh] rounded-xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       ) : null}
 
       <ShareModal

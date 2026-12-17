@@ -23,6 +23,7 @@ const loadNotFoundPage = () => import('./pages/NotFoundPage');
 const loadAdminLoginPage = () => import('./pages/AdminLoginPage');
 const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
 const loadMemberDashboardPage = () => import('./pages/MemberDashboardPage');
+const loadReferralRankingPage = () => import('./pages/ReferralRankingPage');
 
 const MembersPage = lazy(() => loadMembersPage().then((m) => ({ default: m.MembersPage })));
 const MemberDetailPage = lazy(() =>
@@ -70,6 +71,9 @@ const AdminDashboardPage = lazy(() =>
 const MemberDashboardPage = lazy(() =>
   loadMemberDashboardPage().then((m) => ({ default: m.MemberDashboardPage })),
 );
+const ReferralRankingPage = lazy(() =>
+  loadReferralRankingPage().then((m) => ({ default: m.ReferralRankingPage })),
+);
 
 const prefetchedPaths = new Set<string>();
 
@@ -96,6 +100,7 @@ export function preloadRoute(rawPath: string) {
   else if (path === '/contact') void loadContactPage();
   else if (path === '/blood-search') void loadBloodSearchPage();
   else if (path === '/constitution') void loadConstitutionPage();
+  else if (path === '/referral-ranking') void loadReferralRankingPage();
   else if (path === '/admin/login') void loadAdminLoginPage();
   else if (path === '/admin') void loadAdminDashboardPage();
 }
@@ -180,6 +185,7 @@ function getTitleForPath(path: string): string {
   if (path === '/contact') return `যোগাযোগ — ${brand}`;
   if (path === '/blood-search') return `জরুরি রক্ত সন্ধান — ${brand}`;
   if (path === '/constitution') return `গঠনতন্ত্র — ${brand}`;
+  if (path === '/referral-ranking') return `রেফারেন্স মেম্বার র‍্যাংকিং — ${brand}`;
   if (path.startsWith('/admin')) return `এডমিন প্যানেল — ${brand}`;
   return brand;
 }
@@ -318,6 +324,7 @@ function AppRoutes() {
     if (path === '/contact') return <ContactPage />;
     if (path === '/blood-search') return <BloodSearchPage navigate={navigate} />;
     if (path === '/constitution') return <ConstitutionPage />;
+    if (path === '/referral-ranking') return <ReferralRankingPage navigate={navigate} />;
     if (path === '/admin/login') return <AdminLoginPage navigate={navigate} />;
     if (path === '/admin') return <AdminDashboardPage navigate={navigate} />;
     return <NotFoundPage navigate={navigate} />;

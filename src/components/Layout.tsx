@@ -18,6 +18,7 @@ import {
   Newspaper,
   Share2,
   ShieldCheck,
+  Trophy,
   UserCheck,
   UserPlus,
   Users,
@@ -87,6 +88,12 @@ const MENU_CARDS: MenuCardItem[] = [
   { label: 'বিজ্ঞপ্তি', subtitle: 'জরুরি বার্তা ও অ্যালার্ট', path: '/notifications', icon: Bell },
   { label: 'ডোনেট', subtitle: 'সামাজিক কাজে সহযোগিতা', path: '/donate', icon: HeartHandshake },
   { label: 'যোগাযোগ', subtitle: 'কার্যালয় ও সরাসরি বার্তা', path: '/contact', icon: Mail },
+  {
+    label: 'রেফারেন্স মেম্বার র‍্যাংকিং',
+    subtitle: 'ইনভাইট ও রেফার লিডারবোর্ড',
+    path: '/referral-ranking',
+    icon: Trophy,
+  },
   {
     label: 'সদস্য লগইন',
     subtitle: 'ড্যাশবোর্ড ও পাসওয়ার্ড',
@@ -441,6 +448,15 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                 <li>
                   <a href="/biodata" onClick={(e) => handleLinkClick(e, '/biodata')} className="hover:text-slate-900 hover:underline">
                     বায়োডাটা জমা দিন
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/referral-ranking"
+                    onClick={(e) => handleLinkClick(e, '/referral-ranking')}
+                    className="hover:text-slate-900 hover:underline"
+                  >
+                    রেফারেন্স মেম্বার র‍্যাংকিং
                   </a>
                 </li>
                 <li>

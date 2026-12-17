@@ -103,6 +103,7 @@ export function hashMember(m: Member): string {
       m.about || '',
       Boolean(m.photoVisible),
       m.joinedAt || '',
+      m.referredByMemberId || '',
     ]),
   );
   const mediaHash = m.photoUrl ? fnv1aHex(m.photoUrl) : '00000000';

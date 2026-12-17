@@ -9,6 +9,7 @@ import {
   LogIn,
   MapPin,
   Share2,
+  Users,
   Vote,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
@@ -447,50 +448,51 @@ export function HomePage({ navigate }: HomePageProps) {
               {(() => {
                 const pageUrl = resolveFacebookPageUrl(state.settings.facebookUrl);
                 return (
-                  <div className="space-y-3 pt-1">
-                    <div className="flex flex-wrap items-center gap-3">
+                  <div className="pt-1.5 max-w-lg">
+                    <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                       <button
                         type="button"
                         onClick={() => navigate('/biodata')}
-                        className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-3 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="w-full h-12 px-2.5 sm:px-4 inline-flex items-center justify-center gap-1.5 sm:gap-2 text-[12px] sm:text-sm font-semibold text-white bg-blue-700 rounded-xl shadow-xs hover:bg-blue-800 active:scale-[0.99] transition-all duration-150 whitespace-nowrap cursor-pointer"
                       >
-                        <span>বায়োডাটা জমা দিন</span>
-                        <ArrowRight className="w-4 h-4" />
+                        <span className="truncate">বায়োডাটা জমা দিন</span>
+                        <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                       </button>
                       <button
                         type="button"
                         onClick={() => navigate('/members')}
-                        className="inline-flex items-center justify-center px-5 sm:px-6 py-3 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="w-full h-12 px-2.5 sm:px-4 inline-flex items-center justify-center gap-1.5 sm:gap-2 text-[12px] sm:text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-xl shadow-xs hover:bg-slate-50 hover:border-slate-400 active:scale-[0.99] transition-all duration-150 whitespace-nowrap cursor-pointer"
                       >
-                        সদস্যদের দেখুন
+                        <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-700 shrink-0" />
+                        <span className="truncate">সদস্যদের দেখুন</span>
                       </button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3">
                       <a
                         href={pageUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-2.5 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-[#1877F2] rounded-lg hover:bg-[#166FE5] active:scale-[0.99] transition-all duration-150 whitespace-nowrap"
+                        className="w-full h-12 px-2.5 sm:px-4 inline-flex items-center justify-center gap-1.5 sm:gap-2 text-[11.5px] sm:text-sm font-semibold text-white bg-[#1877F2] rounded-xl shadow-xs hover:bg-[#166FE5] active:scale-[0.99] transition-all duration-150 whitespace-nowrap"
                       >
                         <svg
                           aria-hidden="true"
                           viewBox="0 0 24 24"
-                          className="w-4 h-4 fill-current shrink-0"
+                          className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current shrink-0"
                         >
                           <path d="M22.675 0h-21.35C.595 0 0 .593 0 1.326v21.348C0 23.407.595 24 1.325 24H12.82v-9.294H9.692v-3.622h3.128V8.413c0-3.1 1.893-4.788 4.659-4.788 1.325 0 2.463.099 2.795.143v3.24l-1.918.001c-1.504 0-1.795.715-1.795 1.763v2.313h3.587l-.467 3.622h-3.12V24h6.116C23.405 24 24 23.407 24 22.674V1.326C24 .593 23.405 0 22.675 0z" />
                         </svg>
-                        <span>ফেসবুক পেজে ফলো দিন</span>
-                        <ExternalLink className="w-3.5 h-3.5 opacity-90" />
+                        <span className="truncate">ফেসবুক পেজে ফলো দিন</span>
+                        <ExternalLink className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-90 shrink-0 hidden sm:inline" />
                       </a>
                       <button
                         type="button"
                         onClick={() =>
                           navigate(currentMemberAuth ? '/member/dashboard' : '/member/login')
                         }
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 active:scale-[0.99] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="w-full h-12 px-2.5 sm:px-4 inline-flex items-center justify-center gap-1.5 sm:gap-2 text-[12px] sm:text-sm font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-xl shadow-xs hover:bg-blue-100 active:scale-[0.99] transition-all duration-150 whitespace-nowrap cursor-pointer"
                       >
-                        <LogIn className="w-4 h-4" />
-                        <span>{currentMemberAuth ? 'সদস্য ড্যাশবোর্ড' : 'সদস্য লগিন'}</span>
+                        <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                        <span className="truncate">
+                          {currentMemberAuth ? 'সদস্য ড্যাশবোর্ড' : 'সদস্য লগিন'}
+                        </span>
                       </button>
                     </div>
                   </div>

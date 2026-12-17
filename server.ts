@@ -423,6 +423,7 @@ async function requireMember(req: Request, res: Response, next: NextFunction) {
     res.status(401).json({ error: 'সদস্য লগইন করা নেই। অনুগ্রহ করে সদস্য নম্বর দিয়ে লগইন করুন।' });
     return;
   }
+  touchMemberPresence(String(session.memberRow.id));
   res.locals.memberSession = session;
   next();
 }
@@ -747,6 +748,7 @@ function mapMemberRow(
   compactMedia = false,
   extrasBloodGroups?: Record<string, string>,
   extrasUsernames?: Record<string, string>,
+  extrasReferrals?: Record<string, StoredMemberReferral>,
 ) {
   const photoVisible = Boolean(row.photo_visible);
   const rawPhoto = isAdmin || photoVisible ? row.photo_url || undefined : undefined;
@@ -756,6 +758,7 @@ function mapMemberRow(
   const bloodGroup =
     cleanBloodGroup(row.blood_group) || cleanBloodGroup(extrasBloodGroups?.[String(row.id)]);
   const username = extrasUsernames?.[String(row.id)] || undefined;
+  const refInfo = extrasReferrals?.[String(row.id)];
   return {
     id: row.id,
     memberNo: row.member_no,
@@ -773,6 +776,13 @@ function mapMemberRow(
     photoVisible,
     joinedAt: row.joined_at,
     username,
+    ...(refInfo
+      ? {
+          referredByMemberId: refInfo.referrerId,
+          referredByMemberNo: refInfo.referrerMemberNo,
+          referredByName: refInfo.referrerName,
+        }
+      : {}),
   };
 }
 
@@ -1282,10 +1292,12 @@ function mapBootstrapMemberRow(
   photoUrl?: string,
   extrasBloodGroups?: Record<string, string>,
   extrasUsernames?: Record<string, string>,
+  extrasReferrals?: Record<string, StoredMemberReferral>,
 ) {
   const bloodGroup =
     cleanBloodGroup(row.blood_group) || cleanBloodGroup(extrasBloodGroups?.[String(row.id)]);
   const username = extrasUsernames?.[String(row.id)] || undefined;
+  const refInfo = extrasReferrals?.[String(row.id)];
   return {
     id: row.id,
     memberNo: row.member_no,
@@ -1303,6 +1315,13 @@ function mapBootstrapMemberRow(
     photoVisible: Boolean(row.photo_visible),
     joinedAt: row.joined_at,
     username,
+    ...(refInfo
+      ? {
+          referredByMemberId: refInfo.referrerId,
+          referredByMemberNo: refInfo.referrerMemberNo,
+          referredByName: refInfo.referrerName,
+        }
+      : {}),
   };
 }
 
@@ -1329,6 +1348,13 @@ interface StoredDmThreadState {
   actedBy?: string;
 }
 
+interface StoredMemberReferral {
+  referrerId: string;
+  referrerMemberNo: string;
+  referrerName: string;
+  referredAt?: string;
+}
+
 interface StoredSiteExtras {
   slogans?: string[];
   constitution?: string;
@@ -1341,6 +1367,7 @@ interface StoredSiteExtras {
   memberPinResets?: Record<string, MemberPinResetRecord>;
   liveChatThreadMeta?: Record<string, LiveChatThreadMeta>;
   memberDmThreadStates?: Record<string, StoredDmThreadState>;
+  memberReferrals?: Record<string, StoredMemberReferral>;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -1832,6 +1859,7 @@ async function resolveBootstrapState(
             memberPhotoMap[String(r.id)],
             siteExtras.memberBloodGroups,
             siteExtras.memberUsernames,
+            siteExtras.memberReferrals,
           ),
         ),
         committees: (committeesRes.data || []).map((c: Record<string, any>) => ({
@@ -2591,18 +2619,68 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
       await saveMemberBloodGroupExtra(id, bloodGroup);
     }
 
-    if (rawPassword) {
+    const referralInput = cleanText(
+      b.referralCode ?? b.referredByMemberNo ?? b.referredByMemberId,
+      80,
+    );
+    let savedReferral: StoredMemberReferral | undefined;
+    if (referralInput) {
+      const normalizedRefNo = normalizeMemberNoInput(referralInput);
+      const refLower = referralInput.trim().replace(/^@+/, '').toLowerCase();
+      let matchedRefRow: Record<string, any> | undefined;
+      for (const row of existingRows || []) {
+        const rNo = String(row.member_no || '').toUpperCase();
+        const rId = String(row.id || '');
+        const rUser = String(extrasForDup.memberUsernames?.[rId] || '').toLowerCase();
+        if (
+          rId === referralInput ||
+          (normalizedRefNo && rNo === normalizedRefNo.toUpperCase()) ||
+          rNo.toLowerCase() === refLower ||
+          (rUser && rUser === refLower)
+        ) {
+          matchedRefRow = row;
+          break;
+        }
+      }
+      if (matchedRefRow && String(matchedRefRow.id) !== id) {
+        savedReferral = {
+          referrerId: String(matchedRefRow.id),
+          referrerMemberNo: String(matchedRefRow.member_no || ''),
+          referrerName: String(matchedRefRow.name || ''),
+          referredAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    if (rawPassword || savedReferral) {
       const extras = await loadSiteExtras();
-      const nextHashes = { ...(extras.memberAuthHashes || {}), [id]: hashPasswordScrypt(rawPassword) };
-      const nextVersions = { ...(extras.memberAuthVersions || {}), [id]: 1 };
-      await saveSiteExtras({ memberAuthHashes: nextHashes, memberAuthVersions: nextVersions });
+      const extrasPatch: Partial<StoredSiteExtras> = {};
+      if (rawPassword) {
+        extrasPatch.memberAuthHashes = {
+          ...(extras.memberAuthHashes || {}),
+          [id]: hashPasswordScrypt(rawPassword),
+        };
+        extrasPatch.memberAuthVersions = {
+          ...(extras.memberAuthVersions || {}),
+          [id]: 1,
+        };
+      }
+      if (savedReferral) {
+        extrasPatch.memberReferrals = {
+          ...(extras.memberReferrals || {}),
+          [id]: savedReferral,
+        };
+      }
+      await saveSiteExtras(extrasPatch);
     }
 
     const notifId = makeId('ntf');
     await supabase!.from('notifications').insert({
       id: notifId,
       title: 'নতুন সদস্য যুক্ত হয়েছেন',
-      message: `${name} (${area}) চিরকুমার সংঘ বাংলাদেশ-এ নিবন্ধন করেছেন।`,
+      message: savedReferral
+        ? `${name} (${area}) ${savedReferral.referrerName} (${savedReferral.referrerMemberNo})-এর ইনভাইটে চিরকুমার সংঘ বাংলাদেশ-এ নিবন্ধন করেছেন।`
+        : `${name} (${area}) চিরকুমার সংঘ বাংলাদেশ-এ নিবন্ধন করেছেন।`,
       created_at: joinedAt,
       link: `/member/${id}`,
     });
@@ -2624,7 +2702,14 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
 
     invalidateBootstrapCache();
     res.status(201).json({
-      member: mapMemberRow(data, Boolean(caller), true, bloodGroup ? { [id]: bloodGroup } : undefined),
+      member: mapMemberRow(
+        data,
+        Boolean(caller),
+        true,
+        bloodGroup ? { [id]: bloodGroup } : undefined,
+        undefined,
+        savedReferral ? { [id]: savedReferral } : undefined,
+      ),
     });
   } catch (err) {
     console.error('Insert member failed:', err);
@@ -2812,7 +2897,14 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   const extras = await loadSiteExtras();
   invalidateBootstrapCache();
   res.json({
-    member: mapMemberRow(data, true, true, extras.memberBloodGroups, extras.memberUsernames),
+    member: mapMemberRow(
+      data,
+      true,
+      true,
+      extras.memberBloodGroups,
+      extras.memberUsernames,
+      extras.memberReferrals,
+    ),
   });
 });
 
@@ -8065,6 +8157,7 @@ app.get('/api/member-auth/session', async (req, res) => {
       true,
       session.extras.memberBloodGroups,
       session.extras.memberUsernames,
+      session.extras.memberReferrals,
     ),
     usingDefaultPassword: session.usingDefaultPassword,
   });
@@ -8099,6 +8192,7 @@ app.post(
     const ver = Number(extras.memberAuthVersions?.[memberId] || 1);
     const token = signMemberSessionToken(memberId, String(memberRow.member_no), ver);
     setMemberSessionCookie(req, res, token);
+    touchMemberPresence(memberId);
 
     res.json({
       ok: true,
@@ -8109,6 +8203,7 @@ app.post(
         true,
         extras.memberBloodGroups,
         extras.memberUsernames,
+        extras.memberReferrals,
       ),
       usingDefaultPassword: check.usingDefaultPassword,
     });
@@ -8510,6 +8605,7 @@ app.post(
         true,
         latestExtras.memberBloodGroups,
         nextUsernames,
+        latestExtras.memberReferrals,
       ),
     });
   },
@@ -8527,12 +8623,62 @@ interface StoredMemberDm {
   fromMemberId: string;
   toMemberId: string;
   text: string;
-  kind?: 'text' | 'call';
+  kind?: 'text' | 'call' | 'image' | 'voice';
+  imageUrl?: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
   callId?: string;
   callOutcome?: 'completed' | 'missed';
   callDurationSec?: number;
   readAt?: string | null;
   createdAt: string;
+}
+
+interface StoredMemberGroup {
+  id: string;
+  name: string;
+  createdByMemberId: string;
+  adminIds: string[];
+  memberIds: string[];
+  lastReadAtByMember?: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoredMemberGroupMessage {
+  id: string;
+  groupId: string;
+  fromMemberId: string;
+  text: string;
+  kind: 'text' | 'image' | 'voice' | 'system';
+  imageUrl?: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
+  createdAt: string;
+}
+
+function isSafeDmImage(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 750_000) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function isSafeDmAudio(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1_300_000) return undefined;
+  if (
+    /^data:audio\/(webm|ogg|mp4|mpeg|aac|wav|x-m4a|mp3)(?:;\s*[a-z0-9._-]+=[a-z0-9._-]+)*;base64,[A-Za-z0-9+/=\s]+$/i.test(
+      trimmed,
+    )
+  ) {
+    return trimmed;
+  }
+  return undefined;
 }
 
 const VALID_LETTER_DESIGNS = new Set([
@@ -8561,6 +8707,28 @@ interface StoredMemberLetter {
   createdAt: string;
 }
 
+// --- Real-Time WebSocket & Presence Hub for Logged-In Members ---
+const memberWsClients = new Map<string, Set<WebSocket>>();
+const memberLastSeenMs = new Map<string, number>();
+
+function touchMemberPresence(memberId: string): void {
+  if (!memberId) return;
+  memberLastSeenMs.set(String(memberId), Date.now());
+}
+
+function getMemberPresence(memberId: string): { isOnline: boolean; lastSeenAt?: string } {
+  const id = String(memberId);
+  const wsOpen = (memberWsClients.get(id)?.size ?? 0) > 0;
+  const lastMs = memberLastSeenMs.get(id);
+  const recentHttp = typeof lastMs === 'number' && Date.now() - lastMs < 90_000;
+  const isOnline = wsOpen || recentHttp;
+  const effectiveLastMs = isOnline ? Date.now() : lastMs;
+  return {
+    isOnline,
+    ...(typeof effectiveLastMs === 'number' ? { lastSeenAt: new Date(effectiveLastMs).toISOString() } : {}),
+  };
+}
+
 async function loadMembersLookupMap(): Promise<{
   byId: Map<string, Record<string, any>>;
   usernames: Record<string, string>;
@@ -8584,6 +8752,7 @@ function toInboxPartner(
   fallbackId: string,
   usernames: Record<string, string>,
 ) {
+  const presence = getMemberPresence(fallbackId);
   if (!row) {
     return {
       id: fallbackId,
@@ -8594,6 +8763,7 @@ function toInboxPartner(
       photoUrl: undefined,
       photoVisible: false,
       username: usernames[fallbackId] || undefined,
+      ...presence,
     };
   }
   const photoVisible = Boolean(row.photo_visible);
@@ -8608,6 +8778,7 @@ function toInboxPartner(
       : undefined,
     photoVisible,
     username: usernames[String(row.id)] || undefined,
+    ...getMemberPresence(String(row.id)),
   };
 }
 
@@ -8637,9 +8808,6 @@ function resolveEffectiveDmState(
     updatedAt: String(sorted[sorted.length - 1].createdAt),
   };
 }
-
-// --- Real-Time WebSocket Hub for Logged-In Members (DM & WebRTC Audio Calls) ---
-const memberWsClients = new Map<string, Set<WebSocket>>();
 
 function pushToMemberWs(memberId: string, event: string, payload: unknown): void {
   const sockets = memberWsClients.get(String(memberId));
@@ -8700,11 +8868,19 @@ app.get('/api/member-messages/threads', requireSupabase, requireMember, async (r
     const isUnreadForMe = d.toMemberId === me && !d.readAt;
 
     const existing = threadMap.get(partnerId);
+    const threadPreviewText =
+      d.kind === 'image'
+        ? d.text
+          ? `📷 ছবি: ${d.text}`
+          : '📷 একটি ছবি পাঠিয়েছেন'
+        : d.kind === 'voice'
+          ? '🎤 ভয়েস মেসেজ'
+          : String(d.text || '');
     if (!existing) {
       threadMap.set(partnerId, {
         partnerId,
         pair,
-        lastMessage: String(d.text || ''),
+        lastMessage: threadPreviewText,
         lastSenderId: String(d.fromMemberId),
         lastCreatedAt: String(d.createdAt || r.created_at),
         unreadCount: isUnreadForMe ? 1 : 0,
@@ -8827,7 +9003,13 @@ app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, 
       toMemberNo: isFromMe ? String(partnerRow.member_no) : String(session.memberRow.member_no),
       toName: isFromMe ? String(partnerRow.name) : String(session.memberRow.name),
       text: String(d.text || ''),
-      kind: d.kind === 'call' ? 'call' : 'text',
+      kind:
+        d.kind === 'call' || d.kind === 'image' || d.kind === 'voice'
+          ? d.kind
+          : 'text',
+      ...(d.imageUrl ? { imageUrl: d.imageUrl } : {}),
+      ...(d.audioUrl ? { audioUrl: d.audioUrl } : {}),
+      ...(typeof d.audioDurationSec === 'number' ? { audioDurationSec: d.audioDurationSec } : {}),
       callId: d.callId,
       callOutcome: d.callOutcome,
       callDurationSec: typeof d.callDurationSec === 'number' ? d.callDurationSec : undefined,
@@ -8884,9 +9066,32 @@ app.post(
     >;
     const me = String(session.memberRow.id);
     const toInput = cleanText(req.body?.toMemberId, 80);
+    const rawKind = req.body?.kind;
+    const kind: 'text' | 'image' | 'voice' =
+      rawKind === 'image' ? 'image' : rawKind === 'voice' ? 'voice' : 'text';
     const text = cleanText(req.body?.text, 1500);
-    if (!toInput || !text) {
-      res.status(400).json({ error: 'অনুগ্রহ করে প্রাপক ও বার্তা লিখুন' });
+    const imageUrl = kind === 'image' ? isSafeDmImage(req.body?.imageUrl) : undefined;
+    const audioUrl = kind === 'voice' ? isSafeDmAudio(req.body?.audioUrl) : undefined;
+    const rawAudioSec = Number(req.body?.audioDurationSec);
+    const audioDurationSec =
+      kind === 'voice' && Number.isFinite(rawAudioSec) && rawAudioSec >= 0 && rawAudioSec <= 600
+        ? Math.round(rawAudioSec)
+        : undefined;
+
+    if (!toInput) {
+      res.status(400).json({ error: 'অনুগ্রহ করে প্রাপক নির্বাচন করুন' });
+      return;
+    }
+    if (kind === 'text' && !text) {
+      res.status(400).json({ error: 'অনুগ্রহ করে বার্তা লিখুন' });
+      return;
+    }
+    if (kind === 'image' && !imageUrl) {
+      res.status(400).json({ error: 'ছবি সঠিক ফরম্যাটে নেই অথবা সাইজ অতিরিক্ত বড়' });
+      return;
+    }
+    if (kind === 'voice' && !audioUrl) {
+      res.status(400).json({ error: 'ভয়েস মেসেজ সঠিক ফরম্যাটে নেই অথবা সাইজ অতিরিক্ত বড়' });
       return;
     }
 
@@ -8963,7 +9168,13 @@ app.post(
       threadKey: pair,
       fromMemberId: me,
       toMemberId: partnerId,
-      text,
+      text:
+        text ||
+        (kind === 'image' ? '📷 ছবি পাঠিয়েছেন' : kind === 'voice' ? '🎤 ভয়েস মেসেজ' : ''),
+      kind,
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(audioUrl ? { audioUrl } : {}),
+      ...(audioDurationSec !== undefined ? { audioDurationSec } : {}),
       readAt: null,
       createdAt,
     };
@@ -9005,7 +9216,18 @@ app.post(
     });
 
     const isRequestPending = threadState.status === 'pending';
-    const previewSnippet = text.length > 180 ? `${text.slice(0, 180)}...` : text;
+    const mailSnippetSource =
+      kind === 'image'
+        ? text
+          ? `📷 একটি ছবি পাঠিয়েছেন: ${text}`
+          : '📷 একটি ছবি পাঠিয়েছেন'
+        : kind === 'voice'
+          ? '🎤 একটি ভয়েস মেসেজ পাঠিয়েছেন'
+          : text;
+    const previewSnippet =
+      mailSnippetSource.length > 180
+        ? `${mailSnippetSource.slice(0, 180)}...`
+        : mailSnippetSource;
     sendMemberEventEmailNotification({
       recipientEmail: partnerRow.email,
       subject: isRequestPending
@@ -9119,6 +9341,583 @@ app.post(
     });
   },
 );
+
+// --- Member Presence & Messenger-Style Group Chats ---
+app.post('/api/member-presence/ping', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  touchMemberPresence(me);
+  const requestedIds = Array.isArray(req.body?.memberIds)
+    ? req.body.memberIds.slice(0, 200).map((x: unknown) => cleanText(x, 80)).filter(Boolean)
+    : [];
+  const presence: Record<string, { isOnline: boolean; lastSeenAt?: string }> = {};
+  for (const id of requestedIds) {
+    presence[id] = getMemberPresence(id);
+  }
+  res.json({ ok: true, presence });
+});
+
+async function loadAllStoredGroups(): Promise<StoredMemberGroup[]> {
+  const { data } = await supabase!
+    .from('moderator_activities')
+    .select('id, after_data, created_at')
+    .eq('entity_type', 'member_group')
+    .order('created_at', { ascending: false })
+    .limit(500);
+  const groups: StoredMemberGroup[] = [];
+  for (const r of data || []) {
+    const g = r?.after_data as StoredMemberGroup | undefined;
+    if (g && g.id && Array.isArray(g.memberIds)) {
+      groups.push(g);
+    }
+  }
+  return groups;
+}
+
+async function saveStoredGroup(group: StoredMemberGroup): Promise<boolean> {
+  const { error } = await supabase!.from('moderator_activities').upsert({
+    id: group.id,
+    actor_username: group.createdByMemberId,
+    action: 'update',
+    entity_type: 'member_group',
+    entity_id: group.id,
+    summary: group.name.slice(0, 120),
+    after_data: group,
+    created_at: group.createdAt,
+    expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+  });
+  return !error;
+}
+
+function hydrateGroupPayload(
+  group: StoredMemberGroup,
+  meId: string,
+  byId: Map<string, Record<string, any>>,
+  usernames: Record<string, string>,
+  groupMsgs: StoredMemberGroupMessage[],
+) {
+  const sortedMsgs = [...groupMsgs].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  );
+  const lastMsg = sortedMsgs[sortedMsgs.length - 1];
+  const lastReadAt = group.lastReadAtByMember?.[meId] || '';
+  const lastReadMs = lastReadAt ? new Date(lastReadAt).getTime() : 0;
+  let unreadCount = 0;
+  for (const m of sortedMsgs) {
+    if (m.fromMemberId !== meId && new Date(m.createdAt).getTime() > lastReadMs) {
+      unreadCount += 1;
+    }
+  }
+  const lastMessage = !lastMsg
+    ? 'নতুন গ্রুপ তৈরি হয়েছে'
+    : lastMsg.kind === 'image'
+      ? lastMsg.text
+        ? `📷 ছবি: ${lastMsg.text}`
+        : '📷 একটি ছবি পাঠিয়েছেন'
+      : lastMsg.kind === 'voice'
+        ? '🎤 ভয়েস মেসেজ'
+        : lastMsg.text;
+  const senderRow = lastMsg ? byId.get(lastMsg.fromMemberId) : undefined;
+  return {
+    id: group.id,
+    name: group.name,
+    createdByMemberId: group.createdByMemberId,
+    adminIds: group.adminIds || [group.createdByMemberId],
+    memberIds: group.memberIds,
+    members: group.memberIds.map((mid) => toInboxPartner(byId.get(mid), mid, usernames)),
+    lastMessage,
+    lastSenderId: lastMsg?.fromMemberId,
+    lastSenderName: senderRow ? String(senderRow.name || '') : undefined,
+    lastCreatedAt: lastMsg?.createdAt || group.updatedAt || group.createdAt,
+    unreadCount,
+    createdAt: group.createdAt,
+  };
+}
+
+function formatGroupMessageForClient(
+  m: StoredMemberGroupMessage,
+  byId: Map<string, Record<string, any>>,
+) {
+  const row = byId.get(m.fromMemberId);
+  const photoVisible = Boolean(row?.photo_visible);
+  return {
+    id: m.id,
+    groupId: m.groupId,
+    fromMemberId: m.fromMemberId,
+    fromMemberNo: row ? String(row.member_no || '') : '',
+    fromName: row ? String(row.name || 'সদস্য') : 'সদস্য',
+    fromPhotoUrl: photoVisible
+      ? `/api/media/member/${encodeURIComponent(m.fromMemberId)}`
+      : undefined,
+    text: m.text,
+    kind: m.kind,
+    ...(m.imageUrl ? { imageUrl: m.imageUrl } : {}),
+    ...(m.audioUrl ? { audioUrl: m.audioUrl } : {}),
+    ...(typeof m.audioDurationSec === 'number' ? { audioDurationSec: m.audioDurationSec } : {}),
+    createdAt: m.createdAt,
+  };
+}
+
+app.get('/api/member-groups', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+
+  const [allGroups, { byId, usernames }, msgRowsRes] = await Promise.all([
+    loadAllStoredGroups(),
+    loadMembersLookupMap(),
+    supabase!
+      .from('moderator_activities')
+      .select('entity_id, after_data')
+      .eq('entity_type', 'member_group_message')
+      .order('created_at', { ascending: false })
+      .limit(1500),
+  ]);
+
+  const myGroups = allGroups.filter((g) => g.memberIds.includes(me));
+  const myGroupIds = new Set(myGroups.map((g) => g.id));
+  const msgsByGroup = new Map<string, StoredMemberGroupMessage[]>();
+  for (const r of msgRowsRes.data || []) {
+    const m = r?.after_data as StoredMemberGroupMessage | undefined;
+    if (!m || !myGroupIds.has(m.groupId)) continue;
+    const arr = msgsByGroup.get(m.groupId) || [];
+    arr.push(m);
+    msgsByGroup.set(m.groupId, arr);
+  }
+
+  const groups = myGroups
+    .map((g) => hydrateGroupPayload(g, me, byId, usernames, msgsByGroup.get(g.id) || []))
+    .sort((a, b) => new Date(b.lastCreatedAt).getTime() - new Date(a.lastCreatedAt).getTime());
+
+  res.json({ ok: true, groups });
+});
+
+app.post(
+  '/api/member-groups',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_group_create', 15, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const me = String(session.memberRow.id);
+    const name = cleanText(req.body?.name, 80);
+    const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+
+    if (!name || name.length < 2) {
+      res.status(400).json({ error: 'অনুগ্রহ করে গ্রুপের একটি সুন্দর নাম লিখুন' });
+      return;
+    }
+
+    const { byId, usernames } = await loadMembersLookupMap();
+    const memberIdSet = new Set<string>([me]);
+    for (const rawId of rawMemberIds) {
+      const cleaned = cleanText(rawId, 80);
+      if (cleaned && byId.has(cleaned)) {
+        memberIdSet.add(cleaned);
+      }
+      if (memberIdSet.size >= 100) break;
+    }
+
+    if (memberIdSet.size < 2) {
+      res.status(400).json({ error: 'গ্রুপ খোলার জন্য কমপক্ষে আরও ১ জন সদস্য নির্বাচন করুন' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const groupId = makeId('mgrp');
+    const group: StoredMemberGroup = {
+      id: groupId,
+      name,
+      createdByMemberId: me,
+      adminIds: [me],
+      memberIds: Array.from(memberIdSet),
+      lastReadAtByMember: { [me]: nowIso },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const ok = await saveStoredGroup(group);
+    if (!ok) {
+      res.status(500).json({ error: 'গ্রুপ তৈরি করা যায়নি' });
+      return;
+    }
+
+    const sysMsg: StoredMemberGroupMessage = {
+      id: makeId('mgm'),
+      groupId,
+      fromMemberId: me,
+      text: `${session.memberRow.name} “${name}” গ্রুপটি তৈরি করেছেন`,
+      kind: 'system',
+      createdAt: nowIso,
+    };
+    await supabase!.from('moderator_activities').insert({
+      id: sysMsg.id,
+      actor_username: me,
+      action: 'create',
+      entity_type: 'member_group_message',
+      entity_id: groupId,
+      summary: sysMsg.text.slice(0, 180),
+      after_data: sysMsg,
+      created_at: nowIso,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+
+    for (const memberId of group.memberIds) {
+      const hydrated = hydrateGroupPayload(group, memberId, byId, usernames, [sysMsg]);
+      pushToMemberWs(memberId, 'group:updated', { group: hydrated });
+    }
+
+    res.status(201).json({
+      ok: true,
+      group: hydrateGroupPayload(group, me, byId, usernames, [sysMsg]),
+    });
+  },
+);
+
+app.get('/api/member-groups/:groupId/messages', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const groupId = cleanText(req.params.groupId, 80);
+
+  const [groupRowRes, msgRowsRes, { byId, usernames }] = await Promise.all([
+    supabase!
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', groupId)
+      .eq('entity_type', 'member_group')
+      .maybeSingle(),
+    supabase!
+      .from('moderator_activities')
+      .select('after_data, created_at')
+      .eq('entity_type', 'member_group_message')
+      .eq('entity_id', groupId)
+      .order('created_at', { ascending: true })
+      .limit(400),
+    loadMembersLookupMap(),
+  ]);
+
+  const group = groupRowRes.data?.after_data as StoredMemberGroup | undefined;
+  if (!group || !Array.isArray(group.memberIds)) {
+    res.status(404).json({ error: 'গ্রুপ পাওয়া যায়নি' });
+    return;
+  }
+  if (!group.memberIds.includes(me)) {
+    res.status(403).json({ error: 'আপনি এই গ্রুপের সদস্য নন' });
+    return;
+  }
+
+  const storedMsgs = (msgRowsRes.data || [])
+    .map((r: any) => r?.after_data as StoredMemberGroupMessage | undefined)
+    .filter((m): m is StoredMemberGroupMessage => Boolean(m));
+
+  const nowIso = new Date().toISOString();
+  const updatedGroup: StoredMemberGroup = {
+    ...group,
+    lastReadAtByMember: {
+      ...(group.lastReadAtByMember || {}),
+      [me]: nowIso,
+    },
+  };
+  void saveStoredGroup(updatedGroup);
+
+  res.json({
+    ok: true,
+    group: hydrateGroupPayload(updatedGroup, me, byId, usernames, storedMsgs),
+    messages: storedMsgs.map((m) => formatGroupMessageForClient(m, byId)),
+  });
+});
+
+app.post(
+  '/api/member-groups/:groupId/messages',
+  requireSupabase,
+  requireMember,
+  rateLimit('member_group_send', 45, 60_000),
+  async (req, res) => {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const me = String(session.memberRow.id);
+    const groupId = cleanText(req.params.groupId, 80);
+
+    const rawKind = req.body?.kind;
+    const kind: 'text' | 'image' | 'voice' =
+      rawKind === 'image' ? 'image' : rawKind === 'voice' ? 'voice' : 'text';
+    const text = cleanText(req.body?.text, 1500);
+    const imageUrl = kind === 'image' ? isSafeDmImage(req.body?.imageUrl) : undefined;
+    const audioUrl = kind === 'voice' ? isSafeDmAudio(req.body?.audioUrl) : undefined;
+    const rawAudioSec = Number(req.body?.audioDurationSec);
+    const audioDurationSec =
+      kind === 'voice' && Number.isFinite(rawAudioSec) && rawAudioSec >= 0 && rawAudioSec <= 600
+        ? Math.round(rawAudioSec)
+        : undefined;
+
+    if (kind === 'text' && !text) {
+      res.status(400).json({ error: 'অনুগ্রহ করে বার্তা লিখুন' });
+      return;
+    }
+    if (kind === 'image' && !imageUrl) {
+      res.status(400).json({ error: 'ছবি সঠিক ফরম্যাটে নেই অথবা সাইজ অতিরিক্ত বড়' });
+      return;
+    }
+    if (kind === 'voice' && !audioUrl) {
+      res.status(400).json({ error: 'ভয়েস মেসেজ সঠিক ফরম্যাটে নেই অথবা সাইজ অতিরিক্ত বড়' });
+      return;
+    }
+
+    const [{ data: groupRow }, { byId }] = await Promise.all([
+      supabase!
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('id', groupId)
+        .eq('entity_type', 'member_group')
+        .maybeSingle(),
+      loadMembersLookupMap(),
+    ]);
+    const group = groupRow?.after_data as StoredMemberGroup | undefined;
+    if (!group || !group.memberIds.includes(me)) {
+      res.status(403).json({ error: 'এই গ্রুপে মেসেজ পাঠানোর অনুমতি নেই' });
+      return;
+    }
+
+    const id = makeId('mgm');
+    const createdAt = new Date().toISOString();
+    const stored: StoredMemberGroupMessage = {
+      id,
+      groupId,
+      fromMemberId: me,
+      text:
+        text ||
+        (kind === 'image' ? '📷 ছবি পাঠিয়েছেন' : kind === 'voice' ? '🎤 ভয়েস মেসেজ' : ''),
+      kind,
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(audioUrl ? { audioUrl } : {}),
+      ...(audioDurationSec !== undefined ? { audioDurationSec } : {}),
+      createdAt,
+    };
+
+    const { error } = await supabase!.from('moderator_activities').insert({
+      id,
+      actor_username: me,
+      action: 'create',
+      entity_type: 'member_group_message',
+      entity_id: groupId,
+      summary: `${session.memberRow.name} (${group.name})`.slice(0, 200),
+      after_data: stored,
+      created_at: createdAt,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+    if (error) {
+      res.status(500).json({ error: 'গ্রুপ মেসেজ পাঠানো যায়নি' });
+      return;
+    }
+
+    void saveStoredGroup({
+      ...group,
+      updatedAt: createdAt,
+      lastReadAtByMember: {
+        ...(group.lastReadAtByMember || {}),
+        [me]: createdAt,
+      },
+    });
+
+    const formatted = formatGroupMessageForClient(stored, byId);
+    for (const memberId of group.memberIds) {
+      pushToMemberWs(memberId, 'group:message', { groupId, message: formatted });
+    }
+
+    res.json({ ok: true, message: formatted });
+  },
+);
+
+app.post('/api/member-groups/:groupId/members', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const groupId = cleanText(req.params.groupId, 80);
+  const action =
+    req.body?.action === 'add'
+      ? 'add'
+      : req.body?.action === 'remove'
+        ? 'remove'
+        : req.body?.action === 'rename'
+          ? 'rename'
+          : '';
+  if (!action) {
+    res.status(400).json({ error: 'সঠিক অ্যাকশন নির্বাচন করুন' });
+    return;
+  }
+
+  const [{ data: groupRow }, { byId, usernames }] = await Promise.all([
+    supabase!
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', groupId)
+      .eq('entity_type', 'member_group')
+      .maybeSingle(),
+    loadMembersLookupMap(),
+  ]);
+  const group = groupRow?.after_data as StoredMemberGroup | undefined;
+  if (!group || !group.memberIds.includes(me)) {
+    res.status(403).json({ error: 'গ্রুপে পরিবর্তন করার অনুমতি নেই' });
+    return;
+  }
+
+  const isAdmin =
+    (group.adminIds && group.adminIds.includes(me)) || group.createdByMemberId === me;
+  const nowIso = new Date().toISOString();
+  let sysText = '';
+  let nextGroup: StoredMemberGroup = { ...group, updatedAt: nowIso };
+  const notifyIds = new Set<string>(group.memberIds);
+
+  if (action === 'add') {
+    const targetId = cleanText(req.body?.memberId, 80);
+    const targetRow = byId.get(targetId);
+    if (!targetRow) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
+      return;
+    }
+    if (group.memberIds.includes(targetId)) {
+      res.status(400).json({ error: 'এই সদস্য ইতিমধ্যেই গ্রুপে আছেন' });
+      return;
+    }
+    nextGroup.memberIds = [...group.memberIds, targetId].slice(0, 100);
+    notifyIds.add(targetId);
+    sysText = `${session.memberRow.name} নতুন সদস্য ${targetRow.name}-কে গ্রুপে যুক্ত করেছেন`;
+  } else if (action === 'remove') {
+    if (!isAdmin) {
+      res.status(403).json({ error: 'শুধুমাত্র গ্রুপ এডমিন সদস্য বাদ দিতে পারবেন' });
+      return;
+    }
+    const targetId = cleanText(req.body?.memberId, 80);
+    if (targetId === me) {
+      res.status(400).json({ error: 'নিজেকে বাদ দিতে “গ্রুপ ছাড়ুন” ব্যবহার করুন' });
+      return;
+    }
+    const targetRow = byId.get(targetId);
+    nextGroup.memberIds = group.memberIds.filter((id) => id !== targetId);
+    nextGroup.adminIds = (group.adminIds || []).filter((id) => id !== targetId);
+    sysText = `${session.memberRow.name} ${targetRow?.name || 'একজন সদস্য'}-কে গ্রুপ থেকে সরিয়েছেন`;
+  } else if (action === 'rename') {
+    const nextName = cleanText(req.body?.name, 80);
+    if (!nextName || nextName.length < 2) {
+      res.status(400).json({ error: 'সঠিক গ্রুপের নাম লিখুন' });
+      return;
+    }
+    nextGroup.name = nextName;
+    sysText = `${session.memberRow.name} গ্রুপের নাম পরিবর্তন করে “${nextName}” রেখেছেন`;
+  }
+
+  await saveStoredGroup(nextGroup);
+  if (sysText) {
+    const sysMsg: StoredMemberGroupMessage = {
+      id: makeId('mgm'),
+      groupId,
+      fromMemberId: me,
+      text: sysText,
+      kind: 'system',
+      createdAt: nowIso,
+    };
+    await supabase!.from('moderator_activities').insert({
+      id: sysMsg.id,
+      actor_username: me,
+      action: 'create',
+      entity_type: 'member_group_message',
+      entity_id: groupId,
+      summary: sysText.slice(0, 180),
+      after_data: sysMsg,
+      created_at: nowIso,
+      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+    });
+    const formattedSys = formatGroupMessageForClient(sysMsg, byId);
+    for (const memberId of notifyIds) {
+      pushToMemberWs(memberId, 'group:message', { groupId, message: formattedSys });
+    }
+  }
+
+  for (const memberId of notifyIds) {
+    const hydrated = hydrateGroupPayload(nextGroup, memberId, byId, usernames, []);
+    pushToMemberWs(memberId, 'group:updated', { group: hydrated, removed: !nextGroup.memberIds.includes(memberId) });
+  }
+
+  res.json({
+    ok: true,
+    group: hydrateGroupPayload(nextGroup, me, byId, usernames, []),
+  });
+});
+
+app.post('/api/member-groups/:groupId/leave', requireSupabase, requireMember, async (req, res) => {
+  const session = res.locals.memberSession as NonNullable<
+    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+  >;
+  const me = String(session.memberRow.id);
+  const groupId = cleanText(req.params.groupId, 80);
+
+  const [{ data: groupRow }, { byId, usernames }] = await Promise.all([
+    supabase!
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', groupId)
+      .eq('entity_type', 'member_group')
+      .maybeSingle(),
+    loadMembersLookupMap(),
+  ]);
+  const group = groupRow?.after_data as StoredMemberGroup | undefined;
+  if (!group || !group.memberIds.includes(me)) {
+    res.status(404).json({ error: 'গ্রুপ পাওয়া যায়নি' });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextMembers = group.memberIds.filter((id) => id !== me);
+  let nextAdmins = (group.adminIds || []).filter((id) => id !== me);
+  if (nextAdmins.length === 0 && nextMembers.length > 0) {
+    nextAdmins = [nextMembers[0]];
+  }
+  const nextGroup: StoredMemberGroup = {
+    ...group,
+    memberIds: nextMembers,
+    adminIds: nextAdmins,
+    updatedAt: nowIso,
+  };
+  await saveStoredGroup(nextGroup);
+
+  const sysMsg: StoredMemberGroupMessage = {
+    id: makeId('mgm'),
+    groupId,
+    fromMemberId: me,
+    text: `${session.memberRow.name} গ্রুপ থেকে বের হয়ে গেছেন`,
+    kind: 'system',
+    createdAt: nowIso,
+  };
+  await supabase!.from('moderator_activities').insert({
+    id: sysMsg.id,
+    actor_username: me,
+    action: 'create',
+    entity_type: 'member_group_message',
+    entity_id: groupId,
+    summary: sysMsg.text.slice(0, 180),
+    after_data: sysMsg,
+    created_at: nowIso,
+    expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
+  });
+  const formattedSys = formatGroupMessageForClient(sysMsg, byId);
+  for (const memberId of nextMembers) {
+    pushToMemberWs(memberId, 'group:message', { groupId, message: formattedSys });
+    pushToMemberWs(memberId, 'group:updated', {
+      group: hydrateGroupPayload(nextGroup, memberId, byId, usernames, [sysMsg]),
+    });
+  }
+
+  res.json({ ok: true });
+});
 
 // --- Member-to-Member WebRTC Audio Call Signaling (HTTP/Supabase + WebSocket push) ---
 interface StoredAudioCall {
@@ -10271,7 +11070,14 @@ app.get('/api/public/member/:id', async (req, res) => {
   }
   res.json({
     ok: true,
-    member: mapMemberRow(data, false, false, extras.memberBloodGroups, extras.memberUsernames),
+    member: mapMemberRow(
+      data,
+      false,
+      false,
+      extras.memberBloodGroups,
+      extras.memberUsernames,
+      extras.memberReferrals,
+    ),
   });
 });
 
@@ -11221,6 +12027,7 @@ async function startServer() {
         }
       }
       authedMemberId = verified.memberId;
+      touchMemberPresence(authedMemberId);
       let set = memberWsClients.get(authedMemberId);
       if (!set) {
         set = new Set();
@@ -11247,6 +12054,7 @@ async function startServer() {
     }, 6000);
 
     pingTimer = setInterval(() => {
+      if (authedMemberId) touchMemberPresence(authedMemberId);
       if (ws.readyState === 1) {
         try {
           ws.ping();
@@ -11261,6 +12069,8 @@ async function startServer() {
         const msg = JSON.parse(String(raw)) as { type?: string; token?: string };
         if (msg?.type === 'auth' && typeof msg.token === 'string' && msg.token.trim()) {
           void attachMember(msg.token.trim());
+        } else if (msg?.type === 'ping' && authedMemberId) {
+          touchMemberPresence(authedMemberId);
         }
       } catch {
         // ignore malformed frame
@@ -11271,6 +12081,7 @@ async function startServer() {
       clearTimeout(authTimeout);
       if (pingTimer) clearInterval(pingTimer);
       if (authedMemberId) {
+        touchMemberPresence(authedMemberId);
         const set = memberWsClients.get(authedMemberId);
         if (set) {
           set.delete(ws);

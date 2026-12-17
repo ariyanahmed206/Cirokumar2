@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, LogIn, Trash2, Upload, UserCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Gift, LogIn, Trash2, Upload, UserCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { isValidEmail, readImageFile } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
@@ -30,12 +30,35 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
   const [photoVisible, setPhotoVisible] = useState(true);
   const [pledgeAccepted, setPledgeAccepted] = useState(false);
   const [loginPassword, setLoginPassword] = useState('');
+  const [referralCode, setReferralCode] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return (params.get('ref') || params.get('invite') || '').trim();
+    } catch {
+      return '';
+    }
+  });
 
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submittedDuplicate, setSubmittedDuplicate] = useState<DuplicateMemberMatch | null>(null);
   const [createdMember, setCreatedMember] = useState<Member | null>(null);
+
+  const resolvedReferrer = useMemo(() => {
+    const q = referralCode.trim();
+    if (!q) return null;
+    const upper = q.toUpperCase();
+    const lowerNoAt = q.replace(/^@+/, '').toLowerCase();
+    return (
+      state.members.find(
+        (m) =>
+          m.id === q ||
+          m.memberNo.toUpperCase() === upper ||
+          (m.username && m.username.toLowerCase() === lowerNoAt),
+      ) || null
+    );
+  }, [referralCode, state.members]);
 
   const normalizedNameCandidate = useMemo(
     () =>
@@ -159,6 +182,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
       photoUrl,
       photoVisible,
       ...(loginPassword.trim() ? { password: loginPassword.trim() } : {}),
+      ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
     });
     setSubmitting(false);
 
@@ -227,6 +251,18 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
             আপনার তথ্য দিয়ে আমাদের সাথে যুক্ত হন। (একই ব্যক্তির ডাবল এন্ট্রি বা দ্বিতীয়বার নিবন্ধন গ্রহণ করা হয় না।)
           </p>
         </div>
+
+        {resolvedReferrer ? (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3.5 flex items-center gap-3">
+            <span className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+              <Gift className="w-4 h-4" />
+            </span>
+            <p className="text-xs sm:text-sm text-emerald-950 leading-relaxed">
+              আপনি সদস্য <span className="font-bold">{resolvedReferrer.name}</span> (সদস্য নং:{' '}
+              <span className="font-bold tabular-nums">{resolvedReferrer.memberNo}</span>)-এর ইনভাইট লিংকের মাধ্যমে আবেদন করছেন।
+            </p>
+          </div>
+        ) : null}
 
         <form
           onSubmit={handleSubmit}
@@ -462,7 +498,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
               />
             </div>
 
-            <div className="sm:col-span-2">
+            <div>
               <label htmlFor="bio-password" className="block text-sm font-medium text-slate-800 mb-1.5">
                 লগইন পাসওয়ার্ড (ঐচ্ছিক)
               </label>
@@ -473,6 +509,20 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 onChange={(e) => setLoginPassword(e.target.value)}
                 placeholder="পছন্দের পাসওয়ার্ড দিন (ফাঁকা রাখলে ডিফল্ট ১২৩৪ হবে)"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="bio-referral" className="block text-sm font-medium text-slate-800 mb-1.5">
+                রেফারেন্স সদস্য নম্বর (ঐচ্ছিক)
+              </label>
+              <input
+                id="bio-referral"
+                type="text"
+                value={referralCode}
+                onChange={(e) => setReferralCode(e.target.value)}
+                placeholder="কেউ ইনভাইট করলে তার সদস্য নং (যেমন: CKS-101)"
+                className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none tabular-nums"
               />
             </div>
 
