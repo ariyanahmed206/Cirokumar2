@@ -54,7 +54,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
 
   useEffect(() => {
     setFallbackMember(null);
-    if (stateMember || isBootstrapping || !memberId.trim()) {
+    if (stateMember || !memberId.trim()) {
       setLoadingFallback(false);
       return;
     }
@@ -76,7 +76,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     return () => {
       cancelled = true;
     };
-  }, [memberId, stateMember, isBootstrapping]);
+  }, [memberId, stateMember]);
 
   useEffect(() => {
     if (member) {

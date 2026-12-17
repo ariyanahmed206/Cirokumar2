@@ -11435,6 +11435,33 @@ function findSpaHtmlPath(): string | null {
 
 let activeViteDevServer: { transformIndexHtml: (url: string, html: string) => Promise<string> } | null = null;
 
+let cachedProdSpaHtml: { path: string; html: string } | null = null;
+
+function readSpaHtmlCached(htmlFile: string): string {
+  if ((IS_PROD || process.env.VERCEL) && cachedProdSpaHtml?.path === htmlFile) {
+    return cachedProdSpaHtml.html;
+  }
+  const html = fs.readFileSync(htmlFile, 'utf8');
+  if (IS_PROD || process.env.VERCEL) {
+    cachedProdSpaHtml = { path: htmlFile, html };
+  }
+  return html;
+}
+
+function isSocialPreviewCrawler(req: Request): boolean {
+  const ua = String(req.headers['user-agent'] || '');
+  return /facebookexternalhit|facebot|whatsapp|twitterbot|telegrambot|linkedinbot|discordbot|slackbot|pinterest|applebot|googlebot|bingbot|crawler|spider|preview/i.test(
+    ua,
+  );
+}
+
+async function withFastOgTimeout<T>(promise: Promise<T>, fallback: T, ms = 2200): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
+
 async function serveDynamicOgSpa(
   req: Request,
   res: Response,
@@ -11445,7 +11472,7 @@ async function serveDynamicOgSpa(
     res.status(404).send('Not found');
     return;
   }
-  let html = fs.readFileSync(htmlFile, 'utf8');
+  let html = readSpaHtmlCached(htmlFile);
   if (!IS_PROD && !process.env.VERCEL && activeViteDevServer) {
     html = await activeViteDevServer.transformIndexHtml(req.originalUrl, html);
   }
@@ -11639,9 +11666,13 @@ function resolveStaticShareOgMeta(origin: string, subPath: string, pageUrl: stri
       title: `ডোনেট ও সহযোগিতা — ${brand}`,
       description: 'মানবিক ও সামাজিক কার্যক্রমে ডোনেট ও সহযোগিতা করুন।',
     },
-      '/contact': {
+    '/contact': {
       title: `যোগাযোগ — ${brand}`,
       description: 'চিরকুমার সংঘ বাংলাদেশ এর কার্যালয় ও যোগাযোগের ঠিকানা।',
+    },
+    '/referral-ranking': {
+      title: `রেফারেন্স মেম্বার র‍্যাংকিং — ${brand}`,
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর সদস্য ইনভাইট ও রেফারেল লিডারবোর্ড।',
     },
     '/member/login': {
       title: `সদস্য লগইন — ${brand}`,
@@ -11670,6 +11701,12 @@ app.get(['/Share', '/Share/*', '/share', '/share/*'], async (req, res, next) => 
     if (subPath.length > 1 && subPath.endsWith('/')) subPath = subPath.slice(0, -1);
 
     const canonicalShareUrl = `${OFFICIAL_WEBSITE_URL}/Share${subPath === '/' ? '/' : subPath}`;
+    const staticFallback = resolveStaticShareOgMeta(origin, subPath, canonicalShareUrl);
+    if (!isSocialPreviewCrawler(req)) {
+      await serveDynamicOgSpa(req, res, staticFallback);
+      return;
+    }
+
     const newsMatch = subPath.match(/^\/news\/([^/]+)$/i);
     const noticeMatch = subPath.match(/^\/notices\/([^/]+)$/i);
     const eventMatch = subPath.match(/^\/events\/([^/]+)$/i);
@@ -11677,25 +11714,41 @@ app.get(['/Share', '/Share/*', '/share', '/share/*'], async (req, res, next) => 
     const letterMatch = subPath.match(/^\/letter\/([^/]+)$/i);
     const committeeMatch = subPath.match(/^\/committee\/([^/]+)$/i);
 
-    let meta;
+    let meta = staticFallback;
     if (newsMatch) {
-      meta = await resolveNewsOgMeta(origin, cleanText(decodeURIComponent(newsMatch[1]), 80), canonicalShareUrl);
+      meta = await withFastOgTimeout(
+        resolveNewsOgMeta(origin, cleanText(decodeURIComponent(newsMatch[1]), 80), canonicalShareUrl),
+        staticFallback,
+      );
     } else if (noticeMatch) {
-      meta = await resolveNoticeOgMeta(origin, cleanText(decodeURIComponent(noticeMatch[1]), 80), canonicalShareUrl);
+      meta = await withFastOgTimeout(
+        resolveNoticeOgMeta(origin, cleanText(decodeURIComponent(noticeMatch[1]), 80), canonicalShareUrl),
+        staticFallback,
+      );
     } else if (eventMatch) {
-      meta = await resolveEventOgMeta(origin, cleanText(decodeURIComponent(eventMatch[1]), 80), canonicalShareUrl);
+      meta = await withFastOgTimeout(
+        resolveEventOgMeta(origin, cleanText(decodeURIComponent(eventMatch[1]), 80), canonicalShareUrl),
+        staticFallback,
+      );
     } else if (letterMatch) {
-      meta = await resolveLetterOgMeta(origin, cleanText(decodeURIComponent(letterMatch[1]), 80), canonicalShareUrl);
+      meta = await withFastOgTimeout(
+        resolveLetterOgMeta(origin, cleanText(decodeURIComponent(letterMatch[1]), 80), canonicalShareUrl),
+        staticFallback,
+      );
     } else if (
       memberMatch &&
       memberMatch[1].toLowerCase() !== 'login' &&
       memberMatch[1].toLowerCase() !== 'dashboard'
     ) {
-      meta = await resolveMemberOgMeta(origin, cleanText(decodeURIComponent(memberMatch[1]), 80), canonicalShareUrl);
+      meta = await withFastOgTimeout(
+        resolveMemberOgMeta(origin, cleanText(decodeURIComponent(memberMatch[1]), 80), canonicalShareUrl),
+        staticFallback,
+      );
     } else if (committeeMatch) {
-      meta = await resolveCommitteeOgMeta(origin, cleanText(decodeURIComponent(committeeMatch[1]), 80), canonicalShareUrl);
-    } else {
-      meta = resolveStaticShareOgMeta(origin, subPath, canonicalShareUrl);
+      meta = await withFastOgTimeout(
+        resolveCommitteeOgMeta(origin, cleanText(decodeURIComponent(committeeMatch[1]), 80), canonicalShareUrl),
+        staticFallback,
+      );
     }
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
@@ -11721,7 +11774,11 @@ app.get('/news/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveNewsOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/news/${encodeURIComponent(id)}`);
+    const canonical = `${OFFICIAL_WEBSITE_URL}/Share/news/${encodeURIComponent(id)}`;
+    const fallback = resolveStaticShareOgMeta(origin, '/news', canonical);
+    const meta = isSocialPreviewCrawler(req)
+      ? await withFastOgTimeout(resolveNewsOgMeta(origin, id, canonical), fallback)
+      : fallback;
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -11732,7 +11789,11 @@ app.get('/notices/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveNoticeOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/notices/${encodeURIComponent(id)}`);
+    const canonical = `${OFFICIAL_WEBSITE_URL}/Share/notices/${encodeURIComponent(id)}`;
+    const fallback = resolveStaticShareOgMeta(origin, '/notices', canonical);
+    const meta = isSocialPreviewCrawler(req)
+      ? await withFastOgTimeout(resolveNoticeOgMeta(origin, id, canonical), fallback)
+      : fallback;
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -11743,7 +11804,11 @@ app.get('/events/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveEventOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/events/${encodeURIComponent(id)}`);
+    const canonical = `${OFFICIAL_WEBSITE_URL}/Share/events/${encodeURIComponent(id)}`;
+    const fallback = resolveStaticShareOgMeta(origin, '/events', canonical);
+    const meta = isSocialPreviewCrawler(req)
+      ? await withFastOgTimeout(resolveEventOgMeta(origin, id, canonical), fallback)
+      : fallback;
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -11754,7 +11819,17 @@ app.get('/letter/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveLetterOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/letter/${encodeURIComponent(id)}`);
+    const canonical = `${OFFICIAL_WEBSITE_URL}/Share/letter/${encodeURIComponent(id)}`;
+    const fallback = {
+      title: 'সদস্যকে চিঠি লিখুন — চিরকুমার সংঘ বাংলাদেশ',
+      description: 'চিরকুমার সংঘ বাংলাদেশ এর সদস্যকে আপনার মনের কথা বা শুভেচ্ছা চিঠি পাঠান।',
+      imageUrl: `${origin}/api/og-image/page?path=${encodeURIComponent(`/letter/${id}`)}`,
+      pageUrl: canonical,
+      type: 'website',
+    };
+    const meta = isSocialPreviewCrawler(req)
+      ? await withFastOgTimeout(resolveLetterOgMeta(origin, id, canonical), fallback)
+      : fallback;
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -11766,10 +11841,15 @@ app.get('/member/:id', async (req, res, next) => {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
     const lowerId = id.toLowerCase();
-    const meta =
+    const canonical = `${OFFICIAL_WEBSITE_URL}/Share/member/${encodeURIComponent(id)}`;
+    const fallback =
       lowerId === 'login' || lowerId === 'dashboard'
         ? resolveStaticShareOgMeta(origin, `/member/${lowerId}`, `${OFFICIAL_WEBSITE_URL}/Share/member/${lowerId}`)
-        : await resolveMemberOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/member/${encodeURIComponent(id)}`);
+        : resolveStaticShareOgMeta(origin, '/members', canonical);
+    const meta =
+      lowerId !== 'login' && lowerId !== 'dashboard' && isSocialPreviewCrawler(req)
+        ? await withFastOgTimeout(resolveMemberOgMeta(origin, id, canonical), fallback)
+        : fallback;
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
@@ -11780,7 +11860,11 @@ app.get('/committee/:id', async (req, res, next) => {
   try {
     const id = cleanText(req.params.id, 80);
     const origin = getRequestOrigin(req);
-    const meta = await resolveCommitteeOgMeta(origin, id, `${OFFICIAL_WEBSITE_URL}/Share/committee/${encodeURIComponent(id)}`);
+    const canonical = `${OFFICIAL_WEBSITE_URL}/Share/committee/${encodeURIComponent(id)}`;
+    const fallback = resolveStaticShareOgMeta(origin, '/committees', canonical);
+    const meta = isSocialPreviewCrawler(req)
+      ? await withFastOgTimeout(resolveCommitteeOgMeta(origin, id, canonical), fallback)
+      : fallback;
     await serveDynamicOgSpa(req, res, meta);
   } catch (err) {
     next(err);
