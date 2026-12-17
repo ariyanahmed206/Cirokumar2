@@ -1406,6 +1406,26 @@ interface StoredMemberReferral {
   referredAt?: string;
 }
 
+interface StoredDrivePoolNode {
+  id: string;
+  label: string;
+  scriptUrl: string;
+  secret: string;
+  email?: string;
+  isPrimary: boolean;
+  enabled: boolean;
+  sheetId?: string;
+  sheetUrl?: string;
+  folderId?: string;
+  storageLimitBytes?: number;
+  storageUsedBytes?: number;
+  storageFreeBytes?: number;
+  lastCheckedAt?: string;
+  lastError?: string;
+  uploadedPhotosCount?: number;
+  createdAt: string;
+}
+
 interface StoredSiteExtras {
   slogans?: string[];
   constitution?: string;
@@ -1419,6 +1439,7 @@ interface StoredSiteExtras {
   liveChatThreadMeta?: Record<string, LiveChatThreadMeta>;
   memberDmThreadStates?: Record<string, StoredDmThreadState>;
   memberReferrals?: Record<string, StoredMemberReferral>;
+  drivePoolNodes?: StoredDrivePoolNode[];
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -4895,6 +4916,1582 @@ app.post('/api/admin/activities/:id/restore', requireSupabase, requireSuperAdmin
   } catch (err) {
     console.error('Restore activity error:', err);
     res.status(500).json({ error: 'আগের অবস্থায় ফিরিয়ে আনা যায়নি' });
+  }
+});
+
+// Database Storage Usage Stats & Safe Cleanup (Super Admin ONLY)
+const SUPABASE_FREE_LIMIT_BYTES = 500 * 1024 * 1024;
+const SYSTEM_NON_UNDO_ENTITY_TYPES = new Set([
+  'site_config_extra',
+  'site_views_store',
+  'push_config',
+  'live_chat_fb_config',
+  'member_edit_request',
+  'poll_record',
+  'poll_vote_record',
+  'push_subscription',
+  'live_chat_thread',
+  'live_chat_message',
+  'member_dm_message',
+  'member_group',
+  'member_group_message',
+  'member_audio_call',
+  'member_letter',
+]);
+
+type StorageCleanupTarget =
+  | 'expired_activities'
+  | 'old_calls'
+  | 'old_dm_media'
+  | 'old_dm_messages'
+  | 'old_group_messages'
+  | 'old_live_chat'
+  | 'resolved_edit_requests';
+
+const VALID_CLEANUP_TARGETS = new Set<StorageCleanupTarget>([
+  'expired_activities',
+  'old_calls',
+  'old_dm_media',
+  'old_dm_messages',
+  'old_group_messages',
+  'old_live_chat',
+  'resolved_edit_requests',
+]);
+
+async function fetchAllTableRowsSafe(
+  table: string,
+  selectCols = '*',
+  maxPages = 15,
+): Promise<Record<string, any>[]> {
+  if (!supabase) return [];
+  const pageSize = 1000;
+  const collected: Record<string, any>[] = [];
+  for (let page = 0; page < maxPages; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await supabase.from(table).select(selectCols).range(from, to);
+    if (error) {
+      if (isMissingSchemaError(error)) return [];
+      throw error;
+    }
+    const batch = (data || []) as Record<string, any>[];
+    collected.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return collected;
+}
+
+function estimateRowBytes(row: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(row), 'utf8') + 64;
+  } catch {
+    return 128;
+  }
+}
+
+function parseTimestampMs(row: Record<string, any>): number {
+  const candidates = [
+    row.created_at,
+    row.updated_at,
+    row.after_data?.createdAt,
+    row.after_data?.updatedAt,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c) {
+      const ms = Date.parse(c);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  return 0;
+}
+
+async function deleteModActivityIdsInBatches(ids: string[]): Promise<number> {
+  if (!supabase || ids.length === 0) return 0;
+  let deleted = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const { error } = await supabase.from('moderator_activities').delete().in('id', chunk);
+    if (error) throw error;
+    deleted += chunk.length;
+  }
+  return deleted;
+}
+
+async function deleteTableIdsInBatches(table: string, ids: string[]): Promise<number> {
+  if (!supabase || ids.length === 0) return 0;
+  let deleted = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const { error } = await supabase.from(table).delete().in('id', chunk);
+    if (error) {
+      if (isMissingSchemaError(error)) return deleted;
+      throw error;
+    }
+    deleted += chunk.length;
+  }
+  return deleted;
+}
+
+app.get('/api/admin/storage-stats', requireSupabase, requireSuperAdmin, async (req, res) => {
+  try {
+    const rawDays = Number(req.query.days);
+    const retentionDays = Number.isFinite(rawDays)
+      ? Math.min(365, Math.max(7, Math.floor(rawDays)))
+      : 30;
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - retentionDays * 86_400_000;
+
+    const [
+      members,
+      events,
+      notices,
+      news,
+      committees,
+      committeeMembers,
+      notifications,
+      payments,
+      contactMessages,
+      siteSettings,
+      admins,
+      polls,
+      pollVotes,
+      editRequestsTable,
+      pushSubsTable,
+      liveThreadsTable,
+      liveMsgsTable,
+      modActivities,
+    ] = await Promise.all([
+      fetchAllTableRowsSafe('members'),
+      fetchAllTableRowsSafe('events'),
+      fetchAllTableRowsSafe('notices'),
+      fetchAllTableRowsSafe('news'),
+      fetchAllTableRowsSafe('committees'),
+      fetchAllTableRowsSafe('committee_members'),
+      fetchAllTableRowsSafe('notifications'),
+      fetchAllTableRowsSafe('payments'),
+      fetchAllTableRowsSafe('contact_messages'),
+      fetchAllTableRowsSafe('site_settings'),
+      fetchAllTableRowsSafe('admins', 'id,username,role,created_at'),
+      fetchAllTableRowsSafe('polls'),
+      fetchAllTableRowsSafe('poll_votes'),
+      fetchAllTableRowsSafe('member_edit_requests'),
+      fetchAllTableRowsSafe('push_subscriptions'),
+      fetchAllTableRowsSafe('live_chat_threads'),
+      fetchAllTableRowsSafe('live_chat_messages'),
+      fetchAllTableRowsSafe('moderator_activities'),
+    ]);
+
+    type BucketKey =
+      | 'members'
+      | 'content'
+      | 'inbox_dm'
+      | 'groups'
+      | 'letters'
+      | 'calls'
+      | 'live_chat'
+      | 'committees'
+      | 'polls_and_edits'
+      | 'undo_logs'
+      | 'settings_and_system';
+
+    const buckets: Record<
+      BucketKey,
+      { key: BucketKey; label: string; description: string; rows: number; bytes: number; protected: boolean }
+    > = {
+      members: {
+        key: 'members',
+        label: 'সদস্য প্রোফাইল ও ছবি',
+        description: 'নিবন্ধিত সদস্যদের তথ্য ও প্রোফাইল ছবি',
+        rows: 0,
+        bytes: 0,
+        protected: true,
+      },
+      inbox_dm: {
+        key: 'inbox_dm',
+        label: 'ইনবক্স মেসেজ, ছবি ও ভয়েস',
+        description: 'সদস্যদের ব্যক্তিগত চ্যাট, পাঠানো ছবি ও ভয়েস ক্লিপ',
+        rows: 0,
+        bytes: 0,
+        protected: false,
+      },
+      groups: {
+        key: 'groups',
+        label: 'গ্রুপ চ্যাট ও মেসেজ',
+        description: 'সদস্যদের তৈরি গ্রুপ ও গ্রুপ মেসেজ',
+        rows: 0,
+        bytes: 0,
+        protected: false,
+      },
+      content: {
+        key: 'content',
+        label: 'ইভেন্ট, নোটিশ ও নিউজ',
+        description: 'পোস্টের লেখা, ছবি ও সংযুক্ত PDF ফাইল',
+        rows: 0,
+        bytes: 0,
+        protected: true,
+      },
+      letters: {
+        key: 'letters',
+        label: 'সদস্য চিঠি ও শেয়ার কার্ড',
+        description: 'সদস্যদের চিঠি ও উত্তর',
+        rows: 0,
+        bytes: 0,
+        protected: true,
+      },
+      live_chat: {
+        key: 'live_chat',
+        label: 'লাইভ চ্যাট ও সাপোর্ট',
+        description: 'ভিজিটর ও এডমিন সাপোর্ট মেসেজ',
+        rows: 0,
+        bytes: 0,
+        protected: false,
+      },
+      calls: {
+        key: 'calls',
+        label: 'অডিও কল লগ',
+        description: 'সদস্যদের অডিও কল সিগন্যাল ও ইতিহাস',
+        rows: 0,
+        bytes: 0,
+        protected: false,
+      },
+      committees: {
+        key: 'committees',
+        label: 'কমিটি ও পদবী',
+        description: 'কমিটির তালিকা ও সদস্য পদবী',
+        rows: 0,
+        bytes: 0,
+        protected: true,
+      },
+      polls_and_edits: {
+        key: 'polls_and_edits',
+        label: 'ভোট, পোল ও প্রোফাইল সংশোধন',
+        description: 'জরিপের ভোট ও প্রোফাইল পরিবর্তনের আবেদন',
+        rows: 0,
+        bytes: 0,
+        protected: false,
+      },
+      undo_logs: {
+        key: 'undo_logs',
+        label: 'মডারেটর অ্যাক্টিভিটি লগ',
+        description: '৭ দিনের Undo ইতিহাস ও অডিট লগ',
+        rows: 0,
+        bytes: 0,
+        protected: false,
+      },
+      settings_and_system: {
+        key: 'settings_and_system',
+        label: 'সাইট সেটিংস, বিজ্ঞপ্তি ও সিস্টেম',
+        description: 'হোম স্লাইডার, গঠনতন্ত্র, ডোনেশন, পুশ ও ভিজিট কাউন্ট',
+        rows: 0,
+        bytes: 0,
+        protected: true,
+      },
+    };
+
+    const addToBucket = (key: BucketKey, rows: Record<string, any>[]) => {
+      buckets[key].rows += rows.length;
+      for (const r of rows) {
+        buckets[key].bytes += estimateRowBytes(r);
+      }
+    };
+
+    addToBucket('members', members);
+    addToBucket('content', [...events, ...notices, ...news]);
+    addToBucket('committees', [...committees, ...committeeMembers]);
+    addToBucket('polls_and_edits', [...polls, ...pollVotes, ...editRequestsTable]);
+    addToBucket('live_chat', [...liveThreadsTable, ...liveMsgsTable]);
+    addToBucket('settings_and_system', [
+      ...notifications,
+      ...payments,
+      ...contactMessages,
+      ...siteSettings,
+      ...admins,
+      ...pushSubsTable,
+    ]);
+
+    const cleanable: Record<
+      StorageCleanupTarget,
+      { target: StorageCleanupTarget; label: string; description: string; count: number; bytes: number; safeNote: string }
+    > = {
+      expired_activities: {
+        target: 'expired_activities',
+        label: 'মেয়াদোত্তীর্ণ মডারেটর Undo লগ',
+        description: '৭ দিনের মেয়াদ শেষ হওয়া বা ইতিমধ্যে রিস্টোর করা অ্যাক্টিভিটি লগ মুছুন',
+        count: 0,
+        bytes: 0,
+        safeNote: 'সাইটের কোনো মূল তথ্য বা সদস্য প্রোফাইল স্পর্শ করবে না',
+      },
+      old_calls: {
+        target: 'old_calls',
+        label: 'পুরোনো অডিও কল রেকর্ড',
+        description: `${retentionDays} দিনের বেশি পুরোনো কল লগ ও সিগন্যালিং ডেটা মুছুন`,
+        count: 0,
+        bytes: 0,
+        safeNote: 'সদস্যদের টেক্সট বা প্রোফাইল ঠিক থাকবে',
+      },
+      old_dm_media: {
+        target: 'old_dm_media',
+        label: 'পুরোনো ইনবক্স ছবি ও ভয়েস ক্লিপ (সুপারিশকৃত)',
+        description: `${retentionDays} দিনের বেশি পুরোনো চ্যাটের ভারী ছবি/ভয়েস সরিয়ে শুধু লেখা রাখুন`,
+        count: 0,
+        bytes: 0,
+        safeNote: 'সব চ্যাট টেক্সট অক্ষত থাকবে, কেবল ভারী মিডিয়া পরিষ্কার হবে',
+      },
+      old_group_messages: {
+        target: 'old_group_messages',
+        label: 'পুরোনো গ্রুপ মেসেজ',
+        description: `${retentionDays} দিনের বেশি পুরোনো গ্রুপ চ্যাট মেসেজ মুছুন`,
+        count: 0,
+        bytes: 0,
+        safeNote: 'গ্রুপের নাম ও সদস্য তালিকা অক্ষত থাকবে',
+      },
+      old_live_chat: {
+        target: 'old_live_chat',
+        label: 'পুরোনো লাইভ চ্যাট মেসেজ',
+        description: `${retentionDays} দিনের বেশি পুরোনো লাইভ সাপোর্ট চ্যাট মুছুন`,
+        count: 0,
+        bytes: 0,
+        safeNote: 'সাম্প্রতিক চ্যাটগুলো অক্ষত থাকবে',
+      },
+      resolved_edit_requests: {
+        target: 'resolved_edit_requests',
+        label: 'সম্পন্ন প্রোফাইল সংশোধন আবেদন',
+        description: `${retentionDays} দিনের বেশি পুরোনো অনুমোদিত/বাতিল আবেদন লগ মুছুন`,
+        count: 0,
+        bytes: 0,
+        safeNote: 'অপেক্ষমাণ (Pending) আবেদন মুছবে না',
+      },
+      old_dm_messages: {
+        target: 'old_dm_messages',
+        label: 'পুরোনো ইনবক্সের সম্পূর্ণ মেসেজ',
+        description: `${retentionDays} দিনের বেশি পুরোনো ব্যক্তিগত ইনবক্স মেসেজ স্থায়ীভাবে মুছুন`,
+        count: 0,
+        bytes: 0,
+        safeNote: 'সতর্কতা: লেখা ও মিডিয়া উভয়ই মুছে যাবে',
+      },
+    };
+
+    for (const row of editRequestsTable) {
+      const status = String(row.status || 'pending');
+      const ts = parseTimestampMs(row);
+      if (status !== 'pending' && ts > 0 && ts < cutoffMs) {
+        cleanable.resolved_edit_requests.count += 1;
+        cleanable.resolved_edit_requests.bytes += estimateRowBytes(row);
+      }
+    }
+
+    for (const row of liveMsgsTable) {
+      const ts = parseTimestampMs(row);
+      if (ts > 0 && ts < cutoffMs) {
+        cleanable.old_live_chat.count += 1;
+        cleanable.old_live_chat.bytes += estimateRowBytes(row);
+      }
+    }
+    for (const row of liveThreadsTable) {
+      const ts = parseTimestampMs(row);
+      if (ts > 0 && ts < cutoffMs) {
+        cleanable.old_live_chat.count += 1;
+        cleanable.old_live_chat.bytes += estimateRowBytes(row);
+      }
+    }
+
+    for (const row of modActivities) {
+      const et = String(row.entity_type || '');
+      const rowBytes = estimateRowBytes(row);
+      const ts = parseTimestampMs(row);
+
+      if (
+        et === 'site_config_extra' ||
+        et === 'site_views_store' ||
+        et === 'push_config' ||
+        et === 'live_chat_fb_config' ||
+        et === 'push_subscription'
+      ) {
+        buckets.settings_and_system.rows += 1;
+        buckets.settings_and_system.bytes += rowBytes;
+        continue;
+      }
+
+      if (et === 'member_dm_message') {
+        buckets.inbox_dm.rows += 1;
+        buckets.inbox_dm.bytes += rowBytes;
+        if (ts > 0 && ts < cutoffMs) {
+          cleanable.old_dm_messages.count += 1;
+          cleanable.old_dm_messages.bytes += rowBytes;
+          const after = (row.after_data || {}) as Record<string, any>;
+          const mediaBytes =
+            (typeof after.imageUrl === 'string' ? Buffer.byteLength(after.imageUrl, 'utf8') : 0) +
+            (typeof after.audioUrl === 'string' ? Buffer.byteLength(after.audioUrl, 'utf8') : 0);
+          if (mediaBytes > 0) {
+            cleanable.old_dm_media.count += 1;
+            cleanable.old_dm_media.bytes += mediaBytes;
+          }
+        }
+        continue;
+      }
+
+      if (et === 'member_group' || et === 'member_group_message') {
+        buckets.groups.rows += 1;
+        buckets.groups.bytes += rowBytes;
+        if (et === 'member_group_message' && ts > 0 && ts < cutoffMs) {
+          const kind = String(row.after_data?.kind || '');
+          if (kind !== 'system') {
+            cleanable.old_group_messages.count += 1;
+            cleanable.old_group_messages.bytes += rowBytes;
+          }
+        }
+        continue;
+      }
+
+      if (et === 'member_audio_call') {
+        buckets.calls.rows += 1;
+        buckets.calls.bytes += rowBytes;
+        if (ts > 0 && ts < cutoffMs) {
+          cleanable.old_calls.count += 1;
+          cleanable.old_calls.bytes += rowBytes;
+        }
+        continue;
+      }
+
+      if (et === 'member_letter') {
+        buckets.letters.rows += 1;
+        buckets.letters.bytes += rowBytes;
+        continue;
+      }
+
+      if (et === 'live_chat_thread' || et === 'live_chat_message') {
+        buckets.live_chat.rows += 1;
+        buckets.live_chat.bytes += rowBytes;
+        if (ts > 0 && ts < cutoffMs) {
+          cleanable.old_live_chat.count += 1;
+          cleanable.old_live_chat.bytes += rowBytes;
+        }
+        continue;
+      }
+
+      if (et === 'member_edit_request') {
+        buckets.polls_and_edits.rows += 1;
+        buckets.polls_and_edits.bytes += rowBytes;
+        const status = String(row.after_data?.status || 'pending');
+        if (status !== 'pending' && ts > 0 && ts < cutoffMs) {
+          cleanable.resolved_edit_requests.count += 1;
+          cleanable.resolved_edit_requests.bytes += rowBytes;
+        }
+        continue;
+      }
+
+      if (et === 'poll_record' || et === 'poll_vote_record') {
+        buckets.polls_and_edits.rows += 1;
+        buckets.polls_and_edits.bytes += rowBytes;
+        continue;
+      }
+
+      // Remaining rows are moderator undo activity logs
+      buckets.undo_logs.rows += 1;
+      buckets.undo_logs.bytes += rowBytes;
+      const expMs = row.expires_at ? Date.parse(String(row.expires_at)) : 0;
+      const isExpired = Number.isFinite(expMs) && expMs > 0 && expMs < nowMs;
+      if (!SYSTEM_NON_UNDO_ENTITY_TYPES.has(et) && (Boolean(row.restored_at) || isExpired || (ts > 0 && ts < cutoffMs))) {
+        cleanable.expired_activities.count += 1;
+        cleanable.expired_activities.bytes += rowBytes;
+      }
+    }
+
+    const categories = Object.values(buckets).sort((a, b) => b.bytes - a.bytes);
+    const totalRawBytes = categories.reduce((sum, item) => sum + item.bytes, 0);
+    // Include ~15% PostgreSQL index/TOAST overhead estimate
+    const estimatedUsedBytes = Math.round(totalRawBytes * 1.15);
+    const totalRows = categories.reduce((sum, item) => sum + item.rows, 0);
+    const usagePercent = Math.min(100, Number(((estimatedUsedBytes / SUPABASE_FREE_LIMIT_BYTES) * 100).toFixed(2)));
+
+    res.json({
+      limitBytes: SUPABASE_FREE_LIMIT_BYTES,
+      rawBytes: totalRawBytes,
+      estimatedUsedBytes,
+      remainingBytes: Math.max(0, SUPABASE_FREE_LIMIT_BYTES - estimatedUsedBytes),
+      usagePercent,
+      totalRows,
+      retentionDays,
+      categories,
+      cleanupOptions: Object.values(cleanable),
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('Storage stats error:', err);
+    res.status(500).json({ error: 'ডাটাবেজ স্টোরেজের হিসাব লোড করা যায়নি' });
+  }
+});
+
+app.post('/api/admin/storage-cleanup', requireSupabase, requireSuperAdmin, async (req, res) => {
+  try {
+    const target = cleanText(req.body?.target, 60) as StorageCleanupTarget;
+    if (!VALID_CLEANUP_TARGETS.has(target)) {
+      res.status(400).json({ error: 'সঠিক ক্লিনআপ ক্যাটাগরি নির্বাচন করুন' });
+      return;
+    }
+
+    const rawDays = Number(req.body?.olderThanDays);
+    const olderThanDays = Number.isFinite(rawDays)
+      ? Math.min(365, Math.max(7, Math.floor(rawDays)))
+      : 30;
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - olderThanDays * 86_400_000;
+
+    let deletedCount = 0;
+    let updatedCount = 0;
+    let freedBytes = 0;
+
+    if (target === 'expired_activities') {
+      const rows = await fetchAllTableRowsSafe('moderator_activities');
+      const ids: string[] = [];
+      for (const row of rows) {
+        const et = String(row.entity_type || '');
+        if (SYSTEM_NON_UNDO_ENTITY_TYPES.has(et)) continue;
+        const expMs = row.expires_at ? Date.parse(String(row.expires_at)) : 0;
+        const isExpired = Number.isFinite(expMs) && expMs > 0 && expMs < nowMs;
+        const ts = parseTimestampMs(row);
+        if (Boolean(row.restored_at) || isExpired || (ts > 0 && ts < cutoffMs)) {
+          ids.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      deletedCount = await deleteModActivityIdsInBatches(ids);
+    } else if (target === 'old_calls') {
+      const rows = await fetchAllTableRowsSafe('moderator_activities');
+      const ids: string[] = [];
+      for (const row of rows) {
+        if (String(row.entity_type || '') !== 'member_audio_call') continue;
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          ids.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      deletedCount = await deleteModActivityIdsInBatches(ids);
+    } else if (target === 'old_dm_media') {
+      const rows = await fetchAllTableRowsSafe('moderator_activities');
+      for (const row of rows) {
+        if (String(row.entity_type || '') !== 'member_dm_message') continue;
+        const ts = parseTimestampMs(row);
+        if (!(ts > 0 && ts < cutoffMs)) continue;
+        const after = (row.after_data || {}) as Record<string, any>;
+        const imgBytes = typeof after.imageUrl === 'string' ? Buffer.byteLength(after.imageUrl, 'utf8') : 0;
+        const audBytes = typeof after.audioUrl === 'string' ? Buffer.byteLength(after.audioUrl, 'utf8') : 0;
+        if (imgBytes === 0 && audBytes === 0) continue;
+
+        const nextAfter: Record<string, any> = { ...after };
+        delete nextAfter.imageUrl;
+        delete nextAfter.audioUrl;
+        nextAfter.kind = 'text';
+        nextAfter.mediaExpired = true;
+        if (!String(nextAfter.text || '').trim() || nextAfter.text === '📷 ছবি পাঠিয়েছেন' || nextAfter.text === '🎤 ভয়েস মেসেজ') {
+          nextAfter.text = '📎 পুরোনো মিডিয়া সংরক্ষণাগারে স্থানান্তরিত (জায়গা খালি করা হয়েছে)';
+        }
+        const { error } = await supabase!
+          .from('moderator_activities')
+          .update({ after_data: nextAfter })
+          .eq('id', String(row.id));
+        if (!error) {
+          updatedCount += 1;
+          freedBytes += imgBytes + audBytes;
+        }
+      }
+    } else if (target === 'old_dm_messages') {
+      const rows = await fetchAllTableRowsSafe('moderator_activities');
+      const ids: string[] = [];
+      for (const row of rows) {
+        if (String(row.entity_type || '') !== 'member_dm_message') continue;
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          ids.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      deletedCount = await deleteModActivityIdsInBatches(ids);
+    } else if (target === 'old_group_messages') {
+      const rows = await fetchAllTableRowsSafe('moderator_activities');
+      const ids: string[] = [];
+      for (const row of rows) {
+        if (String(row.entity_type || '') !== 'member_group_message') continue;
+        if (String(row.after_data?.kind || '') === 'system') continue;
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          ids.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      deletedCount = await deleteModActivityIdsInBatches(ids);
+    } else if (target === 'old_live_chat') {
+      const [modRows, liveMsgs, liveThreads] = await Promise.all([
+        fetchAllTableRowsSafe('moderator_activities'),
+        fetchAllTableRowsSafe('live_chat_messages'),
+        fetchAllTableRowsSafe('live_chat_threads'),
+      ]);
+      const modIds: string[] = [];
+      for (const row of modRows) {
+        const et = String(row.entity_type || '');
+        if (et !== 'live_chat_message' && et !== 'live_chat_thread') continue;
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          modIds.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      const msgIds: string[] = [];
+      for (const row of liveMsgs) {
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          msgIds.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      const threadIds: string[] = [];
+      for (const row of liveThreads) {
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          threadIds.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      deletedCount += await deleteModActivityIdsInBatches(modIds);
+      deletedCount += await deleteTableIdsInBatches('live_chat_messages', msgIds);
+      deletedCount += await deleteTableIdsInBatches('live_chat_threads', threadIds);
+    } else if (target === 'resolved_edit_requests') {
+      const [modRows, editRows] = await Promise.all([
+        fetchAllTableRowsSafe('moderator_activities'),
+        fetchAllTableRowsSafe('member_edit_requests'),
+      ]);
+      const modIds: string[] = [];
+      for (const row of modRows) {
+        if (String(row.entity_type || '') !== 'member_edit_request') continue;
+        const status = String(row.after_data?.status || 'pending');
+        if (status === 'pending') continue;
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          modIds.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      const tableIds: string[] = [];
+      for (const row of editRows) {
+        const status = String(row.status || 'pending');
+        if (status === 'pending') continue;
+        const ts = parseTimestampMs(row);
+        if (ts > 0 && ts < cutoffMs) {
+          tableIds.push(String(row.id));
+          freedBytes += estimateRowBytes(row);
+        }
+      }
+      deletedCount += await deleteModActivityIdsInBatches(modIds);
+      deletedCount += await deleteTableIdsInBatches('member_edit_requests', tableIds);
+    }
+
+    invalidateBootstrapCache();
+    res.json({
+      ok: true,
+      target,
+      deletedCount,
+      updatedCount,
+      freedBytes,
+    });
+  } catch (err) {
+    console.error('Storage cleanup error:', err);
+    res.status(500).json({ error: 'ডেটা পরিষ্কার করা যায়নি' });
+  }
+});
+
+// Multi-Account Google Drive & Google Sheets Community Feed Pool
+function validateAppsScriptExecUrl(rawUrl: string): string | null {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol !== 'https:') return null;
+    if (u.hostname.toLowerCase() !== 'script.google.com') return null;
+    if (!/^\/macros\/s\/[A-Za-z0-9_-]{10,180}\/exec$/i.test(u.pathname)) return null;
+    return `https://script.google.com${u.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function maskDriveSecret(secret: string): string {
+  const s = String(secret || '');
+  if (s.length <= 6) return '••••••';
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+function summarizeDriveNode(node: StoredDrivePoolNode) {
+  let scriptHostPath = '';
+  try {
+    const u = new URL(node.scriptUrl);
+    const segs = u.pathname.split('/').filter(Boolean);
+    const deployId = segs[2] || '';
+    scriptHostPath = deployId.length > 14 ? `.../${deployId.slice(0, 6)}...${deployId.slice(-6)}/exec` : u.pathname;
+  } catch {
+    scriptHostPath = 'script.google.com';
+  }
+  return {
+    id: node.id,
+    label: node.label,
+    email: node.email || undefined,
+    isPrimary: Boolean(node.isPrimary),
+    enabled: Boolean(node.enabled),
+    hasSecret: Boolean(node.secret),
+    maskedSecret: maskDriveSecret(node.secret),
+    scriptHostPath,
+    sheetId: node.sheetId || undefined,
+    sheetUrl: node.sheetUrl || undefined,
+    folderId: node.folderId || undefined,
+    storageLimitBytes: node.storageLimitBytes,
+    storageUsedBytes: node.storageUsedBytes,
+    storageFreeBytes: node.storageFreeBytes,
+    lastCheckedAt: node.lastCheckedAt,
+    lastError: node.lastError,
+    uploadedPhotosCount: node.uploadedPhotosCount || 0,
+  };
+}
+
+async function callAppsScriptNode<T = Record<string, any>>(
+  node: StoredDrivePoolNode,
+  action: string,
+  payload: Record<string, any> = {},
+  timeoutMs = 20_000,
+): Promise<T> {
+  const safeUrl = validateAppsScriptExecUrl(node.scriptUrl);
+  if (!safeUrl) {
+    throw new Error('অবৈধ Google Apps Script URL');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(safeUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ...payload,
+        action,
+        secret: node.secret,
+      }),
+    });
+    const text = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      if (text.includes('<!DOCTYPE html>') || text.includes('Sign in')) {
+        throw new Error('Apps Script Web App-এ "Who has access: Anyone" সেট করা নেই');
+      }
+      throw new Error('Google Apps Script থেকে সঠিক উত্তর পাওয়া যায়নি');
+    }
+    if (!parsed || parsed.ok !== true) {
+      throw new Error(String(parsed?.error || 'Google Drive ব্রিজ ত্রুটি'));
+    }
+    return parsed as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface RawSheetFeedPayload {
+  posts: Array<Record<string, any>>;
+  comments: Array<Record<string, any>>;
+  likes: Array<Record<string, any>>;
+  cachedAt: string;
+}
+
+const COMMUNITY_FEED_FRESH_MS = 25_000;
+const COMMUNITY_FEED_STALE_MS = 15 * 60_000;
+let communityFeedCache: {
+  nodeId: string;
+  data: RawSheetFeedPayload;
+  freshUntil: number;
+  staleUntil: number;
+} | null = null;
+let communityFeedInFlight: Promise<RawSheetFeedPayload | null> | null = null;
+
+function invalidateCommunityFeedCache() {
+  communityFeedCache = null;
+  communityFeedInFlight = null;
+}
+
+const COMMUNITY_MEDIA_CACHE_MAX = 60;
+const communityMediaCache = new Map<
+  string,
+  { buf: Buffer; mime: string; cachedAt: number }
+>();
+
+function setCommunityMediaCache(key: string, buf: Buffer, mime: string) {
+  if (buf.length > 3 * 1024 * 1024) return;
+  if (communityMediaCache.has(key)) communityMediaCache.delete(key);
+  communityMediaCache.set(key, { buf, mime, cachedAt: Date.now() });
+  while (communityMediaCache.size > COMMUNITY_MEDIA_CACHE_MAX) {
+    const oldestKey = communityMediaCache.keys().next().value;
+    if (!oldestKey) break;
+    communityMediaCache.delete(oldestKey);
+  }
+}
+
+function getPrimarySheetNode(nodes: StoredDrivePoolNode[]): StoredDrivePoolNode | null {
+  const enabled = nodes.filter((n) => n.enabled);
+  return enabled.find((n) => n.isPrimary) || enabled[0] || null;
+}
+
+async function fetchRawCommunityFeed(primary: StoredDrivePoolNode, bypass = false): Promise<RawSheetFeedPayload> {
+  const now = Date.now();
+  if (
+    !bypass &&
+    communityFeedCache &&
+    communityFeedCache.nodeId === primary.id &&
+    communityFeedCache.staleUntil > now
+  ) {
+    if (communityFeedCache.freshUntil <= now && !communityFeedInFlight) {
+      void (async () => {
+        try {
+          const fresh = await fetchRawCommunityFeed(primary, true);
+          return fresh;
+        } catch {
+          return null;
+        }
+      })();
+    }
+    return communityFeedCache.data;
+  }
+  if (communityFeedInFlight) {
+    const res = await communityFeedInFlight;
+    if (res) return res;
+  }
+  communityFeedInFlight = (async () => {
+    try {
+      const resp = await callAppsScriptNode<{
+        ok: true;
+        sheetId?: string;
+        sheetUrl?: string;
+        posts: Array<Record<string, any>>;
+        comments: Array<Record<string, any>>;
+        likes: Array<Record<string, any>>;
+      }>(primary, 'getFeed', {});
+      const payload: RawSheetFeedPayload = {
+        posts: Array.isArray(resp.posts) ? resp.posts : [],
+        comments: Array.isArray(resp.comments) ? resp.comments : [],
+        likes: Array.isArray(resp.likes) ? resp.likes : [],
+        cachedAt: new Date().toISOString(),
+      };
+      const t = Date.now();
+      communityFeedCache = {
+        nodeId: primary.id,
+        data: payload,
+        freshUntil: t + COMMUNITY_FEED_FRESH_MS,
+        staleUntil: t + COMMUNITY_FEED_STALE_MS,
+      };
+      return payload;
+    } finally {
+      communityFeedInFlight = null;
+    }
+  })();
+  const out = await communityFeedInFlight;
+  if (!out) throw new Error('ফিড লোড করা যায়নি');
+  return out;
+}
+
+async function hydrateFeedPosts(raw: RawSheetFeedPayload, viewerMemberId: string | null) {
+  const commentsByPost = new Map<string, any[]>();
+  for (const c of raw.comments) {
+    const pid = String(c.postId || '');
+    if (!pid) continue;
+    const list = commentsByPost.get(pid) || [];
+    list.push({
+      id: String(c.id || ''),
+      postId: pid,
+      memberId: String(c.memberId || ''),
+      memberNo: String(c.memberNo || ''),
+      memberName: String(c.memberName || 'সদস্য'),
+      memberPhoto: c.memberPhoto ? String(c.memberPhoto) : undefined,
+      text: String(c.text || ''),
+      createdAt: String(c.createdAt || new Date().toISOString()),
+    });
+    commentsByPost.set(pid, list);
+  }
+
+  const likesByPost = new Map<string, Set<string>>();
+  for (const lk of raw.likes) {
+    const pid = String(lk.postId || '');
+    const mid = String(lk.memberId || '');
+    if (!pid || !mid) continue;
+    const set = likesByPost.get(pid) || new Set<string>();
+    set.add(mid);
+    likesByPost.set(pid, set);
+  }
+
+  const posts = raw.posts
+    .map((p) => {
+      const id = String(p.id || '');
+      let mediaList: Array<{ nodeId: string; fileId: string; url: string; sizeBytes?: number }> = [];
+      try {
+        const parsed = typeof p.mediaJson === 'string' && p.mediaJson ? JSON.parse(p.mediaJson) : [];
+        if (Array.isArray(parsed)) {
+          mediaList = parsed
+            .filter((m) => m && typeof m.nodeId === 'string' && typeof m.fileId === 'string')
+            .map((m) => ({
+              nodeId: String(m.nodeId),
+              fileId: String(m.fileId),
+              url: `/api/community/media/${encodeURIComponent(String(m.nodeId))}/${encodeURIComponent(String(m.fileId))}`,
+              sizeBytes: typeof m.sizeBytes === 'number' ? m.sizeBytes : undefined,
+            }));
+        }
+      } catch {
+        mediaList = [];
+      }
+      const postComments = (commentsByPost.get(id) || []).sort((a, b) =>
+        String(a.createdAt).localeCompare(String(b.createdAt)),
+      );
+      const postLikes = likesByPost.get(id) || new Set<string>();
+      return {
+        id,
+        memberId: String(p.memberId || ''),
+        memberNo: String(p.memberNo || ''),
+        memberName: String(p.memberName || 'সদস্য'),
+        memberArea: p.memberArea ? String(p.memberArea) : undefined,
+        memberPhoto: p.memberPhoto ? String(p.memberPhoto) : undefined,
+        text: String(p.text || ''),
+        media: mediaList,
+        likeCount: postLikes.size,
+        likedByMe: Boolean(viewerMemberId && postLikes.has(viewerMemberId)),
+        commentCount: postComments.length,
+        comments: postComments,
+        createdAt: String(p.createdAt || ''),
+      };
+    })
+    .filter((p) => p.id)
+    .sort((a, b) => Date.parse(b.createdAt || '0') - Date.parse(a.createdAt || '0'));
+
+  return posts;
+}
+
+app.get('/api/admin/drive-pool', requireSupabase, requireSuperAdmin, async (_req, res) => {
+  const extras = await loadSiteExtras();
+  const nodes = Array.isArray(extras.drivePoolNodes) ? extras.drivePoolNodes : [];
+  const totalLimitBytes = nodes.reduce((s, n) => s + (n.enabled ? Number(n.storageLimitBytes || 0) : 0), 0);
+  const totalFreeBytes = nodes.reduce((s, n) => s + (n.enabled ? Number(n.storageFreeBytes || 0) : 0), 0);
+  res.json({
+    nodes: nodes.map(summarizeDriveNode),
+    totalLimitBytes,
+    totalFreeBytes,
+    enabledCount: nodes.filter((n) => n.enabled).length,
+  });
+});
+
+app.post('/api/admin/drive-pool', requireSupabase, requireSuperAdmin, async (req, res) => {
+  try {
+    const label = cleanText(req.body?.label, 80) || 'Google Drive অ্যাকাউন্ট';
+    const rawUrl = String(req.body?.scriptUrl || '').trim();
+    const secret = cleanText(req.body?.secret, 140);
+    const makePrimary = Boolean(req.body?.isPrimary);
+
+    const scriptUrl = validateAppsScriptExecUrl(rawUrl);
+    if (!scriptUrl) {
+      res.status(400).json({
+        error: 'সঠিক Google Apps Script Web App লিংক দিন (https://script.google.com/macros/s/.../exec)',
+      });
+      return;
+    }
+    if (!secret || secret.length < 8) {
+      res.status(400).json({ error: 'কমপক্ষে ৮ অক্ষরের সিক্রেট কী দিন' });
+      return;
+    }
+
+    const extras = await loadSiteExtras(true);
+    const existing = Array.isArray(extras.drivePoolNodes) ? [...extras.drivePoolNodes] : [];
+    if (existing.some((n) => n.scriptUrl === scriptUrl)) {
+      res.status(409).json({ error: 'এই Apps Script লিংকটি ইতিমধ্যে যুক্ত আছে' });
+      return;
+    }
+
+    const isPrimary = makePrimary || existing.length === 0;
+    const tempNode: StoredDrivePoolNode = {
+      id: makeId('drv'),
+      label,
+      scriptUrl,
+      secret,
+      isPrimary,
+      enabled: true,
+      uploadedPhotosCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const ping = await callAppsScriptNode<{
+      ok: true;
+      email?: string;
+      folderId?: string;
+      sheetId?: string;
+      sheetUrl?: string;
+      storageLimitBytes?: number;
+      storageUsedBytes?: number;
+      storageFreeBytes?: number;
+    }>(tempNode, 'ping', { initSheet: isPrimary });
+
+    tempNode.email = ping.email || undefined;
+    tempNode.folderId = ping.folderId || undefined;
+    tempNode.sheetId = ping.sheetId || undefined;
+    tempNode.sheetUrl = ping.sheetUrl || undefined;
+    tempNode.storageLimitBytes = Number(ping.storageLimitBytes || 0);
+    tempNode.storageUsedBytes = Number(ping.storageUsedBytes || 0);
+    tempNode.storageFreeBytes = Number(ping.storageFreeBytes || 0);
+    tempNode.lastCheckedAt = new Date().toISOString();
+    tempNode.lastError = undefined;
+
+    const updated = isPrimary
+      ? [...existing.map((n) => ({ ...n, isPrimary: false })), tempNode]
+      : [...existing, tempNode];
+
+    await saveSiteExtras({ drivePoolNodes: updated });
+    invalidateCommunityFeedCache();
+    res.status(201).json({ ok: true, node: summarizeDriveNode(tempNode) });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Google Drive সংযোগ যাচাই করা যায়নি' });
+  }
+});
+
+app.post('/api/admin/drive-pool/:id/test', requireSupabase, requireSuperAdmin, async (req, res) => {
+  try {
+    const id = cleanText(req.params.id, 80);
+    const extras = await loadSiteExtras(true);
+    const nodes = Array.isArray(extras.drivePoolNodes) ? [...extras.drivePoolNodes] : [];
+    const idx = nodes.findIndex((n) => n.id === id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'ড্রাইভ অ্যাকাউন্ট পাওয়া যায়নি' });
+      return;
+    }
+    const target = { ...nodes[idx] };
+    try {
+      const ping = await callAppsScriptNode<{
+        ok: true;
+        email?: string;
+        folderId?: string;
+        sheetId?: string;
+        sheetUrl?: string;
+        storageLimitBytes?: number;
+        storageUsedBytes?: number;
+        storageFreeBytes?: number;
+      }>(target, 'ping', { initSheet: target.isPrimary });
+      target.email = ping.email || target.email;
+      target.folderId = ping.folderId || target.folderId;
+      target.sheetId = ping.sheetId || target.sheetId;
+      target.sheetUrl = ping.sheetUrl || target.sheetUrl;
+      target.storageLimitBytes = Number(ping.storageLimitBytes || 0);
+      target.storageUsedBytes = Number(ping.storageUsedBytes || 0);
+      target.storageFreeBytes = Number(ping.storageFreeBytes || 0);
+      target.lastCheckedAt = new Date().toISOString();
+      target.lastError = undefined;
+      nodes[idx] = target;
+      await saveSiteExtras({ drivePoolNodes: nodes });
+      res.json({ ok: true, node: summarizeDriveNode(target) });
+    } catch (err: any) {
+      target.lastCheckedAt = new Date().toISOString();
+      target.lastError = err?.message || 'সংযোগ ব্যর্থ';
+      nodes[idx] = target;
+      await saveSiteExtras({ drivePoolNodes: nodes });
+      res.status(400).json({ error: target.lastError });
+    }
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'টেস্ট করা যায়নি' });
+  }
+});
+
+app.patch('/api/admin/drive-pool/:id', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const extras = await loadSiteExtras(true);
+  const nodes = Array.isArray(extras.drivePoolNodes) ? [...extras.drivePoolNodes] : [];
+  const idx = nodes.findIndex((n) => n.id === id);
+  if (idx < 0) {
+    res.status(404).json({ error: 'ড্রাইভ অ্যাকাউন্ট পাওয়া যায়নি' });
+    return;
+  }
+
+  let nextNodes = nodes.map((n) => ({ ...n }));
+  if (typeof req.body?.enabled === 'boolean') {
+    nextNodes[idx].enabled = req.body.enabled;
+  }
+  if (typeof req.body?.label === 'string' && req.body.label.trim()) {
+    nextNodes[idx].label = cleanText(req.body.label, 80);
+  }
+  if (req.body?.isPrimary === true) {
+    nextNodes = nextNodes.map((n, i) => ({
+      ...n,
+      isPrimary: i === idx,
+      enabled: i === idx ? true : n.enabled,
+    }));
+    try {
+      const ping = await callAppsScriptNode<Record<string, any>>(nextNodes[idx], 'ping', { initSheet: true });
+      nextNodes[idx].sheetId = ping.sheetId || nextNodes[idx].sheetId;
+      nextNodes[idx].sheetUrl = ping.sheetUrl || nextNodes[idx].sheetUrl;
+      nextNodes[idx].lastCheckedAt = new Date().toISOString();
+      nextNodes[idx].lastError = undefined;
+    } catch {
+      // ignore immediate ping failure during flag toggle
+    }
+    invalidateCommunityFeedCache();
+  }
+
+  await saveSiteExtras({ drivePoolNodes: nextNodes });
+  res.json({ ok: true, node: summarizeDriveNode(nextNodes[idx]) });
+});
+
+app.delete('/api/admin/drive-pool/:id', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const extras = await loadSiteExtras(true);
+  const nodes = Array.isArray(extras.drivePoolNodes) ? [...extras.drivePoolNodes] : [];
+  const remaining = nodes.filter((n) => n.id !== id);
+  if (remaining.length === nodes.length) {
+    res.status(404).json({ error: 'ড্রাইভ অ্যাকাউন্ট পাওয়া যায়নি' });
+    return;
+  }
+  if (remaining.length > 0 && !remaining.some((n) => n.isPrimary)) {
+    remaining[0] = { ...remaining[0], isPrimary: true };
+  }
+  await saveSiteExtras({ drivePoolNodes: remaining });
+  invalidateCommunityFeedCache();
+  res.json({ ok: true });
+});
+
+// Public & Member Community Feed Routes (0 MB Supabase storage for posts/likes/comments/photos)
+app.get('/api/community/feed', requireSupabase, async (req, res) => {
+  try {
+    const extras = await loadSiteExtras();
+    const nodes = Array.isArray(extras.drivePoolNodes) ? extras.drivePoolNodes : [];
+    const primary = getPrimarySheetNode(nodes);
+    const enabledNodes = nodes.filter((n) => n.enabled);
+    const totalFreeBytes = enabledNodes.reduce((s, n) => s + Number(n.storageFreeBytes || 0), 0);
+
+    if (!primary) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        configured: false,
+        driveCount: 0,
+        totalFreeBytes: 0,
+        posts: [],
+      });
+      return;
+    }
+
+    const memberSession = await resolveMemberSessionWithMeta(req).catch(() => null);
+    const viewerMemberId = memberSession ? String(memberSession.memberRow.id) : null;
+    const raw = await fetchRawCommunityFeed(primary);
+    const posts = await hydrateFeedPosts(raw, viewerMemberId);
+
+    res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+    res.json({
+      configured: true,
+      driveCount: enabledNodes.length,
+      totalFreeBytes,
+      posts,
+      cachedAt: raw.cachedAt,
+    });
+  } catch (err: any) {
+    console.error('Community feed load error:', err);
+    res.status(502).json({ error: err?.message || 'কমিউনিটি ফিড লোড করা যায়নি' });
+  }
+});
+
+app.get('/api/community/media/:nodeId/:fileId', requireSupabase, async (req, res) => {
+  const nodeId = cleanText(req.params.nodeId, 80);
+  const fileId = cleanText(req.params.fileId, 140);
+  if (!/^[A-Za-z0-9_-]{10,130}$/.test(fileId)) {
+    res.status(400).send('Invalid file id');
+    return;
+  }
+
+  const cacheKey = `${nodeId}:${fileId}`;
+  const cached = communityMediaCache.get(cacheKey);
+  if (cached) {
+    res.setHeader('Content-Type', cached.mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(cached.buf);
+    return;
+  }
+
+  const extras = await loadSiteExtras();
+  const nodes = Array.isArray(extras.drivePoolNodes) ? extras.drivePoolNodes : [];
+  const node = nodes.find((n) => n.id === nodeId);
+  if (!node) {
+    res.status(404).send('Media node not found');
+    return;
+  }
+
+  // Try fast Google Drive CDN thumbnail first, then fallback to Apps Script blob fetch
+  try {
+    const thumbRes = await fetch(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1400`, {
+      redirect: 'follow',
+    });
+    const contentType = String(thumbRes.headers.get('content-type') || '');
+    if (thumbRes.ok && contentType.startsWith('image/')) {
+      const ab = await thumbRes.arrayBuffer();
+      const buf = Buffer.from(ab);
+      if (buf.length > 0) {
+        setCommunityMediaCache(cacheKey, buf, contentType);
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.send(buf);
+        return;
+      }
+    }
+  } catch {
+    // Fallback to Apps Script node below
+  }
+
+  try {
+    const data = await callAppsScriptNode<{ ok: true; mimeType: string; base64: string }>(
+      node,
+      'getPhoto',
+      { fileId },
+      22_000,
+    );
+    const buf = Buffer.from(String(data.base64 || ''), 'base64');
+    const mime = String(data.mimeType || 'image/webp').startsWith('image/')
+      ? String(data.mimeType)
+      : 'image/webp';
+    setCommunityMediaCache(cacheKey, buf, mime);
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(buf);
+  } catch {
+    res.status(404).send('Image unavailable');
+  }
+});
+
+app.post(
+  '/api/community/posts',
+  requireSupabase,
+  requireMember,
+  rateLimit('community_post', 10, 60_000),
+  async (req, res) => {
+    try {
+      const session = res.locals.memberSession as NonNullable<
+        Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+      >;
+      const me = String(session.memberRow.id);
+      const text = cleanText(req.body?.text, 2000);
+      const rawImages = Array.isArray(req.body?.images) ? req.body.images.slice(0, 4) : [];
+
+      if (!text && rawImages.length === 0) {
+        res.status(400).json({ error: 'পোস্টের লেখা বা কমপক্ষে একটি ছবি দিন' });
+        return;
+      }
+
+      const extras = await loadSiteExtras(true);
+      const nodes = Array.isArray(extras.drivePoolNodes) ? [...extras.drivePoolNodes] : [];
+      const primary = getPrimarySheetNode(nodes);
+      if (!primary) {
+        res.status(503).json({
+          error: 'কমিউনিটি ফিডের Google Drive/Sheet এখনো সংযুক্ত করা হয়নি',
+        });
+        return;
+      }
+
+      const uploadedMedia: Array<{ nodeId: string; fileId: string; sizeBytes: number }> = [];
+      // Sort enabled Drive nodes by largest available free space first (auto-load-balancing across accounts!)
+      const uploadCandidates = nodes
+        .filter((n) => n.enabled)
+        .sort((a, b) => Number(b.storageFreeBytes || 0) - Number(a.storageFreeBytes || 0));
+
+      for (let i = 0; i < rawImages.length; i++) {
+        const rawDataUrl = String(rawImages[i] || '');
+        const match = rawDataUrl.match(/^data:(image\/(?:webp|jpeg|jpg|png));base64,([A-Za-z0-9+/=]+)$/i);
+        if (!match) {
+          res.status(400).json({ error: 'শুধুমাত্র JPEG, PNG বা WebP ছবি আপলোড করা যাবে' });
+          return;
+        }
+        const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+        const base64 = match[2];
+        const approxBytes = Math.floor((base64.length * 3) / 4);
+        if (approxBytes > 2 * 1024 * 1024) {
+          res.status(400).json({ error: 'প্রতিটি ছবি ২ MB-এর কম হতে হবে' });
+          return;
+        }
+
+        let uploaded = false;
+        let lastUploadErr: Error | null = null;
+        // Rotate starting index across candidate drives for multi-image posts too
+        const ordered = [
+          ...uploadCandidates.slice(i % uploadCandidates.length),
+          ...uploadCandidates.slice(0, i % uploadCandidates.length),
+        ];
+        for (const candidate of ordered) {
+          try {
+            const ext = mimeType.split('/')[1] || 'webp';
+            const up = await callAppsScriptNode<{
+              ok: true;
+              fileId: string;
+              sizeBytes: number;
+              storageLimitBytes?: number;
+              storageUsedBytes?: number;
+              storageFreeBytes?: number;
+            }>(
+              candidate,
+              'uploadPhoto',
+              {
+                mimeType,
+                base64,
+                fileName: `cksb_${Date.now()}_${i}.${ext}`,
+              },
+              25_000,
+            );
+            uploadedMedia.push({
+              nodeId: candidate.id,
+              fileId: up.fileId,
+              sizeBytes: Number(up.sizeBytes || approxBytes),
+            });
+            // Pre-warm server RAM image cache immediately so post renders instantaneously!
+            setCommunityMediaCache(`${candidate.id}:${up.fileId}`, Buffer.from(base64, 'base64'), mimeType);
+
+            const nIdx = nodes.findIndex((n) => n.id === candidate.id);
+            if (nIdx >= 0) {
+              nodes[nIdx] = {
+                ...nodes[nIdx],
+                storageLimitBytes: up.storageLimitBytes ?? nodes[nIdx].storageLimitBytes,
+                storageUsedBytes: up.storageUsedBytes ?? nodes[nIdx].storageUsedBytes,
+                storageFreeBytes: up.storageFreeBytes ?? nodes[nIdx].storageFreeBytes,
+                uploadedPhotosCount: (nodes[nIdx].uploadedPhotosCount || 0) + 1,
+                lastCheckedAt: new Date().toISOString(),
+              };
+            }
+            uploaded = true;
+            break;
+          } catch (err: any) {
+            lastUploadErr = err;
+          }
+        }
+        if (!uploaded) {
+          throw lastUploadErr || new Error('Google Drive-এ ছবি আপলোড করা যায়নি');
+        }
+      }
+
+      if (uploadedMedia.length > 0) {
+        await saveSiteExtras({ drivePoolNodes: nodes });
+      }
+
+      const postId = makeId('cpost');
+      const createdAt = new Date().toISOString();
+      const memberPhoto =
+        session.memberRow.photo_visible !== false && session.memberRow.photo_url
+          ? `/api/media/member/${encodeURIComponent(me)}`
+          : '';
+
+      await callAppsScriptNode(primary, 'createPost', {
+        id: postId,
+        memberId: me,
+        memberNo: String(session.memberRow.member_no || ''),
+        memberName: String(session.memberRow.name || 'সদস্য'),
+        memberArea: String(session.memberRow.area || ''),
+        memberPhoto,
+        text,
+        media: uploadedMedia,
+        createdAt,
+      });
+
+      invalidateCommunityFeedCache();
+      const raw = await fetchRawCommunityFeed(primary, true);
+      const posts = await hydrateFeedPosts(raw, me);
+      const created = posts.find((p) => p.id === postId) || null;
+      res.status(201).json({ ok: true, post: created });
+    } catch (err: any) {
+      console.error('Community create post error:', err);
+      res.status(500).json({ error: err?.message || 'পোস্ট প্রকাশ করা যায়নি' });
+    }
+  },
+);
+
+app.post(
+  '/api/community/posts/:id/like',
+  requireSupabase,
+  requireMember,
+  rateLimit('community_like', 60, 60_000),
+  async (req, res) => {
+    try {
+      const postId = cleanText(req.params.id, 80);
+      const session = res.locals.memberSession as NonNullable<
+        Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+      >;
+      const me = String(session.memberRow.id);
+      const extras = await loadSiteExtras();
+      const primary = getPrimarySheetNode(Array.isArray(extras.drivePoolNodes) ? extras.drivePoolNodes : []);
+      if (!primary) {
+        res.status(503).json({ error: 'কমিউনিটি ফিড সংযুক্ত নয়' });
+        return;
+      }
+
+      const result = await callAppsScriptNode<{ ok: true; liked: boolean }>(primary, 'toggleLike', {
+        id: makeId('clk'),
+        postId,
+        memberId: me,
+        memberNo: String(session.memberRow.member_no || ''),
+        memberName: String(session.memberRow.name || 'সদস্য'),
+        createdAt: new Date().toISOString(),
+      });
+      invalidateCommunityFeedCache();
+      res.json({ ok: true, liked: Boolean(result.liked) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'লাইক আপডেট করা যায়নি' });
+    }
+  },
+);
+
+app.post(
+  '/api/community/posts/:id/comments',
+  requireSupabase,
+  requireMember,
+  rateLimit('community_comment', 30, 60_000),
+  async (req, res) => {
+    try {
+      const postId = cleanText(req.params.id, 80);
+      const text = cleanText(req.body?.text, 600);
+      if (!text) {
+        res.status(400).json({ error: 'কমেন্টের লেখা লিখুন' });
+        return;
+      }
+      const session = res.locals.memberSession as NonNullable<
+        Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+      >;
+      const me = String(session.memberRow.id);
+      const extras = await loadSiteExtras();
+      const primary = getPrimarySheetNode(Array.isArray(extras.drivePoolNodes) ? extras.drivePoolNodes : []);
+      if (!primary) {
+        res.status(503).json({ error: 'কমিউনিটি ফিড সংযুক্ত নয়' });
+        return;
+      }
+
+      const commentId = makeId('ccmt');
+      const createdAt = new Date().toISOString();
+      const memberPhoto =
+        session.memberRow.photo_visible !== false && session.memberRow.photo_url
+          ? `/api/media/member/${encodeURIComponent(me)}`
+          : '';
+
+      await callAppsScriptNode(primary, 'addComment', {
+        id: commentId,
+        postId,
+        memberId: me,
+        memberNo: String(session.memberRow.member_no || ''),
+        memberName: String(session.memberRow.name || 'সদস্য'),
+        memberPhoto,
+        text,
+        createdAt,
+      });
+
+      invalidateCommunityFeedCache();
+      res.status(201).json({
+        ok: true,
+        comment: {
+          id: commentId,
+          postId,
+          memberId: me,
+          memberNo: String(session.memberRow.member_no || ''),
+          memberName: String(session.memberRow.name || 'সদস্য'),
+          memberPhoto: memberPhoto || undefined,
+          text,
+          createdAt,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'কমেন্ট যোগ করা যায়নি' });
+    }
+  },
+);
+
+app.delete('/api/community/posts/:id', requireSupabase, async (req, res) => {
+  try {
+    const postId = cleanText(req.params.id, 80);
+    const staff = await resolveStaffSession(req);
+    const member = staff ? null : await resolveMemberSessionWithMeta(req);
+    if (!staff && !member) {
+      res.status(401).json({ error: 'অনুমতি নেই' });
+      return;
+    }
+
+    const extras = await loadSiteExtras();
+    const nodes = Array.isArray(extras.drivePoolNodes) ? extras.drivePoolNodes : [];
+    const primary = getPrimarySheetNode(nodes);
+    if (!primary) {
+      res.status(503).json({ error: 'কমিউনিটি ফিড সংযুক্ত নয়' });
+      return;
+    }
+
+    const raw = await fetchRawCommunityFeed(primary);
+    const target = raw.posts.find((p) => String(p.id) === postId);
+    if (!target) {
+      res.status(404).json({ error: 'পোস্ট পাওয়া যায়নি' });
+      return;
+    }
+    if (!staff && String(target.memberId) !== String(member!.memberRow.id)) {
+      res.status(403).json({ error: 'আপনি শুধুমাত্র নিজের পোস্ট মুছতে পারবেন' });
+      return;
+    }
+
+    // Trash Drive photos across whichever Drive nodes stored them
+    try {
+      const media = typeof target.mediaJson === 'string' && target.mediaJson ? JSON.parse(target.mediaJson) : [];
+      if (Array.isArray(media)) {
+        for (const item of media) {
+          const n = nodes.find((node) => node.id === String(item?.nodeId || ''));
+          if (n && item?.fileId) {
+            await callAppsScriptNode(n, 'deletePhoto', { fileId: String(item.fileId) }).catch(() => undefined);
+            communityMediaCache.delete(`${n.id}:${String(item.fileId)}`);
+          }
+        }
+      }
+    } catch {
+      // ignore media cleanup errors
+    }
+
+    await callAppsScriptNode(primary, 'deletePost', { postId });
+    invalidateCommunityFeedCache();
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'পোস্ট মুছে ফেলা যায়নি' });
+  }
+});
+
+app.delete('/api/community/comments/:id', requireSupabase, async (req, res) => {
+  try {
+    const commentId = cleanText(req.params.id, 80);
+    const staff = await resolveStaffSession(req);
+    const member = staff ? null : await resolveMemberSessionWithMeta(req);
+    if (!staff && !member) {
+      res.status(401).json({ error: 'অনুমতি নেই' });
+      return;
+    }
+
+    const extras = await loadSiteExtras();
+    const primary = getPrimarySheetNode(Array.isArray(extras.drivePoolNodes) ? extras.drivePoolNodes : []);
+    if (!primary) {
+      res.status(503).json({ error: 'কমিউনিটি ফিড সংযুক্ত নয়' });
+      return;
+    }
+
+    const raw = await fetchRawCommunityFeed(primary);
+    const target = raw.comments.find((c) => String(c.id) === commentId);
+    if (!target) {
+      res.status(404).json({ error: 'কমেন্ট পাওয়া যায়নি' });
+      return;
+    }
+    const parentPost = raw.posts.find((p) => String(p.id) === String(target.postId));
+    const viewerId = member ? String(member.memberRow.id) : '';
+    if (
+      !staff &&
+      String(target.memberId) !== viewerId &&
+      String(parentPost?.memberId || '') !== viewerId
+    ) {
+      res.status(403).json({ error: 'এই কমেন্ট মুছে ফেলার অনুমতি নেই' });
+      return;
+    }
+
+    await callAppsScriptNode(primary, 'deleteComment', { commentId });
+    invalidateCommunityFeedCache();
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'কমেন্ট মুছে ফেলা যায়নি' });
   }
 });
 

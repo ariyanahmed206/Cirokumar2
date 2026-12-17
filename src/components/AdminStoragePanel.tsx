@@ -1,0 +1,425 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { toBnDigits } from '../utils/bengali';
+import { ConfirmActionModal } from './ConfirmActionModal';
+
+type StorageCleanupTarget =
+  | 'expired_activities'
+  | 'old_calls'
+  | 'old_dm_media'
+  | 'old_dm_messages'
+  | 'old_group_messages'
+  | 'old_live_chat'
+  | 'resolved_edit_requests';
+
+interface StorageCategoryStat {
+  key: string;
+  label: string;
+  description: string;
+  rows: number;
+  bytes: number;
+  protected: boolean;
+}
+
+interface StorageCleanupOption {
+  target: StorageCleanupTarget;
+  label: string;
+  description: string;
+  count: number;
+  bytes: number;
+  safeNote: string;
+}
+
+interface StorageStatsResponse {
+  limitBytes: number;
+  rawBytes: number;
+  estimatedUsedBytes: number;
+  remainingBytes: number;
+  usagePercent: number;
+  totalRows: number;
+  retentionDays: number;
+  categories: StorageCategoryStat[];
+  cleanupOptions: StorageCleanupOption[];
+  generatedAt: string;
+}
+
+function formatBytesBn(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '০ KB';
+  if (bytes < 1024) return `${toBnDigits(Math.round(bytes))} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    return `${toBnDigits(kb >= 100 ? Math.round(kb) : kb.toFixed(1))} KB`;
+  }
+  const mb = kb / 1024;
+  return `${toBnDigits(mb >= 100 ? Math.round(mb) : mb.toFixed(2))} MB`;
+}
+
+export function AdminStoragePanel() {
+  const { getAuthHeaders, showToast } = useStore();
+  const [retentionDays, setRetentionDays] = useState<number>(30);
+  const [stats, setStats] = useState<StorageStatsResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [pendingTarget, setPendingTarget] = useState<StorageCleanupOption | null>(null);
+  const [cleaning, setCleaning] = useState<boolean>(false);
+
+  const loadStats = useCallback(
+    async (days = retentionDays) => {
+      setLoading(true);
+      setErrorMsg('');
+      try {
+        const res = await fetch(`/api/admin/storage-stats?days=${days}`, {
+          credentials: 'include',
+          headers: getAuthHeaders(),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          throw new Error(data?.error || 'ডাটাবেজ স্টোরেজের হিসাব লোড করা যায়নি');
+        }
+        setStats(data as StorageStatsResponse);
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'ডাটাবেজ স্টোরেজ লোড করতে সমস্যা হয়েছে');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [getAuthHeaders, retentionDays],
+  );
+
+  useEffect(() => {
+    void loadStats(retentionDays);
+  }, [loadStats, retentionDays]);
+
+  const handleConfirmCleanup = async () => {
+    if (!pendingTarget) return;
+    setCleaning(true);
+    try {
+      const res = await fetch('/api/admin/storage-cleanup', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify({
+          target: pendingTarget.target,
+          olderThanDays: retentionDays,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'ক্লিনআপ সম্পন্ন করা যায়নি');
+      }
+      const affected = Number(data.deletedCount || 0) + Number(data.updatedCount || 0);
+      const freedLabel = formatBytesBn(Number(data.freedBytes || 0));
+      showToast(
+        affected > 0
+          ? `${toBnDigits(affected)} টি আইটেম পরিষ্কার করে প্রায় ${freedLabel} জায়গা খালি হয়েছে`
+          : 'পরিষ্কার করার মতো পুরোনো কোনো আইটেম পাওয়া যায়নি',
+      );
+      setPendingTarget(null);
+      await loadStats(retentionDays);
+    } catch (err: any) {
+      showToast(err?.message || 'ক্লিনআপ ব্যর্থ হয়েছে', 'error');
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const pct = stats?.usagePercent ?? 0;
+  const barColor =
+    pct >= 85 ? 'bg-red-600' : pct >= 65 ? 'bg-amber-500' : 'bg-emerald-600';
+  const badgeColor =
+    pct >= 85
+      ? 'bg-red-50 text-red-700 border-red-200'
+      : pct >= 65
+        ? 'bg-amber-50 text-amber-800 border-amber-200'
+        : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Summary Card */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+              <Database className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                ডাটাবেজ স্টোরেজ ও ক্লিনআপ
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                Supabase ফ্রি প্ল্যানের ৫০০ MB সীমার বিপরীতে কোন অংশে কতটুকু জায়গা ব্যবহার হচ্ছে তা দেখুন এবং পুরোনো অপ্রয়োজনীয় ডেটা নিরাপদে খালি করুন।
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadStats(retentionDays)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+          >
+            {loading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            <span>রিফ্রেশ</span>
+          </button>
+        </div>
+
+        {errorMsg ? (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs sm:text-sm text-red-700 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        ) : null}
+
+        {loading && !stats ? (
+          <div className="py-10 flex flex-col items-center justify-center gap-2 text-slate-500 text-sm">
+            <Loader2 className="w-6 h-6 animate-spin text-blue-700" />
+            <span>ডাটাবেজ স্টোরেজ হিসাব করা হচ্ছে...</span>
+          </div>
+        ) : stats ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-xs font-medium text-slate-500">আনুমানিক ব্যবহৃত স্টোরেজ</p>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-xl font-bold text-slate-900">
+                    {formatBytesBn(stats.estimatedUsedBytes)}
+                  </span>
+                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${badgeColor}`}>
+                    {toBnDigits(stats.usagePercent.toFixed(1))}%
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  কাঁচা ডেটা: {formatBytesBn(stats.rawBytes)} (+১৫% ইনডেক্স ওভারহেড)
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-xs font-medium text-slate-500">মোট খালি জায়গা (ফ্রি প্ল্যান)</p>
+                <p className="mt-1 text-xl font-bold text-emerald-700">
+                  {formatBytesBn(stats.remainingBytes)}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  মোট বরাদ্দ: {formatBytesBn(stats.limitBytes)} (৫০০ MB)
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-xs font-medium text-slate-500">মোট সংরক্ষিত রেকর্ড</p>
+                <p className="mt-1 text-xl font-bold text-slate-900">
+                  {toBnDigits(stats.totalRows)} টি
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  সব টেবিল ও চ্যাট রেকর্ড মিলিয়ে
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-slate-600 font-medium">
+                <span>ডিস্ক ব্যবহারের অগ্রগতি</span>
+                <span>
+                  {formatBytesBn(stats.estimatedUsedBytes)} / ৫০০ MB
+                </span>
+              </div>
+              <div className="w-full h-3.5 rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-500 ${barColor}`}
+                  style={{ width: `${Math.max(pct > 0 ? 1.5 : 0, Math.min(100, pct))}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                বি.দ্র.: এটি অ্যাপের সঞ্চিত ডেটার ওজন ভিত্তিক নির্ভরযোগ্য হিসাব। Supabase Dashboard → Project Settings → Usage থেকে সরাসরি সার্ভারের ডিস্ক ব্যবহারও যাচাই করতে পারবেন।
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Breakdown by Category */}
+      {stats ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <HardDrive className="w-4 h-4 text-blue-700" />
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              খাতভিত্তিক স্টোরেজ বিবরণ
+            </h3>
+          </div>
+
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            {stats.categories.map((cat) => {
+              const sharePct =
+                stats.rawBytes > 0 ? Math.round((cat.bytes / stats.rawBytes) * 100) : 0;
+              return (
+                <div
+                  key={cat.key}
+                  className="p-3.5 sm:p-4 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">{cat.label}</span>
+                      {cat.protected ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+                          <ShieldCheck className="w-3 h-3" />
+                          সুরক্ষিত মূল তথ্য
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-xs text-slate-500">{cat.description}</p>
+                  </div>
+
+                  <div className="sm:text-right shrink-0 space-y-1 min-w-[140px]">
+                    <div className="flex sm:justify-end items-baseline gap-2">
+                      <span className="text-sm font-bold text-slate-900">
+                        {formatBytesBn(cat.bytes)}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        ({toBnDigits(cat.rows)} টি)
+                      </span>
+                    </div>
+                    <div className="w-full sm:w-36 sm:ml-auto h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className="h-full bg-blue-600 rounded-full"
+                        style={{ width: `${Math.max(cat.bytes > 0 ? 3 : 0, sharePct)}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Safe Cleanup Panel */}
+      {stats ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-blue-700" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                  নিরাপদ স্টোরেজ ক্লিনআপ
+                </h3>
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                সদস্য প্রোফাইল, কমিটি, নোটিশ, নিউজ, গঠনতন্ত্র বা সাইট সেটিংস কখনোই মুছবে না — কেবল পুরোনো লগ ও চ্যাট মিডিয়া পরিষ্কার হবে।
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg border border-slate-200">
+              {[7, 30, 60, 90].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => setRetentionDays(d)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition cursor-pointer ${
+                    retentionDays === d
+                      ? 'bg-white text-blue-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {toBnDigits(d)} দিন+
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {stats.cleanupOptions.map((opt) => {
+              const isFullDmDelete = opt.target === 'old_dm_messages';
+              const hasItems = opt.count > 0;
+              return (
+                <div
+                  key={opt.target}
+                  className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                    isFullDmDelete
+                      ? 'border-amber-200 bg-amber-50/40'
+                      : 'border-slate-200 bg-slate-50/60'
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h4 className="text-sm font-bold text-slate-900 leading-snug">
+                        {opt.label}
+                      </h4>
+                      <span
+                        className={`shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                          hasItems
+                            ? 'bg-blue-50 text-blue-700 border-blue-200'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {formatBytesBn(opt.bytes)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">{opt.description}</p>
+                    <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{opt.safeNote}</span>
+                    </p>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-700">
+                      খুঁজে পাওয়া গেছে: <strong>{toBnDigits(opt.count)} টি</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!hasItems || cleaning}
+                      onClick={() => setPendingTarget(opt)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                        isFullDmDelete
+                          ? 'bg-red-600 hover:bg-red-700 text-white'
+                          : 'bg-blue-700 hover:bg-blue-800 text-white'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>পরিষ্কার করুন</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <ConfirmActionModal
+        open={Boolean(pendingTarget)}
+        title={pendingTarget?.label || 'স্টোরেজ পরিষ্কার করুন'}
+        message={
+          pendingTarget
+            ? `${toBnDigits(pendingTarget.count)} টি পুরোনো আইটেম (প্রায় ${formatBytesBn(pendingTarget.bytes)}) পরিষ্কার করা হবে।\n\n${pendingTarget.safeNote}।\n\nআপনি কি এগিয়ে যেতে নিশ্চিত?`
+            : ''
+        }
+        confirmLabel="হ্যাঁ, পরিষ্কার করুন"
+        cancelLabel="বাতিল"
+        busyLabel="পরিষ্কার হচ্ছে..."
+        tone={pendingTarget?.target === 'old_dm_messages' ? 'danger' : 'primary'}
+        busy={cleaning}
+        onConfirm={handleConfirmCleanup}
+        onCancel={() => {
+          if (!cleaning) setPendingTarget(null);
+        }}
+      />
+    </div>
+  );
+}

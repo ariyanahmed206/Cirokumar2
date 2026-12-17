@@ -145,6 +145,7 @@ const loadAdminLoginPage = () => import('./pages/AdminLoginPage');
 const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
 const loadMemberDashboardPage = () => import('./pages/MemberDashboardPage');
 const loadReferralRankingPage = () => import('./pages/ReferralRankingPage');
+const loadCommunityFeedPage = () => import('./pages/CommunityFeedPage');
 
 const MembersPage = lazyNamed<typeof import('./pages/MembersPage').MembersPage>(
   loadMembersPage,
@@ -226,6 +227,9 @@ const MemberDashboardPage = lazyNamed<
 const ReferralRankingPage = lazyNamed<
   typeof import('./pages/ReferralRankingPage').ReferralRankingPage
 >(loadReferralRankingPage, 'ReferralRankingPage');
+const CommunityFeedPage = lazyNamed<
+  typeof import('./pages/CommunityFeedPage').CommunityFeedPage
+>(loadCommunityFeedPage, 'CommunityFeedPage');
 
 const prefetchedPaths = new Set<string>();
 
@@ -266,6 +270,8 @@ export function preloadRoute(rawPath: string) {
     path === '/invite'
   ) {
     void loadReferralRankingPage();
+  } else if (path === '/community' || path === '/feed') {
+    void loadCommunityFeedPage();
   } else if (path === '/admin/login') void loadAdminLoginPage();
   else if (path === '/admin') void loadAdminDashboardPage();
 }
@@ -488,6 +494,7 @@ function getTitleForPath(path: string): string {
   ) {
     return `রেফারেন্স মেম্বার র‍্যাংকিং — ${brand}`;
   }
+  if (lower === '/community' || lower === '/feed') return `কমিউনিটি ফিড — ${brand}`;
   if (lower.startsWith('/admin')) return `এডমিন প্যানেল — ${brand}`;
   return brand;
 }
@@ -526,6 +533,7 @@ function AppRoutes() {
       loadDonatePage,
       loadContactPage,
       loadConstitutionPage,
+      loadCommunityFeedPage,
     ];
 
     const warmRoutesWhenFast = async () => {
@@ -733,6 +741,7 @@ function AppRoutes() {
       }
       return <ReferralRankingPage navigate={navigate} />;
     }
+    if (lower === '/community' || lower === '/feed') return <CommunityFeedPage navigate={navigate} />;
     if (lower === '/admin/login') return <AdminLoginPage navigate={navigate} />;
     if (lower === '/admin') return <AdminDashboardPage navigate={navigate} />;
     return <NotFoundPage navigate={navigate} />;
