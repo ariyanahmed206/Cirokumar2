@@ -317,7 +317,7 @@ async function renderLetterCanvas(
 
   const greetingH = lineStep;
   const msgH = Math.max(1, msgLines.length) * lineStep;
-  const sigH = 92;
+  const sigH = lineStep * 2;
   const replySectionH =
     replyLines.length > 0 ? 54 + Math.max(1, replyLines.length) * replyLineStep + 14 : 0;
   const bottomPaperPad = designId === 'airmail' ? 76 : 48;
@@ -374,17 +374,15 @@ async function renderLetterCanvas(
     cursorY += lineStep;
   }
 
-  // Render Signature ("ইতি \n SenderName")
-  cursorY += 28;
-  ctx.textAlign = 'center';
-  const sigCenterX = contentLeft + contentMaxW * 0.45;
-  ctx.fillStyle = mutedInk;
-  ctx.font = `600 ${Math.max(20, Math.min(27, bodyFontSize))}px "${CARD_FONT_FAMILY}", system-ui, sans-serif`;
-  ctx.fillText('ইতি', sigCenterX, cursorY);
-  cursorY += Math.max(30, Math.round(bodyFontSize * 1.35));
+  // Render Signature right-aligned on a single ruled line ("ইতি, <SenderName>")
+  cursorY += lineStep;
+  ctx.textAlign = 'right';
   ctx.fillStyle = inkColor;
-  ctx.font = `700 ${Math.max(22, Math.min(31, bodyFontSize + 2))}px "${CARD_FONT_FAMILY}", system-ui, sans-serif`;
-  ctx.fillText(letter.senderName, sigCenterX, cursorY);
+  const cleanSigName = (letter.senderName || '').trim().replace(/^ইতি\s*[,ঃ:]?\s*/, '');
+  const sigText = cleanSigName ? `ইতি, ${cleanSigName}` : 'ইতি';
+  const sigFontSize = Math.max(22, Math.min(31, bodyFontSize + 1));
+  ctx.font = `700 ${sigFontSize}px "${CARD_FONT_FAMILY}", system-ui, sans-serif`;
+  ctx.fillText(sigText, contentRight, cursorY, contentMaxW);
 
   // Render Recipient's Reply directly on the same stationery paper (no separate card/box)
   if (replyLines.length > 0) {

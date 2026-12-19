@@ -356,26 +356,24 @@ export function LetterPaperEditor({
         />
       </div>
 
-      <div className={`pt-3 border-t ${ink.signBorder} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}>
-        <div className="flex items-center gap-2 flex-1">
-          <span className={`text-sm font-semibold shrink-0 ${ink.muted}`}>ইতি,</span>
-          <input
-            type="text"
-            value={senderName}
-            onChange={(e) => onSenderNameChange(e.target.value)}
-            maxLength={80}
-            placeholder="আপনার নাম (যেমন: অজানা শুভাকাঙ্ক্ষী)"
-            aria-label="প্রেরকের নাম"
-            className={`w-full bg-transparent text-sm sm:text-base font-semibold focus:outline-none ${ink.text} ${ink.placeholder}`}
-          />
-        </div>
-        <button
-          type="button"
-          onClick={() => onSenderNameChange('আপনার অজানা শুভাকাঙ্ক্ষী')}
-          className={`text-[11px] font-semibold underline shrink-0 cursor-pointer self-start sm:self-auto ${ink.muted}`}
+      <div className={`pt-3 border-t ${ink.signBorder} flex items-center justify-end gap-2`}>
+        <label
+          htmlFor="letter-sender-name-input"
+          className={`text-sm sm:text-base font-semibold shrink-0 ${ink.muted}`}
         >
-          অজানা নাম দিন
-        </button>
+          ইতি,
+        </label>
+        <input
+          id="letter-sender-name-input"
+          type="text"
+          required
+          value={senderName}
+          onChange={(e) => onSenderNameChange(e.target.value)}
+          maxLength={80}
+          placeholder="আপনার নাম লিখুন"
+          aria-label="ইতি এর পর আপনার নাম"
+          className={`w-full max-w-[240px] bg-transparent border-b border-current/25 focus:border-current px-1 py-0.5 text-sm sm:text-base font-semibold text-right focus:outline-none ${ink.text} ${ink.placeholder}`}
+        />
       </div>
     </div>
   );
@@ -422,9 +420,13 @@ export function LetterPaperShowcase({
         </div>
       </div>
 
-      <div className="pt-1 text-center space-y-0.5">
-        <p className={`${typo.sig} font-semibold ${ink.text}`}>ইতি</p>
-        <p className={`${typo.greeting} font-bold ${ink.text}`}>{senderName}</p>
+      <div className="pt-4 text-right">
+        <p className={`${typo.greeting} font-bold ${ink.text}`}>
+          {(() => {
+            const cleanSig = (senderName || '').trim().replace(/^ইতি\s*[,ঃ:]?\s*/, '');
+            return cleanSig ? `ইতি, ${cleanSig}` : 'ইতি';
+          })()}
+        </p>
       </div>
 
       {replyText ? (

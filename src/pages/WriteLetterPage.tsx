@@ -136,10 +136,14 @@ export function WriteLetterPage({ memberRef, navigate }: WriteLetterPageProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanMsg = message.trim();
-    const cleanSender = senderName.trim() || 'আপনার অজানা শুভাকাঙ্ক্ষী';
+    const cleanSender = senderName.trim();
 
     if (!cleanMsg) {
       showToast('অনুগ্রহ করে আপনার চিঠির বার্তা লিখুন', 'error');
+      return;
+    }
+    if (!cleanSender) {
+      showToast('অনুগ্রহ করে ইতি-এর পর আপনার নাম লিখুন', 'error');
       return;
     }
 
