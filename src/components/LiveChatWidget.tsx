@@ -123,7 +123,7 @@ export function LiveChatWidget() {
   const handleMediaError = useCallback((msg: string) => showToast(msg, 'error'), [showToast]);
   const media = useLiveChatMediaComposer(handleMediaError);
 
-  const listEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const safeFacebookUrl = getSafeExternalUrl(state.settings.facebookUrl);
@@ -238,7 +238,7 @@ export function LiveChatWidget() {
       if (detail.name && !visitorName) setVisitorName(detail.name);
       if (detail.memberNo && !visitorMemberNo) setVisitorMemberNo(detail.memberNo);
       window.setTimeout(() => {
-        inputRef.current?.focus();
+        inputRef.current?.focus({ preventScroll: true });
       }, 100);
     };
     window.addEventListener('cksb:open-live-chat', onOpenLiveChat);
@@ -253,8 +253,11 @@ export function LiveChatWidget() {
         void markRead(token);
       }
       window.setTimeout(() => {
-        listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-        inputRef.current?.focus();
+        const box = messagesScrollRef.current;
+        if (box) {
+          box.scrollTop = box.scrollHeight;
+        }
+        inputRef.current?.focus({ preventScroll: true });
       }, 60);
     }
   }, [open, messages.length, token, thread, markRead]);
@@ -407,7 +410,10 @@ export function LiveChatWidget() {
           ) : null}
 
           {/* Messages area */}
-          <div className="flex-1 min-h-[240px] max-h-[380px] overflow-y-auto bg-slate-50 px-3.5 py-3 space-y-2.5">
+          <div
+            ref={messagesScrollRef}
+            className="flex-1 min-h-[240px] max-h-[380px] overflow-y-auto bg-slate-50 px-3.5 py-3 space-y-2.5"
+          >
             {messages.length === 0 ? (
               <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600 space-y-2">
                 <p className="font-semibold text-slate-900">
@@ -476,7 +482,6 @@ export function LiveChatWidget() {
                 </div>
               );
             })}
-            <div ref={listEndRef} />
           </div>
 
           <LiveChatPendingMediaBar

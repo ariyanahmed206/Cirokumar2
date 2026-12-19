@@ -58,7 +58,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
         setMemberNo(qNo.trim());
         setResetMemberNo(qNo.trim());
         window.setTimeout(() => {
-          passwordInputRef.current?.focus();
+          passwordInputRef.current?.focus({ preventScroll: true });
         }, 120);
       }
     } catch {

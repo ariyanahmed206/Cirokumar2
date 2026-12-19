@@ -19,6 +19,7 @@
     font-family: "LiShadhinata2Site", system-ui, -apple-system, sans-serif;
     color: #0f172a;
     background-color: #ffffff;
+    overflow-anchor: none;
   }
 
   button,

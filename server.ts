@@ -1419,6 +1419,7 @@ interface StoredSiteExtras {
   liveChatThreadMeta?: Record<string, LiveChatThreadMeta>;
   memberDmThreadStates?: Record<string, StoredDmThreadState>;
   memberReferrals?: Record<string, StoredMemberReferral>;
+  referralBackfillNazmulCks101Done?: boolean;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -13276,7 +13277,55 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
     if (supabase && !process.env.VERCEL) {
-      void warmMediaManifestCache()
+      void (async () => {
+        try {
+          const extras = await loadSiteExtras(true);
+          if (!extras.referralBackfillNazmulCks101Done) {
+            const { data: members, error: memErr } = await supabase!
+              .from('members')
+              .select('id, member_no, name, joined_at');
+            if (!memErr && Array.isArray(members) && members.length > 0) {
+              const nazmul = members.find(
+                (m) => String(m.member_no || '').toUpperCase() === 'CKS-101',
+              );
+              if (nazmul) {
+                const nextReferrals: Record<string, StoredMemberReferral> = {
+                  ...(extras.memberReferrals || {}),
+                };
+                let assigned = 0;
+                for (const m of members) {
+                  if (String(m.id) === String(nazmul.id)) {
+                    delete nextReferrals[String(m.id)];
+                    continue;
+                  }
+                  nextReferrals[String(m.id)] = {
+                    referrerId: String(nazmul.id),
+                    referrerMemberNo: String(nazmul.member_no),
+                    referrerName: String(nazmul.name),
+                    referredAt: m.joined_at
+                      ? `${String(m.joined_at)}T00:00:00.000Z`
+                      : new Date().toISOString(),
+                  };
+                  assigned += 1;
+                }
+                const saved = await saveSiteExtras({
+                  memberReferrals: nextReferrals,
+                  referralBackfillNazmulCks101Done: true,
+                });
+                if (saved) {
+                  invalidateBootstrapCache();
+                  console.log(
+                    `One-time referral backfill complete: ${assigned} members -> ${nazmul.name} (${nazmul.member_no})`,
+                  );
+                }
+              }
+            }
+          }
+        } catch (err) {
+          console.error('One-time referral backfill error:', err);
+        }
+      })()
+        .then(() => warmMediaManifestCache())
         .then(() => fetch(`http://127.0.0.1:${PORT}/api/bootstrap`).catch(() => undefined))
         .catch(() => undefined);
     }

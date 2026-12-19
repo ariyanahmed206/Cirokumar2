@@ -1,7 +1,6 @@
 import {
   Component,
   lazy,
-  startTransition,
   Suspense,
   useCallback,
   useEffect,
@@ -270,19 +269,66 @@ export function preloadRoute(rawPath: string) {
   else if (path === '/admin') void loadAdminDashboardPage();
 }
 
-function scrollToTopInstant() {
-  window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+function scrollToTopInstant(blurActive = false) {
+  if (typeof window === 'undefined') return;
+  if (blurActive) {
+    try {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+        active.blur();
+      }
+    } catch {
+      // ignore blur failures
+    }
+  }
+  try {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  } catch {
+    window.scrollTo(0, 0);
+  }
   document.documentElement.scrollTop = 0;
   document.body.scrollTop = 0;
 }
 
 function ScrollResetOnMount({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
-    scrollToTopInstant();
-    const rafId = window.requestAnimationFrame(() => {
-      scrollToTopInstant();
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+    };
+
+    const forceTop = () => {
+      if (!cancelled) scrollToTopInstant();
+    };
+
+    // Initial synchronous reset before paint
+    scrollToTopInstant(true);
+
+    // Follow-up resets across first layout/image-size ticks, canceled instantly if user interacts
+    const raf1 = window.requestAnimationFrame(() => {
+      forceTop();
+      raf2 = window.requestAnimationFrame(forceTop);
     });
-    return () => window.cancelAnimationFrame(rafId);
+    let raf2 = 0;
+    const t1 = window.setTimeout(forceTop, 60);
+    const t2 = window.setTimeout(forceTop, 180);
+
+    window.addEventListener('wheel', cancel, { passive: true, once: true });
+    window.addEventListener('touchstart', cancel, { passive: true, once: true });
+    window.addEventListener('pointerdown', cancel, { passive: true, once: true });
+    window.addEventListener('keydown', cancel, { passive: true, once: true });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener('wheel', cancel);
+      window.removeEventListener('touchstart', cancel);
+      window.removeEventListener('pointerdown', cancel);
+      window.removeEventListener('keydown', cancel);
+    };
   }, []);
   return <>{children}</>;
 }
@@ -575,26 +621,23 @@ function AppRoutes() {
     if ('scrollRestoration' in window.history) {
       window.history.scrollRestoration = 'manual';
     }
+    scrollToTopInstant();
   }, []);
 
   useEffect(() => {
     const onPopState = () => {
       if (historyDepthRef.current > 0) historyDepthRef.current -= 1;
-      startTransition(() => {
-        setPath(normalizeCleanPath(window.location.pathname || '/'));
-        setSearch(window.location.search || '');
-      });
-      scrollToTopInstant();
+      setPath(normalizeCleanPath(window.location.pathname || '/'));
+      setSearch(window.location.search || '');
+      scrollToTopInstant(true);
     };
     const onHashFallback = () => {
       const parsed = parseHashRoute(window.location.hash);
       if (parsed) {
         window.history.replaceState(null, '', `${parsed.path}${parsed.search}`);
-        startTransition(() => {
-          setPath(parsed.path);
-          setSearch(parsed.search);
-        });
-        scrollToTopInstant();
+        setPath(parsed.path);
+        setSearch(parsed.search);
+        scrollToTopInstant(true);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -610,7 +653,7 @@ function AppRoutes() {
   }, [path]);
 
   useLayoutEffect(() => {
-    scrollToTopInstant();
+    scrollToTopInstant(true);
   }, [path, search]);
 
   const navigate = useCallback((nextPath: string) => {
@@ -634,14 +677,12 @@ function AppRoutes() {
     if (currentFullUrl !== nextFullUrl) {
       historyDepthRef.current += 1;
       window.history.pushState(null, '', nextFullUrl);
-      scrollToTopInstant();
+      scrollToTopInstant(true);
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-    startTransition(() => {
-      setPath(normalizedPath);
-      setSearch(nextSearch);
-    });
+    setPath(normalizedPath);
+    setSearch(nextSearch);
   }, []);
 
   const goBack = useCallback(() => {
