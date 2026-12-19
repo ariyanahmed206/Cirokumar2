@@ -1665,10 +1665,11 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   const groupsUnread = groups.reduce((sum, g) => sum + (g.unreadCount || 0), 0);
   const totalInboxUnread = inboxUnread + groupsUnread;
 
+  const memberRefCode = (member.username || '').trim() || member.memberNo;
   const memberInviteUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/biodata?ref=${encodeURIComponent(member.memberNo)}`
-      : `/biodata?ref=${encodeURIComponent(member.memberNo)}`;
+      ? `${window.location.origin}/biodata?ref=${encodeURIComponent(memberRefCode)}`
+      : `/biodata?ref=${encodeURIComponent(memberRefCode)}`;
 
   const myReferralStats = (() => {
     const byId = new Map<string, Member>();
@@ -3415,9 +3416,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
                       <p className="text-[11px] text-slate-500 font-medium">আপনার রেফারেন্স কোড</p>
-                      <p className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
-                        {member.memberNo}
+                      <p className="text-base font-bold text-slate-900 tabular-nums mt-0.5 truncate">
+                        {member.username ? `@${member.username}` : member.memberNo}
                       </p>
+                      {member.username ? (
+                        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          সদস্য নং: {member.memberNo}
+                        </p>
+                      ) : null}
                     </div>
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
                       <p className="text-[11px] text-slate-500 font-medium">আপনার মাধ্যমে যুক্ত সদস্য</p>

@@ -122,17 +122,8 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
     const otherNews = newsList.filter((n) => n.id !== activeArticle.id).slice(0, 3);
 
     return (
-      <section className="py-10 lg:py-14 bg-white">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-8">
-          <button
-            type="button"
-            onClick={() => navigate('/news')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>সকল নিউজ</span>
-          </button>
-
+      <section className="py-8 lg:py-12 bg-white">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6">
           <article className="space-y-6">
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 tabular-nums">
@@ -182,17 +173,17 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                 <button
                   type="button"
                   onClick={() => setShareTarget(activeArticle)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
                 >
                   <Share2 className="w-3.5 h-3.5" />
-                  <span>শেয়ার করুন</span>
+                  <span>শেয়ার</span>
                 </button>
                 {getNewsImages(activeArticle).length > 0 ? (
                   <>
                     <button
                       type="button"
                       onClick={() => setPreviewState({ item: activeArticle, index: 0 })}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg hover:bg-slate-50 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs sm:text-sm font-semibold text-slate-700 border border-slate-200 bg-white rounded-lg hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       <span>ছবি প্রিভিউ</span>
@@ -203,10 +194,10 @@ export function NewsPage({ selectedNewsId, navigate }: NewsPageProps) {
                         const thumb = getThumbnail(activeArticle);
                         if (thumb) triggerImageDownload(thumb, activeArticle.title);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs sm:text-sm font-semibold text-slate-700 border border-slate-200 bg-white rounded-lg hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>ছবি ডাউনলোড</span>
+                      <span>ডাউনলোড</span>
                     </button>
                   </>
                 ) : null}

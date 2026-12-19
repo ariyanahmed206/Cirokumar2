@@ -339,29 +339,43 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
 
       {/* Main Content */}
       <main className="flex-1">
-        {currentPath !== '/' ? (
-          <div className="border-b border-slate-200 bg-white no-print">
-            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => (onGoBack ? onGoBack() : navigate('/'))}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg transition-colors cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4 shrink-0" />
-                <span>ফিরে যান</span>
-              </button>
+        {(() => {
+          const lowerPath = currentPath.toLowerCase();
+          const hideGlobalBar =
+            lowerPath === '/' ||
+            lowerPath.startsWith('/letter/') ||
+            lowerPath.startsWith('/admin') ||
+            lowerPath === '/member/dashboard' ||
+            lowerPath === '/dashboard';
+          const hideShareOnRoute =
+            lowerPath === '/member/login' || lowerPath === '/login' || lowerPath === '/biodata' || lowerPath === '/register' || lowerPath === '/join';
+          if (hideGlobalBar) return null;
+          return (
+            <div className="border-b border-slate-200/80 bg-slate-50/70 no-print">
+              <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => (onGoBack ? onGoBack() : navigate('/'))}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 rounded-lg transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>ফিরে যান</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setPageShareOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
-              >
-                <Share2 className="w-4 h-4 shrink-0" />
-                <span>শেয়ার করুন</span>
-              </button>
+                {!hideShareOnRoute ? (
+                  <button
+                    type="button"
+                    onClick={() => setPageShareOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4 shrink-0" />
+                    <span>শেয়ার</span>
+                  </button>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ) : null}
+          );
+        })()}
         {children}
       </main>
 
@@ -529,7 +543,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           aria-label="উপরে যান"
           title="উপরে যান"
-          className="fixed bottom-20 right-5 z-30 inline-flex items-center justify-center w-11 h-11 rounded-full bg-slate-900 text-white shadow-md hover:bg-blue-700 transition-colors cursor-pointer no-print"
+          className="fixed bottom-20 right-4 sm:right-5 z-30 inline-flex items-center justify-center w-10 h-10 rounded-full bg-white text-slate-700 border border-slate-200 shadow-md hover:bg-slate-900 hover:text-white hover:border-slate-900 transition-colors cursor-pointer no-print"
         >
           <ArrowUp className="w-4 h-4" />
         </button>

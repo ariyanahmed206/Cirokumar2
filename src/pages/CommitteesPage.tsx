@@ -131,17 +131,8 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
   }
 
   return (
-    <section className="py-12 lg:py-16">
+    <section className="py-8 lg:py-12">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
-        <button
-          type="button"
-          onClick={() => navigate('/committees')}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 min-h-[40px] cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>সকল কমিটিতে ফিরে যান</span>
-        </button>
-
         <div className="pb-6 border-b border-slate-200 space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
             <span>{toBnDigits(committee.assignments.length)} জন সদস্য</span>

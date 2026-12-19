@@ -181,31 +181,31 @@ export function WriteLetterPage({ memberRef, navigate }: WriteLetterPageProps) {
     <section className="min-h-[82vh] bg-[#0F1424] text-white py-8 sm:py-12">
       <div className="max-w-2xl mx-auto px-4 sm:px-6 space-y-6">
         {/* Compact Top Navigation */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={() => navigate('/members')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-semibold text-slate-200 bg-slate-800/80 border border-slate-700 hover:bg-slate-800 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-200 bg-slate-800/80 border border-slate-700 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>সদস্য তালিকা</span>
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>ফিরে যান</span>
           </button>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setShareOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-semibold text-slate-200 bg-slate-800/80 border border-slate-700 hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-200 bg-slate-800/80 border border-slate-700 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>লিংক শেয়ার</span>
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span>শেয়ার</span>
             </button>
             <button
               type="button"
               onClick={() => navigate(profilePath)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-semibold text-indigo-200 bg-indigo-950/70 border border-indigo-700/60 hover:bg-indigo-900/70 rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-indigo-200 bg-indigo-950/70 border border-indigo-700/60 hover:bg-indigo-900/70 rounded-lg transition-colors cursor-pointer"
             >
-              <User className="w-3.5 h-3.5" />
+              <User className="w-3.5 h-3.5 shrink-0" />
               <span>প্রোফাইল</span>
             </button>
           </div>

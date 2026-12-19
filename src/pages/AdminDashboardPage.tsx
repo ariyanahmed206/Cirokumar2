@@ -1257,10 +1257,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     <button
                       type="button"
                       onClick={() => setTab(null)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 transition-colors cursor-pointer shrink-0"
                     >
-                      <ArrowLeft className="w-4 h-4" />
-                      <span>ফিরে আসুন</span>
+                      <ArrowLeft className="w-4 h-4 shrink-0" />
+                      <span>ফিরে যান</span>
                     </button>
                     {currentTabMeta ? (
                       <div className="flex items-center gap-2 min-w-0">

@@ -192,29 +192,8 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     );
 
   return (
-    <section className="py-12 lg:py-16 bg-slate-50/60 min-h-[75vh]">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 no-print">
-          <button
-            type="button"
-            onClick={() => navigate('/members')}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 min-h-[40px] cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>সদস্য তালিকায় ফিরে যান</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              navigate(`/letter/${encodeURIComponent(member.username || member.id)}`)
-            }
-            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer"
-          >
-            <Feather className="w-4 h-4" />
-            <span>চিঠি লিখুন</span>
-          </button>
-        </div>
+    <section className="py-8 lg:py-12 bg-slate-50/60 min-h-[75vh]">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 space-y-5">
 
         {/* Share Username inline bar strictly for the logged-in profile owner */}
         {isOwnProfile ? (
@@ -287,15 +266,28 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           {/* Blue Header */}
           <div className="p-6 sm:p-8 bg-blue-600 flex items-center justify-between gap-6">
-            <div className="space-y-1 min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold text-white leading-tight">
-                {member.name}
-              </h1>
-              <p className="text-sm text-blue-100 tabular-nums">
-                সদস্য নং: {member.memberNo}
-                {member.username ? ` · @${member.username}` : ''}
-                {!member.photoVisible ? ' · ছবি সংরক্ষিত' : ''}
-              </p>
+            <div className="space-y-3 min-w-0">
+              <div className="space-y-1">
+                <h1 className="text-2xl sm:text-3xl font-bold text-white leading-tight">
+                  {member.name}
+                </h1>
+                <p className="text-sm text-blue-100 tabular-nums">
+                  সদস্য নং: {member.memberNo}
+                  {member.username ? ` · @${member.username}` : ''}
+                  {!member.photoVisible ? ' · ছবি সংরক্ষিত' : ''}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(`/letter/${encodeURIComponent(member.username || member.id)}`)
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors cursor-pointer no-print"
+              >
+                <Feather className="w-3.5 h-3.5" />
+                <span>চিঠি লিখুন</span>
+              </button>
             </div>
 
             {member.photoVisible && member.photoUrl ? (
