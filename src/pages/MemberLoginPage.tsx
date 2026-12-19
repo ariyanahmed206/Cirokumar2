@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -45,6 +45,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
   // Forgot password direct email flow
   const [resetMemberNo, setResetMemberNo] = useState('');
   const [needsAdminHelp, setNeedsAdminHelp] = useState(false);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setError('');
@@ -56,6 +57,9 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
       if (qNo && qNo.trim()) {
         setMemberNo(qNo.trim());
         setResetMemberNo(qNo.trim());
+        window.setTimeout(() => {
+          passwordInputRef.current?.focus();
+        }, 120);
       }
     } catch {
       // ignore invalid query
@@ -305,6 +309,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
+                    ref={passwordInputRef}
                     id="mem-login-pass"
                     type={showPassword ? 'text' : 'password'}
                     required

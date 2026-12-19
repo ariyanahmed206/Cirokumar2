@@ -4,6 +4,13 @@ import { useStore } from '../context/StoreContext';
 import { LiveChatMessage, LiveChatThread } from '../types';
 import { getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
+import {
+  LiveChatImageLightbox,
+  LiveChatMediaButtons,
+  LiveChatMessageContent,
+  LiveChatPendingMediaBar,
+  useLiveChatMediaComposer,
+} from './LiveChatMedia';
 
 const VISITOR_TOKEN_KEY = 'cksb_live_chat_token_v1';
 const CHAT_CACHE_KEY = 'cksb_live_chat_cache_v1';
@@ -111,6 +118,10 @@ export function LiveChatWidget() {
   );
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+
+  const handleMediaError = useCallback((msg: string) => showToast(msg, 'error'), [showToast]);
+  const media = useLiveChatMediaComposer(handleMediaError);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -251,7 +262,7 @@ export function LiveChatWidget() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = draft.trim();
-    if (!text || sending) return;
+    if ((!text && !media.hasPendingMedia) || sending || media.recording || media.processingImage) return;
 
     if (!isCloudSynced) {
       showToast('অফলাইন মোডে লাইভ চ্যাট পাঠানো যাচ্ছে না', 'error');
@@ -276,6 +287,9 @@ export function LiveChatWidget() {
           name: currentMemberAuth ? undefined : visitorName.trim() || undefined,
           memberNo: currentMemberAuth ? undefined : visitorMemberNo.trim() || undefined,
           text,
+          imageUrl: media.pendingImage || undefined,
+          audioUrl: media.pendingAudio?.url || undefined,
+          audioDurationSec: media.pendingAudio?.durationSec,
         }),
       });
       const body = (await res.json().catch(() => ({}))) as {
@@ -306,6 +320,7 @@ export function LiveChatWidget() {
         fbConnected: nextFbConnected,
       });
       setDraft('');
+      media.clearPendingMedia();
     } catch {
       showToast('নেটওয়ার্ক ত্রুটি — আবার চেষ্টা করুন', 'error');
     } finally {
@@ -449,7 +464,11 @@ export function LiveChatWidget() {
                         {isFacebook ? ' · Messenger' : ''}
                       </p>
                     ) : null}
-                    <p>{msg.text}</p>
+                    <LiveChatMessageContent
+                      msg={msg}
+                      isSelfSide={isVisitor}
+                      onPreviewImage={setLightboxImage}
+                    />
                   </div>
                   <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
                     {formatMsgTimeBn(msg.createdAt)}
@@ -460,25 +479,50 @@ export function LiveChatWidget() {
             <div ref={listEndRef} />
           </div>
 
+          <LiveChatPendingMediaBar
+            pendingImage={media.pendingImage}
+            pendingAudio={media.pendingAudio}
+            processingImage={media.processingImage}
+            recording={media.recording}
+            recordSeconds={media.recordSeconds}
+            onClear={media.clearPendingMedia}
+            onStopRecording={media.stopRecording}
+            onCancelRecording={media.cancelRecording}
+          />
+
           {/* Input composer */}
           <form
             onSubmit={handleSend}
-            className="border-t border-slate-200 bg-white px-3 py-2.5 flex items-center gap-2 shrink-0"
+            className="border-t border-slate-200 bg-white px-2.5 py-2 flex items-center gap-1.5 shrink-0"
           >
+            <LiveChatMediaButtons
+              fileInputRef={media.fileInputRef}
+              recording={media.recording}
+              disabled={sending || media.processingImage}
+              onOpenImagePicker={media.openImagePicker}
+              onFileChange={media.handleImageFileChange}
+              onStartRecording={() => void media.startRecording()}
+              onStopRecording={media.stopRecording}
+            />
             <input
               ref={inputRef}
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder="আপনার মেসেজ লিখুন..."
+              placeholder={media.hasPendingMedia ? 'ক্যাপশন লিখুন (ঐচ্ছিক)...' : 'আপনার মেসেজ লিখুন...'}
               maxLength={1500}
               className="flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
             />
             <button
               type="submit"
-              disabled={!draft.trim() || sending}
+              disabled={
+                (!draft.trim() && !media.hasPendingMedia) ||
+                sending ||
+                media.recording ||
+                media.processingImage
+              }
               aria-label="পাঠান"
-              className="inline-flex items-center justify-center px-3.5 py-2 min-h-[38px] rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 transition-colors"
+              className="inline-flex items-center justify-center px-3 py-2 min-h-[38px] rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 transition-colors"
             >
               <Send className="w-4 h-4" />
             </button>
@@ -500,6 +544,7 @@ export function LiveChatWidget() {
           ) : null}
         </button>
       )}
+      <LiveChatImageLightbox imageUrl={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 }

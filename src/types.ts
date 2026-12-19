@@ -28,6 +28,13 @@ export interface DuplicateMemberMatch {
   memberNo: string;
   name: string;
   area?: string;
+  age?: number;
+  profession?: string;
+  phone?: string;
+  email?: string;
+  photoUrl?: string;
+  photoVisible?: boolean;
+  joinedAt?: string;
   matchedFields: string[];
 }
 
@@ -398,6 +405,10 @@ export interface LiveChatMessage {
   sender: 'visitor' | 'admin' | 'facebook';
   senderName: string;
   text: string;
+  kind?: 'text' | 'image' | 'voice';
+  imageUrl?: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
   fbMid?: string;
   createdAt: string;
 }
@@ -458,66 +469,4 @@ export interface MemberCredentialUpdatePayload {
   newPassword?: string;
   resetToDefault?: boolean;
   sendEmail?: boolean;
-}
-
-export interface DrivePoolNodeSummary {
-  id: string;
-  label: string;
-  email?: string;
-  isPrimary: boolean;
-  enabled: boolean;
-  hasSecret: boolean;
-  maskedSecret: string;
-  scriptHostPath: string;
-  sheetId?: string;
-  sheetUrl?: string;
-  folderId?: string;
-  storageLimitBytes?: number;
-  storageUsedBytes?: number;
-  storageFreeBytes?: number;
-  lastCheckedAt?: string;
-  lastError?: string;
-  uploadedPhotosCount?: number;
-}
-
-export interface CommunityMediaItem {
-  nodeId: string;
-  fileId: string;
-  url: string;
-  sizeBytes?: number;
-}
-
-export interface CommunityComment {
-  id: string;
-  postId: string;
-  memberId: string;
-  memberNo: string;
-  memberName: string;
-  memberPhoto?: string;
-  text: string;
-  createdAt: string;
-}
-
-export interface CommunityPost {
-  id: string;
-  memberId: string;
-  memberNo: string;
-  memberName: string;
-  memberArea?: string;
-  memberPhoto?: string;
-  text: string;
-  media: CommunityMediaItem[];
-  likeCount: number;
-  likedByMe: boolean;
-  commentCount: number;
-  comments: CommunityComment[];
-  createdAt: string;
-}
-
-export interface CommunityFeedResponse {
-  configured: boolean;
-  driveCount: number;
-  totalFreeBytes: number;
-  posts: CommunityPost[];
-  cachedAt?: string;
 }

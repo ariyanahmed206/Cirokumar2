@@ -6,7 +6,6 @@ import {
   BookOpen,
   Calendar,
   Camera,
-  Cloud,
   CreditCard,
   Database,
   Download,
@@ -65,7 +64,6 @@ import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
 import { AdminLiveChatPanel } from '../components/AdminLiveChatPanel';
 import { AdminBulkNoticePanel } from '../components/AdminBulkNoticePanel';
 import { AdminStoragePanel } from '../components/AdminStoragePanel';
-import { AdminDrivePoolPanel } from '../components/AdminDrivePoolPanel';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ConfirmActionModal } from '../components/ConfirmActionModal';
 import { ASSETS } from '../data/seed';
@@ -89,7 +87,6 @@ type AdminTab =
   | 'bulk_notice'
   | 'activities'
   | 'storage'
-  | 'drive_pool'
   | 'admins'
   | 'settings';
 
@@ -122,7 +119,6 @@ const TABS: {
   { id: 'donations', label: 'ডোনেশন ব্যবস্থাপনা', icon: CreditCard, adminOnly: true },
   { id: 'activities', label: 'মডারেটর অ্যাক্টিভিটি', icon: History, adminOnly: true },
   { id: 'storage', label: 'ডাটাবেজ স্টোরেজ', icon: Database, adminOnly: true },
-  { id: 'drive_pool', label: 'ড্রাইভ ও ফিড', icon: Cloud, adminOnly: true },
   { id: 'admins', label: 'এডমিন সেটিংস', icon: ShieldCheck, adminOnly: true },
   { id: 'settings', label: 'সাইট সেটিংস', icon: Globe, adminOnly: true },
 ];
@@ -1199,9 +1195,6 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   break;
                 case 'storage':
                   metaText = '৫০০ MB হিসাব ও ক্লিনআপ';
-                  break;
-                case 'drive_pool':
-                  metaText = 'গুগল ড্রাইভ ও শিট ফিড';
                   break;
                 case 'admins':
                   metaText = `${toBnDigits(staffAccounts.length)} টি স্টাফ অ্যাকাউন্ট`;
@@ -3088,9 +3081,6 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
             {/* 6.6. Database Storage Stats & Cleanup (Admin only) */}
             {tab === 'storage' && isSuperAdmin ? <AdminStoragePanel /> : null}
-
-            {/* 6.7. Multi-Account Google Drive & Sheets Feed Pool (Admin only) */}
-            {tab === 'drive_pool' && isSuperAdmin ? <AdminDrivePoolPanel /> : null}
 
             {/* 7. Admin Settings (Admin only) */}
             {tab === 'admins' && isSuperAdmin ? (

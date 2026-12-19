@@ -15,7 +15,6 @@ import {
   Info,
   Mail,
   Menu,
-  MessageSquare,
   Newspaper,
   Share2,
   ShieldCheck,
@@ -50,7 +49,6 @@ interface LayoutProps {
 const PRIMARY_NAV = [
   { label: 'হোম', path: '/' },
   { label: 'সদস্য', path: '/members' },
-  { label: 'কমিউনিটি', path: '/community' },
   { label: 'রক্ত সন্ধান', path: '/blood-search' },
   { label: 'গঠনতন্ত্র', path: '/constitution' },
   { label: 'কমিটি', path: '/committees' },
@@ -68,7 +66,6 @@ interface MenuCardItem {
 
 const MENU_CARDS: MenuCardItem[] = [
   { label: 'হোম', subtitle: 'প্রধান পাতা ও সারসংক্ষেপ', path: '/', icon: Home },
-  { label: 'কমিউনিটি ফিড', subtitle: 'সদস্যদের ছবি ও আড্ডা', path: '/community', icon: MessageSquare },
   { label: 'সদস্য প্রোফাইল', subtitle: 'সকল নিবন্ধিত সদস্য', path: '/members', icon: Users },
   {
     label: 'জরুরি রক্ত সন্ধান',

@@ -123,7 +123,7 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^\/api\/(?:bootstrap|media-manifest|public\/.*|community\/feed)/i,
+              urlPattern: /^\/api\/(?:bootstrap|media-manifest|public\/.*)/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'cksb-public-api-v1',
@@ -133,7 +133,7 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^\/api\/(?:media|id-card\/photo|community\/media)\/(?!.*priv=1)/i,
+              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-media-cache-v1',

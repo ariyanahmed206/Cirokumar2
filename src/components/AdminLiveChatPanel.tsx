@@ -20,6 +20,13 @@ import { useStore } from '../context/StoreContext';
 import { FbBridgeStatus, LiveChatMessage, LiveChatThread, Member } from '../types';
 import { getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
+import {
+  LiveChatImageLightbox,
+  LiveChatMediaButtons,
+  LiveChatMessageContent,
+  LiveChatPendingMediaBar,
+  useLiveChatMediaComposer,
+} from './LiveChatMedia';
 
 function formatShortTimeBn(iso?: string): string {
   if (!iso) return '';
@@ -47,8 +54,12 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
   const [query, setQuery] = useState('');
   const [replyDraft, setReplyDraft] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [fbBusy, setFbBusy] = useState(false);
+
+  const handleMediaError = useCallback((msg: string) => showToast(msg, 'error'), [showToast]);
+  const media = useLiveChatMediaComposer(handleMediaError);
 
   // Super Admin member credential help inside Live Chat
   const [credOpen, setCredOpen] = useState(false);
@@ -152,12 +163,14 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
     setCredNewPassword('');
     setCredResetToDefault(false);
     setCredSavedReply('');
+    media.cancelRecording();
+    media.clearPendingMedia();
     if (selectedId) {
       void fetchThreadMessages(selectedId);
     } else {
       setMessages([]);
     }
-  }, [selectedId, fetchThreadMessages]);
+  }, [selectedId, fetchThreadMessages, media.cancelRecording, media.clearPendingMedia]);
 
   const credMatchedMembers = useMemo(() => {
     const raw = credMemberQuery.trim().toLowerCase();
@@ -261,7 +274,15 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeThread || !replyDraft.trim() || sendingReply) return;
+    if (
+      !activeThread ||
+      (!replyDraft.trim() && !media.hasPendingMedia) ||
+      sendingReply ||
+      media.recording ||
+      media.processingImage
+    ) {
+      return;
+    }
     setSendingReply(true);
     try {
       const res = await fetch(
@@ -270,7 +291,12 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
           method: 'POST',
           headers: getAuthHeaders(),
           credentials: 'include',
-          body: JSON.stringify({ text: replyDraft.trim() }),
+          body: JSON.stringify({
+            text: replyDraft.trim(),
+            imageUrl: media.pendingImage || undefined,
+            audioUrl: media.pendingAudio?.url || undefined,
+            audioDurationSec: media.pendingAudio?.durationSec,
+          }),
         },
       );
       const body = (await res.json().catch(() => ({}))) as {
@@ -289,6 +315,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         setThreads((prev) => prev.map((t) => (t.id === body.thread!.id ? body.thread! : t)));
       }
       setReplyDraft('');
+      media.clearPendingMedia();
       if (body.fbDeliveryError) {
         showToast(`ওয়েবসাইটে সংরক্ষিত, তবে ফেসবুকে পাঠানো যায়নি: ${body.fbDeliveryError}`, 'info');
       }
@@ -1097,7 +1124,11 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                                           : t.visitorName)}
                                     {msg.sender === 'facebook' ? ' (ফেসবুক থেকে উত্তর)' : ''}
                                   </p>
-                                  <p>{msg.text}</p>
+                                  <LiveChatMessageContent
+                                    msg={msg}
+                                    isSelfSide={isStaffSide}
+                                    onPreviewImage={setLightboxImage}
+                                  />
                                 </div>
                                 <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
                                   {formatShortTimeBn(msg.createdAt)}
@@ -1108,26 +1139,55 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                         )}
                       </div>
 
+                      <LiveChatPendingMediaBar
+                        pendingImage={media.pendingImage}
+                        pendingAudio={media.pendingAudio}
+                        processingImage={media.processingImage}
+                        recording={media.recording}
+                        recordSeconds={media.recordSeconds}
+                        onClear={media.clearPendingMedia}
+                        onStopRecording={media.stopRecording}
+                        onCancelRecording={media.cancelRecording}
+                      />
+
                       {/* Reply Form */}
                       <form
                         onSubmit={handleSendReply}
-                        className="p-2.5 border-t border-slate-200 bg-white flex items-center gap-2"
+                        className="p-2.5 border-t border-slate-200 bg-white flex items-center gap-1.5"
                       >
+                        <LiveChatMediaButtons
+                          fileInputRef={media.fileInputRef}
+                          recording={media.recording}
+                          disabled={sendingReply || media.processingImage}
+                          onOpenImagePicker={media.openImagePicker}
+                          onFileChange={media.handleImageFileChange}
+                          onStartRecording={() => void media.startRecording()}
+                          onStopRecording={media.stopRecording}
+                        />
                         <input
                           type="text"
                           value={replyDraft}
                           onChange={(e) => setReplyDraft(e.target.value)}
-                          placeholder="এখানে উত্তর লিখুন (ভিজিটর সাথে সাথেই পাবেন)..."
+                          placeholder={
+                            media.hasPendingMedia
+                              ? 'ক্যাপশন লিখুন (ঐচ্ছিক)...'
+                              : 'এখানে উত্তর লিখুন (ভিজিটর সাথে সাথেই পাবেন)...'
+                          }
                           maxLength={1500}
                           className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
                         />
                         <button
                           type="submit"
-                          disabled={!replyDraft.trim() || sendingReply}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                          disabled={
+                            (!replyDraft.trim() && !media.hasPendingMedia) ||
+                            sendingReply ||
+                            media.recording ||
+                            media.processingImage
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
                         >
                           <Send className="w-3.5 h-3.5" />
-                          <span>পাঠান</span>
+                          <span className="hidden sm:inline">পাঠান</span>
                         </button>
                       </form>
                     </div>
@@ -1138,6 +1198,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
           )}
         </div>
       </div>
+      <LiveChatImageLightbox imageUrl={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 }

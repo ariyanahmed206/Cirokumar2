@@ -1,11 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Gift, LogIn, Trash2, Upload, UserCheck } from 'lucide-react';
+import { Briefcase, Calendar, CheckCircle2, Gift, LogIn, Mail, MapPin, Phone, Trash2, Upload, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { isValidEmail, readImageFile } from '../utils/bengali';
+import { getInitials, isValidEmail, readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { findDuplicateMemberInList } from '../utils/memberDuplicate';
 import { BLOOD_GROUPS, DuplicateMemberMatch, Member } from '../types';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
+import { ResilientImage } from '../components/ResilientImage';
 
 interface BiodataPageProps {
   navigate: (path: string) => void;
@@ -42,7 +43,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [submittedDuplicate, setSubmittedDuplicate] = useState<DuplicateMemberMatch | null>(null);
+  const [duplicateModal, setDuplicateModal] = useState<DuplicateMemberMatch | null>(null);
   const [createdMember, setCreatedMember] = useState<Member | null>(null);
 
   const resolvedReferrer = useMemo(() => {
@@ -97,7 +98,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
     hobbies,
   ]);
 
-  const activeDuplicate = submittedDuplicate || liveDuplicate;
+  const activeDuplicate = duplicateModal || liveDuplicate;
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -119,10 +120,49 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
     showToast('ছবি আপলোড হয়েছে');
   };
 
+  const submitRegistration = async (allowDuplicateConfirmed: boolean) => {
+    const parsedAge = Number(age);
+    const normalizedName = normalizedNameCandidate;
+    const normalizedArea = normalizedAreaCandidate;
+
+    setSubmitting(true);
+    const result = await registerMemberBiodata({
+      name: normalizedName,
+      age: parsedAge,
+      profession: profession.trim(),
+      area: normalizedArea,
+      bloodGroup: bloodGroup || undefined,
+      education: education.trim() || undefined,
+      phone: phone.trim() || undefined,
+      email: email.trim() || undefined,
+      hobbies: hobbies.trim() || undefined,
+      about: about.trim() || undefined,
+      photoUrl,
+      photoVisible,
+      ...(loginPassword.trim() ? { password: loginPassword.trim() } : {}),
+      ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
+      ...(allowDuplicateConfirmed ? { allowDuplicateConfirmed: true } : {}),
+    });
+    setSubmitting(false);
+
+    if (!result.ok) {
+      if (result.duplicate && !allowDuplicateConfirmed) {
+        setDuplicateModal(result.duplicate);
+        return;
+      }
+      setError(result.error);
+      setTimeout(() => alertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 40);
+      return;
+    }
+
+    setDuplicateModal(null);
+    setCreatedMember(result.member);
+    showToast('বায়োডাটা সফলভাবে জমা হয়েছে!');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSubmittedDuplicate(null);
 
     const parsedAge = Number(age);
     if (!name.trim() || !age.trim() || !profession.trim() || !area.trim()) {
@@ -159,44 +199,11 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
     }
 
     if (liveDuplicate) {
-      setSubmittedDuplicate(liveDuplicate);
-      const dupMsg = `এই তথ্যে (${liveDuplicate.matchedFields.join(', ')}) ইতিমধ্যে সদস্য ${liveDuplicate.name} (${liveDuplicate.memberNo}) নিবন্ধিত আছেন। নতুন ফর্ম জমা না দিয়ে অনুগ্রহ করে পুরানো প্রোফাইলে লগইন করুন।`;
-      setError(dupMsg);
-      showToast('এই তথ্যে আগে থেকেই সদস্য নিবন্ধন রয়েছে', 'error');
-      setTimeout(() => alertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 40);
+      setDuplicateModal(liveDuplicate);
       return;
     }
 
-    setSubmitting(true);
-    const result = await registerMemberBiodata({
-      name: normalizedName,
-      age: parsedAge,
-      profession: profession.trim(),
-      area: normalizedArea,
-      bloodGroup: bloodGroup || undefined,
-      education: education.trim() || undefined,
-      phone: phone.trim() || undefined,
-      email: email.trim() || undefined,
-      hobbies: hobbies.trim() || undefined,
-      about: about.trim() || undefined,
-      photoUrl,
-      photoVisible,
-      ...(loginPassword.trim() ? { password: loginPassword.trim() } : {}),
-      ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
-    });
-    setSubmitting(false);
-
-    if (!result.ok) {
-      setError(result.error);
-      if (result.duplicate) {
-        setSubmittedDuplicate(result.duplicate);
-      }
-      setTimeout(() => alertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 40);
-      return;
-    }
-
-    setCreatedMember(result.member);
-    showToast('বায়োডাটা সফলভাবে জমা হয়েছে!');
+    await submitRegistration(false);
   };
 
   if (createdMember) {
@@ -248,7 +255,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
           <p className="text-xs font-medium text-blue-700">সদস্যপদ আবেদন</p>
           <h1 className="text-3xl font-bold text-slate-900 tracking-tight">নতুন সদস্য নিবন্ধন</h1>
           <p className="text-sm text-slate-600">
-            আপনার তথ্য দিয়ে আমাদের সাথে যুক্ত হন। (একই ব্যক্তির ডাবল এন্ট্রি বা দ্বিতীয়বার নিবন্ধন গ্রহণ করা হয় না।)
+            আপনার তথ্য দিয়ে আমাদের সাথে যুক্ত হন। এই নামে আগে কেউ নিবন্ধিত থাকলে যাচাইয়ের জন্য তার প্রোফাইল দেখানো হবে।
           </p>
         </div>
 
@@ -270,56 +277,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
           className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6"
         >
           <div ref={alertRef} className="space-y-3">
-            {activeDuplicate ? (
-              <div
-                role="alert"
-                className="p-4 sm:p-5 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-950 space-y-3"
-              >
-                <div className="flex items-start gap-3">
-                  <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="space-y-1 flex-1">
-                    <h2 className="text-sm sm:text-base font-bold text-amber-950">
-                      এই তথ্যে ইতিমধ্যে একজন সদস্য নিবন্ধিত আছেন — ডাবল এন্ট্রি অনুমোদিত নয়
-                    </h2>
-                    <p className="text-xs sm:text-sm text-amber-900 leading-relaxed">
-                      সদস্য <span className="font-bold">{activeDuplicate.name}</span> (সদস্য নং:{' '}
-                      <span className="font-bold tabular-nums">{activeDuplicate.memberNo}</span>
-                      {activeDuplicate.area ? `, ${activeDuplicate.area}` : ''}) আমাদের তালিকায় আগেই যুক্ত আছেন।
-                    </p>
-                    {activeDuplicate.matchedFields.length > 0 ? (
-                      <p className="text-xs font-medium text-amber-800">
-                        মিলে যাওয়া তথ্য: {activeDuplicate.matchedFields.join(', ')}
-                      </p>
-                    ) : null}
-                    <p className="text-xs sm:text-sm font-medium text-slate-800 pt-1">
-                      নতুন করে ফর্ম জমা না দিয়ে অনুগ্রহ করে আপনার পুরানো সদস্য প্রোফাইলে লগইন করুন।
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2.5 pl-8">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(`/member/login?memberNo=${encodeURIComponent(activeDuplicate.memberNo)}`)
-                    }
-                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
-                  >
-                    <LogIn className="w-4 h-4" />
-                    <span>পুরানো প্রোফাইলে লগইন করুন</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/member/${activeDuplicate.id}`)}
-                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold text-slate-800 bg-white border border-amber-300 rounded-lg hover:bg-amber-100/70 cursor-pointer"
-                  >
-                    <UserCheck className="w-4 h-4" />
-                    <span>প্রোফাইল দেখুন</span>
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            {error && !activeDuplicate ? (
+            {error ? (
               <div
                 role="alert"
                 className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800"
@@ -346,7 +304,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 onBlur={() => {
                   if (hasEnglishLetters(name)) {
@@ -389,7 +347,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={age}
                 onChange={(e) => {
                   setAge(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 placeholder="যেমন: ২৫"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none tabular-nums"
@@ -407,7 +365,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={profession}
                 onChange={(e) => {
                   setProfession(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 placeholder="আপনার পেশা"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
@@ -419,7 +377,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={area}
                 onChange={(nextArea) => {
                   setArea(nextArea);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 required
               />
@@ -434,7 +392,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={bloodGroup}
                 onChange={(e) => {
                   setBloodGroup(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
               >
@@ -457,7 +415,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={education}
                 onChange={(e) => {
                   setEducation(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 placeholder="ডিগ্রি, প্রতিষ্ঠান"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
@@ -474,7 +432,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={phone}
                 onChange={(e) => {
                   setPhone(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 placeholder="017XX-XXXXXX"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none tabular-nums"
@@ -491,7 +449,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 placeholder="name@example.com"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
@@ -536,7 +494,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 value={hobbies}
                 onChange={(e) => {
                   setHobbies(e.target.value);
-                  if (submittedDuplicate) setSubmittedDuplicate(null);
+                  if (duplicateModal) setDuplicateModal(null);
                 }}
                 placeholder="বই পড়া, ভ্রমণ, গেমিং"
                 className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
@@ -693,11 +651,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
             <button
               type="submit"
               disabled={submitting || uploading}
-              className={`px-6 py-2.5 min-h-[44px] text-sm font-semibold text-white rounded-lg disabled:opacity-50 cursor-pointer ${
-                activeDuplicate
-                  ? 'bg-amber-600 hover:bg-amber-700'
-                  : 'bg-blue-700 hover:bg-blue-800'
-              }`}
+              className="px-6 py-2.5 min-h-[44px] text-sm font-semibold text-white rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
             >
               {submitting ? 'জমা দিচ্ছি...' : 'বায়োডাটা জমা দিন'}
             </button>
@@ -804,6 +758,142 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
           </div>
         </div>
       </div>
+
+      {/* Duplicate Member Profile Confirmation Popup */}
+      {duplicateModal ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dup-member-modal-title"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] p-4 flex items-center justify-center"
+          onClick={() => setDuplicateModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 bg-slate-50">
+              <div className="space-y-0.5">
+                <h2
+                  id="dup-member-modal-title"
+                  className="text-base sm:text-lg font-bold text-slate-900"
+                >
+                  এই তথ্যে আগে থেকেই একটি প্রোফাইল আছে
+                </h2>
+                <p className="text-xs text-slate-600">
+                  নিচের সদস্য প্রোফাইলটি কি আপনার?
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicateModal(null)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex items-center gap-4">
+                {duplicateModal.photoVisible !== false && duplicateModal.photoUrl ? (
+                  <ResilientImage
+                    src={duplicateModal.photoUrl}
+                    alt={duplicateModal.name}
+                    className="w-16 h-16 rounded-full object-cover border-2 border-blue-200 shrink-0"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-800 border-2 border-blue-200 font-bold text-xl flex items-center justify-center shrink-0">
+                    {getInitials(duplicateModal.name)}
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-base font-bold text-slate-900 leading-snug break-words">
+                    {duplicateModal.name}
+                  </p>
+                  <p className="text-xs font-bold text-blue-700 tabular-nums">
+                    সদস্য নং: {duplicateModal.memberNo}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 pt-0.5">
+                    {typeof duplicateModal.age === 'number' && duplicateModal.age > 0 ? (
+                      <span>বয়স: {toBnDigits(duplicateModal.age)} বছর</span>
+                    ) : null}
+                    {duplicateModal.profession ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Briefcase className="w-3 h-3 shrink-0" />
+                        <span>{duplicateModal.profession}</span>
+                      </span>
+                    ) : null}
+                    {duplicateModal.area ? (
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="w-3 h-3 shrink-0" />
+                        <span>{duplicateModal.area}</span>
+                      </span>
+                    ) : null}
+                    {duplicateModal.joinedAt ? (
+                      <span className="inline-flex items-center gap-1 tabular-nums">
+                        <Calendar className="w-3 h-3 shrink-0" />
+                        <span>যুক্ত: {toBnDigits(duplicateModal.joinedAt)}</span>
+                      </span>
+                    ) : null}
+                  </div>
+                  {(duplicateModal.phone || duplicateModal.email) ? (
+                    <div className="pt-1.5 mt-1 border-t border-slate-200/80 space-y-1 text-xs text-slate-700">
+                      {duplicateModal.phone ? (
+                        <p className="inline-flex items-center gap-1.5 break-all tabular-nums mr-3">
+                          <Phone className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                          <span>{duplicateModal.phone}</span>
+                        </p>
+                      ) : null}
+                      {duplicateModal.email ? (
+                        <p className="inline-flex items-center gap-1.5 break-all">
+                          <Mail className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                          <span>{duplicateModal.email}</span>
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              {duplicateModal.matchedFields.length > 0 ? (
+                <p className="text-xs text-slate-600">
+                  মিলে যাওয়া তথ্য:{' '}
+                  <span className="font-semibold text-slate-900">
+                    {duplicateModal.matchedFields.join(', ')}
+                  </span>
+                </p>
+              ) : null}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setDuplicateModal(null);
+                    void submitRegistration(true);
+                  }}
+                  className="px-4 py-2.5 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-xl hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                >
+                  এইটা আমি নই
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetMemberNo = duplicateModal.memberNo;
+                    setDuplicateModal(null);
+                    navigate(`/member/login?memberNo=${encodeURIComponent(targetMemberNo)}`);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>এইটা আমি</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

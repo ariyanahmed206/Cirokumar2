@@ -88,6 +88,7 @@ interface StoreContextValue {
       password?: string;
       memberNo?: string;
       referralCode?: string;
+      allowDuplicateConfirmed?: boolean;
     },
   ) => Promise<RegisterMemberResult>;
   updateMember: (id: string, data: Partial<Omit<Member, 'id'>>) => Promise<boolean>;
@@ -1138,6 +1139,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         password?: string;
         memberNo?: string;
         referralCode?: string;
+        allowDuplicateConfirmed?: boolean;
       },
     ): Promise<RegisterMemberResult> => {
       if (isCloudSynced) {
@@ -1163,12 +1165,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                       typeof body.matchedMember.area === 'string'
                         ? body.matchedMember.area
                         : undefined,
+                    age:
+                      typeof body.matchedMember.age === 'number'
+                        ? body.matchedMember.age
+                        : undefined,
+                    profession:
+                      typeof body.matchedMember.profession === 'string'
+                        ? body.matchedMember.profession
+                        : undefined,
+                    phone:
+                      typeof body.matchedMember.phone === 'string'
+                        ? body.matchedMember.phone
+                        : undefined,
+                    email:
+                      typeof body.matchedMember.email === 'string'
+                        ? body.matchedMember.email
+                        : undefined,
+                    photoUrl:
+                      typeof body.matchedMember.photoUrl === 'string'
+                        ? body.matchedMember.photoUrl
+                        : undefined,
+                    photoVisible: body.matchedMember.photoVisible !== false,
+                    joinedAt:
+                      typeof body.matchedMember.joinedAt === 'string'
+                        ? body.matchedMember.joinedAt
+                        : undefined,
                     matchedFields: Array.isArray(body.matchedMember.matchedFields)
                       ? body.matchedMember.matchedFields.map((x: unknown) => String(x))
                       : [],
                   }
                 : undefined;
-            showToast(errMsg, 'error');
+            if (!duplicate) {
+              showToast(errMsg, 'error');
+            }
             return { ok: false, error: errMsg, duplicate };
           }
           await refreshFromServer();
@@ -1180,11 +1209,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const localDup = findDuplicateMemberInList(state.members, data);
-      if (localDup) {
-        const errMsg = `এই তথ্যে (${localDup.matchedFields.join(', ')}) ইতিমধ্যে একজন সদস্য (${localDup.name} - ${localDup.memberNo}) নিবন্ধিত আছেন। নতুন ফর্ম জমা না দিয়ে অনুগ্রহ করে আপনার পুরানো সদস্য প্রোফাইলে লগইন করুন।`;
-        showToast(errMsg, 'error');
-        return { ok: false, error: errMsg, duplicate: localDup };
+      if (!data.allowDuplicateConfirmed) {
+        const localDup = findDuplicateMemberInList(state.members, data);
+        if (localDup) {
+          const errMsg = `এই তথ্যে (${localDup.matchedFields.join(', ')}) ইতিমধ্যে একজন সদস্য (${localDup.name} - ${localDup.memberNo}) নিবন্ধিত আছেন।`;
+          return { ok: false, error: errMsg, duplicate: localDup };
+        }
       }
 
       let explicitNo = '';
@@ -1205,7 +1235,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const { password: _ignoredPwd, memberNo: _ignoredNo, ...memberData } = data;
+      const {
+        password: _ignoredPwd,
+        memberNo: _ignoredNo,
+        allowDuplicateConfirmed: _ignoredAllowDup,
+        ...memberData
+      } = data;
       let created: Member = {
         ...memberData,
         id: generateId('mem'),
