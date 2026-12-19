@@ -857,9 +857,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     if (photoInputRef.current) photoInputRef.current.value = '';
     if (!file) return;
     const res = await readImageFile(file, {
-      maxDim: 720,
-      quality: 0.8,
-      targetBytes: 75_000,
+      preserveOriginal: true,
     });
     if (!res.ok) {
       showToast(res.error || 'ছবি পড়া যায়নি', 'error');

@@ -265,15 +265,21 @@ export function DigitalIdCardModal({
   }, [member.id, activeCommittee, activePhotoImg, cx, cy, zoom]);
 
   const drawCardToCanvas = useCallback(
-    (canvas: HTMLCanvasElement, targetPhotoImg: HTMLImageElement | null) => {
+    (canvas: HTMLCanvasElement, targetPhotoImg: HTMLImageElement | null, scale = 1) => {
       if (!templateImg) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
       const fontStack = `"${CARD_FONT_FAMILY}", "LiShadhinata2Site", sans-serif`;
+      const pixelSize = Math.round(CARD_SIZE * scale);
 
-      if (canvas.width !== CARD_SIZE) canvas.width = CARD_SIZE;
-      if (canvas.height !== CARD_SIZE) canvas.height = CARD_SIZE;
+      if (canvas.width !== pixelSize) canvas.width = pixelSize;
+      if (canvas.height !== pixelSize) canvas.height = pixelSize;
+
+      ctx.save();
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
 
       // 1. Draw Blank Photocard Template
       ctx.clearRect(0, 0, CARD_SIZE, CARD_SIZE);
@@ -439,6 +445,7 @@ export function DigitalIdCardModal({
       ctx.textBaseline = 'middle';
       ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 930);
       ctx.restore();
+      ctx.restore();
     },
     [templateImg, member.name, activeCommittee, cx, cy, zoom],
   );
@@ -544,8 +551,11 @@ export function DigitalIdCardModal({
         }
       }
 
-      drawCardToCanvas(canvas, photoForDownload);
-      const dataUrl = canvas.toDataURL('image/png');
+      drawCardToCanvas(canvas, photoForDownload, 1);
+
+      const exportCanvas = document.createElement('canvas');
+      drawCardToCanvas(exportCanvas, photoForDownload, 2);
+      const dataUrl = exportCanvas.toDataURL('image/png');
       const a = document.createElement('a');
       a.href = dataUrl;
       a.download = buildDownloadFilename();
@@ -554,8 +564,8 @@ export function DigitalIdCardModal({
       document.body.removeChild(a);
 
       if (autoEnhanced) {
-        setStatusNote('ছবিটি স্বয়ংক্রিয়ভাবে HD ক্লিয়ার করে ফটোকার্ড ডাউনলোড করা হয়েছে।');
-        showToast('ক্লিয়ার করে ফটোকার্ড ডাউনলোড হয়েছে');
+        setStatusNote('ছবিটি HD ক্লিয়ার করে হাই-রেজুলেশন ফটোকার্ড ডাউনলোড করা হয়েছে।');
+        showToast('হাই-রেজুলেশন ফটোকার্ড ডাউনলোড হয়েছে');
       }
     } finally {
       setDownloadingCard(false);
@@ -563,10 +573,11 @@ export function DigitalIdCardModal({
   };
 
   const handlePrintCard = () => {
-    const canvas = canvasRef.current;
-    if (canvas) {
+    if (templateImg) {
       try {
-        setPreviewDataUrl(canvas.toDataURL('image/png'));
+        const exportCanvas = document.createElement('canvas');
+        drawCardToCanvas(exportCanvas, activePhotoImg, 2);
+        setPreviewDataUrl(exportCanvas.toDataURL('image/png'));
       } catch {
         setPreviewDataUrl(null);
       }
@@ -578,7 +589,7 @@ export function DigitalIdCardModal({
 
   const handleShareCard = async () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !templateImg) return;
     const filename = buildDownloadFilename();
     const profileUrl = buildShareUrl(`/member/${encodeURIComponent(member.id)}`);
     const shareTitle = `${member.name} — ${activeCommittee ? activeCommittee.committeeName : 'ডিজিটাল ফটোকার্ড'}`;
@@ -587,8 +598,10 @@ export function DigitalIdCardModal({
       : `${member.name} (${member.memberNo}) — চিরকুমার সংঘ, বাংলাদেশ`;
 
     try {
+      const exportCanvas = document.createElement('canvas');
+      drawCardToCanvas(exportCanvas, activePhotoImg, 2);
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/png'),
+        exportCanvas.toBlob((b) => resolve(b), 'image/png'),
       );
 
       if (blob && typeof File !== 'undefined') {
@@ -648,9 +661,7 @@ export function DigitalIdCardModal({
     if (!file) return;
 
     const res = await readImageFile(file, {
-      maxDim: 720,
-      quality: 0.8,
-      targetBytes: 75_000,
+      preserveOriginal: true,
     });
     if (!res.ok) {
       setStatusNote(res.error);

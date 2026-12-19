@@ -461,9 +461,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     if (memberPhotoRef.current) memberPhotoRef.current.value = '';
     if (!file) return;
     const res = await readImageFile(file, {
-      maxDim: 720,
-      quality: 0.82,
-      targetBytes: 85_000,
+      preserveOriginal: true,
     });
     if (!res.ok) {
       showToast(res.error || 'ছবি পড়া যায়নি', 'error');

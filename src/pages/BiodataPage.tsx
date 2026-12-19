@@ -106,9 +106,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
     setUploading(true);
     setError('');
     const result = await readImageFile(file, {
-      maxDim: 720,
-      quality: 0.8,
-      targetBytes: 75_000,
+      preserveOriginal: true,
     });
     setUploading(false);
     if (!result.ok) {

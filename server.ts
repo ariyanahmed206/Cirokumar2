@@ -590,7 +590,7 @@ function isSafeImageDataOrUrl(val: unknown): string | null {
       trimmed,
     )
   ) {
-    if (trimmed.length > 2_000_000) return null; // ~1.45MB max compressed image
+    if (trimmed.length > 4_200_000) return null; // ~3.0MB max original image (fits inside serverless payload limit)
     return trimmed;
   }
   if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) return trimmed;

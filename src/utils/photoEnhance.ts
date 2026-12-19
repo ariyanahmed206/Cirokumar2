@@ -59,7 +59,8 @@ function renderUpscaledCanvas(
 ): HTMLCanvasElement {
   const srcW = source.naturalWidth || source.width;
   const srcH = source.naturalHeight || source.height;
-  const maxDim = 1600;
+  const naturalMax = Math.max(srcW, srcH);
+  const maxDim = Math.min(2800, Math.max(1600, naturalMax));
   const minSrc = Math.min(srcW, srcH);
 
   let scale = 1;
