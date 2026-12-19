@@ -80,8 +80,13 @@ interface CommitteeDetailPageProps {
 
 export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPageProps) {
   const { state, isBootstrapping } = useStore();
-  const [cardTarget, setCardTarget] = useState<{ member: Member; committeeId: string } | null>(null);
+  const [cardTarget, setCardTarget] = useState<{ memberId: string; committeeId: string } | null>(
+    null,
+  );
   const committee = state.committees.find((c) => c.id === committeeId);
+  const activeCardMember: Member | null = cardTarget
+    ? state.members.find((m) => m.id === cardTarget.memberId) || null
+    : null;
 
   useEffect(() => {
     if (!committee) return;
@@ -203,7 +208,7 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                         onTouchStart={() => preloadPhotocardAssets(member)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setCardTarget({ member, committeeId: committee.id });
+                          setCardTarget({ memberId: member.id, committeeId: committee.id });
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors shrink-0 cursor-pointer"
                       >
@@ -219,10 +224,10 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
         </div>
       </div>
 
-      {cardTarget ? (
+      {cardTarget && activeCardMember ? (
         <Suspense fallback={null}>
           <DigitalIdCardModal
-            member={cardTarget.member}
+            member={activeCardMember}
             initialCommitteeId={cardTarget.committeeId}
             onClose={() => setCardTarget(null)}
           />

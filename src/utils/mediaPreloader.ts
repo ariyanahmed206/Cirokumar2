@@ -7,7 +7,7 @@ import {
 } from './photocardCache';
 import { getNetworkQuality } from './networkAdaptive';
 
-const WARMED_STORAGE_KEY = 'cksb_warmed_urls_v3';
+const WARMED_STORAGE_KEY = 'cksb_warmed_urls_v4';
 
 const inMemoryWarmed = new Set<string>();
 let activeRunId = 0;

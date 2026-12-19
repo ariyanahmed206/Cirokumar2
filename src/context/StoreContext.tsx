@@ -434,6 +434,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const syncHashesRef = useRef<SyncMetaHashes | undefined>(initialFastCacheRef.current?.syncHashes);
   const mediaSyncEpochRef = useRef(0);
   const lastBgCheckAtRef = useRef(0);
+  const inFlightRefreshRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const liveSyncChannelRef = useRef<BroadcastChannel | null>(null);
+  const notifyOtherTabs = useCallback(() => {
+    const ts = String(Date.now());
+    try {
+      liveSyncChannelRef.current?.postMessage({ type: 'updated', ts });
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+    try {
+      localStorage.setItem('cksb_live_sync_ping', ts);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const dismissToast = useCallback((id: string) => {
@@ -528,7 +544,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? { Authorization: `Bearer ${adminTokenRef.current}` }
             : undefined,
           credentials: 'include',
-          cache: quality === 'fast' ? 'no-cache' : 'default',
+          cache: 'no-store',
           timeoutMs: quality === 'fast' ? 16_000 : 28_000,
         });
         if (!mRes.ok) return;
@@ -594,7 +610,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshFromServer = useCallback(
-    async (_opts?: { background?: boolean }) => {
+    async (opts?: { background?: boolean; notifyTabs?: boolean }) => {
+      if (inFlightRefreshRef.current) {
+        pendingRefreshRef.current = true;
+        return;
+      }
+      inFlightRefreshRef.current = true;
       const syncEpoch = ++mediaSyncEpochRef.current;
       const authSeq = authSyncSeqRef.current;
       lastBgCheckAtRef.current = Date.now();
@@ -669,6 +690,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
             if (deltaBody.unchanged) {
               setIsBootstrapping(false);
+              if (mediaPending) {
+                void hydrateDeferredMedia(
+                  syncEpoch,
+                  isStaffUser,
+                  Boolean(deltaBody.hasAdmins),
+                  Boolean(deltaBody.schemaPending),
+                  syncHashesRef.current,
+                );
+              }
               return;
             }
 
@@ -697,36 +727,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                   deltaBody.syncHashes,
                 );
               }
+              if (opts?.notifyTabs !== false) notifyOtherTabs();
               prewarmSiteMedia(mergedState);
               return;
             }
 
-            const hasNewMediaNeeds = Boolean(
-              deltaBody.deltas?.members?.upserted?.length ||
-                deltaBody.deltas?.events?.upserted?.length ||
-                deltaBody.deltas?.notices?.upserted?.length ||
-                deltaBody.deltas?.news?.upserted?.length ||
-                deltaBody.deltas?.settings,
+            if (opts?.notifyTabs !== false) notifyOtherTabs();
+            void hydrateDeferredMedia(
+              syncEpoch,
+              isStaffUser,
+              Boolean(deltaBody.hasAdmins),
+              Boolean(deltaBody.schemaPending),
+              deltaBody.syncHashes,
             );
-            if (hasNewMediaNeeds) {
-              void hydrateDeferredMedia(
-                syncEpoch,
-                isStaffUser,
-                Boolean(deltaBody.hasAdmins),
-                Boolean(deltaBody.schemaPending),
-                deltaBody.syncHashes,
-              );
-            }
             return;
           }
         }
 
-        // First Visit / Full Fallback Path: GET /api/bootstrap (Workbox NetworkFirst 0.5s cache fallback when slow)
+        // First Visit / Full Fallback Path: GET /api/bootstrap (always bypass HTTP/SW cache so fresh server data replaces cached UI immediately)
         const bootQuality = getNetworkQuality();
         const res = await fetchWithAdaptiveTimeout('/api/bootstrap', {
           headers: sentToken ? { Authorization: `Bearer ${sentToken}` } : undefined,
           credentials: 'include',
-          cache: bootQuality === 'fast' ? 'no-cache' : 'default',
+          cache: 'no-store',
           timeoutMs: bootQuality === 'fast' ? 16_000 : 28_000,
         });
         if (!res.ok) {
@@ -833,10 +856,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               body.syncHashes,
             );
           }
+          if (opts?.notifyTabs !== false) notifyOtherTabs();
           prewarmSiteMedia(nextState);
           return;
         }
 
+        if (opts?.notifyTabs !== false) notifyOtherTabs();
         void hydrateDeferredMedia(
           syncEpoch,
           isStaffUser,
@@ -848,11 +873,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // Backend unavailable; remain in local/cached mode gracefully
         setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
       } finally {
+        inFlightRefreshRef.current = false;
         setIsBootstrapping(false);
         setIsCheckingAuth(false);
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          window.setTimeout(() => {
+            void refreshFromServer({ background: true, notifyTabs: false });
+          }, 0);
+        }
       }
     },
-    [hydrateDeferredMedia, persistPublicCloudCache],
+    [hydrateDeferredMedia, notifyOtherTabs, persistPublicCloudCache],
   );
 
   useEffect(() => {
@@ -1098,25 +1130,115 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.notifications, isBootstrapping]);
 
-  // Silent background auto-refresh: 20s poll on fast net, 60s when slow, plus instant check on reconnect/focus
+  // Real-time live sync: instant SSE push + cross-tab BroadcastChannel + fast adaptive delta polling fallback
   useEffect(() => {
     if (!isCloudSynced) return;
-    const maybeSilentRefresh = (force = false) => {
-      if (document.visibilityState !== 'visible') return;
+    let disposed = false;
+    let sseConnected = false;
+    let es: EventSource | null = null;
+    let retryTimer: number | null = null;
+    let pollTimer: number | null = null;
+
+    const triggerLiveRefresh = (force = false, notifyTabs = true) => {
+      if (disposed) return;
       const quality = getNetworkQuality();
       if (quality === 'offline') return;
-      const minGap = quality === 'fast' ? 10_000 : 45_000;
+      if (!force && document.visibilityState !== 'visible') return;
+      const minGap = quality === 'fast' ? 800 : 4_000;
       if (!force && Date.now() - lastBgCheckAtRef.current < minGap) return;
-      void refreshFromServer({ background: true });
+      void refreshFromServer({ background: true, notifyTabs });
     };
-    const timer = window.setInterval(() => maybeSilentRefresh(false), 20_000);
-    const onFocusOrVisible = () => maybeSilentRefresh(false);
-    const onOnline = () => maybeSilentRefresh(true);
+
+    const schedulePoll = () => {
+      if (disposed) return;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      const quality = getNetworkQuality();
+      const delayMs = sseConnected
+        ? quality === 'fast'
+          ? 15_000
+          : 30_000
+        : quality === 'fast'
+          ? 4_000
+          : 12_000;
+      pollTimer = window.setTimeout(() => {
+        if (document.visibilityState === 'visible') {
+          triggerLiveRefresh(false, false);
+        }
+        schedulePoll();
+      }, delayMs);
+    };
+
+    const connectSse = () => {
+      if (disposed || typeof EventSource === 'undefined') return;
+      try {
+        es = new EventSource('/api/live-events');
+        es.addEventListener('ready', () => {
+          sseConnected = true;
+          schedulePoll();
+        });
+        es.addEventListener('update', () => {
+          triggerLiveRefresh(true, false);
+        });
+        es.onerror = () => {
+          sseConnected = false;
+          if (es) {
+            es.close();
+            es = null;
+          }
+          schedulePoll();
+          if (!disposed && retryTimer === null) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              connectSse();
+            }, 30_000);
+          }
+        };
+      } catch {
+        sseConnected = false;
+      }
+    };
+
+    // Cross-tab instant sync within the same browser
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel('cksb-live-sync');
+        liveSyncChannelRef.current = channel;
+        channel.onmessage = () => {
+          triggerLiveRefresh(true, false);
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'cksb_live_sync_ping' && e.newValue) {
+        triggerLiveRefresh(true, false);
+      }
+    };
+    const onFocusOrVisible = () => triggerLiveRefresh(false, false);
+    const onOnline = () => triggerLiveRefresh(true, false);
+
+    connectSse();
+    schedulePoll();
+    window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('focus', onFocusOrVisible);
     window.addEventListener('online', onOnline);
+
     return () => {
-      window.clearInterval(timer);
+      disposed = true;
+      if (es) es.close();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (channel) {
+        channel.close();
+        if (liveSyncChannelRef.current === channel) {
+          liveSyncChannelRef.current = null;
+        }
+      }
+      window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('online', onOnline);

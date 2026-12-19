@@ -123,21 +123,34 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^\/api\/(?:bootstrap|media-manifest|public\/.*)/i,
+              urlPattern: /^\/api\/(?:bootstrap|media-manifest)(?:\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/api\/public\/.*/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'cksb-public-api-v1',
-                networkTimeoutSeconds: 0.5,
-                expiration: {maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 14},
+                networkTimeoutSeconds: 1.5,
+                expiration: {maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 14},
                 cacheableResponse: {statuses: [200]},
               },
             },
             {
-              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)/i,
+              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1).*[?&]v=/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'cksb-media-cache-v1',
+                cacheName: 'cksb-media-cache-v2',
                 expiration: {maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
+            {
+              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'cksb-media-cache-v2',
+                expiration: {maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 7},
                 cacheableResponse: {statuses: [0, 200]},
               },
             },

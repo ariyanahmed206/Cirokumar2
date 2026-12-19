@@ -882,10 +882,10 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 12_000 : 300_000;
-const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 1_800_000;
-const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 30_000 : 600_000;
-const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 360_000 : 1_800_000;
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 2_000 : 15_000;
+const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 60_000 : 120_000;
+const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 5_000 : 30_000;
+const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 60_000 : 180_000;
 const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 20_000 : 120_000;
 const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
 const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 120_000;
@@ -996,15 +996,20 @@ function serveBinaryEntry(
   res: Response,
   entry: BinaryMediaEntry,
   hasVersionQuery: boolean,
+  verifiedVersionMatch = false,
 ): boolean {
+  const isImmutable = !entry.isHiddenMember && hasVersionQuery && verifiedVersionMatch;
   const cacheControl = entry.isHiddenMember
     ? 'private, no-store'
-    : hasVersionQuery
+    : isImmutable
       ? 'public, max-age=31536000, s-maxage=86400, immutable'
-      : 'public, max-age=300, s-maxage=300';
+      : 'public, max-age=0, must-revalidate';
   if (!entry.isHiddenMember) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  }
+  if (entry.hash) {
+    res.setHeader('X-CKSB-Media-Hash', entry.hash);
   }
   if (entry.buf && entry.contentType) {
     res.setHeader('Content-Type', entry.contentType);
@@ -1018,6 +1023,20 @@ function serveBinaryEntry(
     return true;
   }
   return false;
+}
+
+const liveEventClients = new Set<Response>();
+
+function broadcastLiveUpdate() {
+  if (liveEventClients.size === 0) return;
+  const payload = `event: update\ndata: ${JSON.stringify({ epoch: cacheEpoch, ts: Date.now() })}\n\n`;
+  for (const client of Array.from(liveEventClients)) {
+    try {
+      client.write(payload);
+    } catch {
+      liveEventClients.delete(client);
+    }
+  }
 }
 
 function invalidateBootstrapCache() {
@@ -1037,6 +1056,7 @@ function invalidateBootstrapCache() {
   publicMemberCache.clear();
   binaryMediaCache.clear();
   binaryCacheBytes = 0;
+  broadcastLiveUpdate();
 }
 
 function buildPrecomputedPayload(payload: unknown): {
@@ -1272,9 +1292,18 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
       if (BOOTSTRAP_CACHE_TTL_MS > 0 && publicBootstrapCache?.body?.mediaPending && publicBootstrapCache.body.data) {
         const prevBody = publicBootstrapCache.body;
         const prevData = prevBody.data;
+        const nextSettings = {
+          ...(prevData.settings || {}),
+          logoUrl: logoUrl || prevData.settings?.logoUrl,
+          heroImages: heroImages.length > 0 ? heroImages : prevData.settings?.heroImages || [],
+        };
         const hydratedBody = {
           ...prevBody,
           mediaPending: false,
+          syncHashes: {
+            ...(prevBody.syncHashes || {}),
+            settings: hashSettings(nextSettings),
+          },
           data: {
             ...prevData,
             members: (prevData.members || []).map((m: Record<string, any>) => ({
@@ -1293,11 +1322,7 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
               const imgs = newsMap[String(nw.id)];
               return imgs ? { ...nw, imageUrl: imgs[0], images: imgs } : nw;
             }),
-            settings: {
-              ...(prevData.settings || {}),
-              logoUrl: logoUrl || prevData.settings?.logoUrl,
-              heroImages: heroImages.length > 0 ? heroImages : prevData.settings?.heroImages || [],
-            },
+            settings: nextSettings,
           },
         };
         const encodedBoot = buildPrecomputedPayload(hydratedBody);
@@ -2349,6 +2374,35 @@ app.post('/api/bootstrap-delta', async (req, res) => {
   );
 });
 
+// Real-time Server-Sent Events stream for instant live updates across open browsers
+app.get('/api/live-events', (req, res) => {
+  if (IS_SERVERLESS) {
+    res.status(204).end();
+    return;
+  }
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  res.write(`event: ready\ndata: ${JSON.stringify({ epoch: cacheEpoch, ts: Date.now() })}\n\n`);
+  liveEventClients.add(res);
+
+  const pingTimer = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(pingTimer);
+      liveEventClients.delete(res);
+    }
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(pingTimer);
+    liveEventClients.delete(res);
+  });
+});
+
 // Async deferred media manifest (returns hashed /api/media/... URLs & pre-warms RAM binary cache)
 app.get('/api/media-manifest', async (req, res) => {
   if (!supabase) {
@@ -2369,7 +2423,7 @@ app.get('/api/media-manifest', async (req, res) => {
       req,
       res,
       entry.publicManifest,
-      'private, max-age=60',
+      'private, no-cache, must-revalidate',
       entry,
       'Cookie, Authorization, Accept-Encoding',
     );
@@ -2401,7 +2455,7 @@ function sendBinaryMedia(
   cacheKey?: string,
   isHiddenMember = false,
 ) {
-  const entry = cacheKey
+  const entry: BinaryMediaEntry | null = cacheKey
     ? parseAndCacheRawMedia(cacheKey, rawImageUrl, { isHiddenMember })
     : (() => {
         const val = typeof rawImageUrl === 'string' ? rawImageUrl.trim() : '';
@@ -2413,6 +2467,7 @@ function sendBinaryMedia(
             buf,
             contentType: dataMatch[1],
             bytes: buf.length,
+            hash: shortMediaHash(val),
             isHiddenMember,
           } satisfies BinaryMediaEntry;
         }
@@ -2422,7 +2477,7 @@ function sendBinaryMedia(
         return null;
       })();
 
-  if (entry && serveBinaryEntry(res, entry, hasVersionQuery)) {
+  if (entry && serveBinaryEntry(res, entry, hasVersionQuery, Boolean(hasVersionQuery && entry.hash))) {
     return;
   }
   res.status(404).end();
@@ -2434,7 +2489,7 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
   const hasV = Boolean(vParam);
   const cached = getBinaryCache(cacheKey);
-  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
+  if (cached && (!vParam || (cached.hash && cached.hash === vParam))) {
     if (cached.isHiddenMember) {
       const staff = await resolveStaffSession(req);
       if (!staff) {
@@ -2442,7 +2497,8 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
         return;
       }
     }
-    if (serveBinaryEntry(res, cached, hasV)) return;
+    const verifiedMatch = Boolean(vParam && cached.hash && cached.hash === vParam);
+    if (serveBinaryEntry(res, cached, hasV, verifiedMatch)) return;
   }
 
   const { data } = await supabase!
@@ -2462,7 +2518,11 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
       return;
     }
   }
-  sendBinaryMedia(res, data.photo_url, hasV, cacheKey, isHidden);
+  const freshEntry = parseAndCacheRawMedia(cacheKey, data.photo_url, { isHiddenMember: isHidden });
+  if (freshEntry && serveBinaryEntry(res, freshEntry, hasV, Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam))) {
+    return;
+  }
+  res.status(404).end();
 });
 
 app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
@@ -7011,6 +7071,15 @@ function optimizeGoogleImageFetchUrl(parsedUrl: URL): string | null {
   return null;
 }
 
+function quickExternalUrlHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
 async function fetchExternalImageEntry(
   urlStr: string,
   isHiddenMember = false,
@@ -7064,6 +7133,7 @@ async function fetchExternalImageEntry(
           buf,
           contentType: ct,
           bytes: buf.length,
+          hash: quickExternalUrlHash(urlStr.trim()),
           isHiddenMember,
         },
       };
@@ -7082,12 +7152,18 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
     res.status(400).end();
     return;
   }
-  const hasV = Boolean(req.query.v);
+  const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const hasV = Boolean(vParam);
   const idCardKey = `idcard:member:${memberId}`;
   const memberKey = `member:${memberId}`;
 
   const cachedCard = getBinaryCache(idCardKey);
-  if (cachedCard && cachedCard.buf && cachedCard.contentType) {
+  if (
+    cachedCard &&
+    cachedCard.buf &&
+    cachedCard.contentType &&
+    (!vParam || (cachedCard.hash && cachedCard.hash === vParam))
+  ) {
     if (cachedCard.isHiddenMember) {
       const staff = await resolveStaffSession(req);
       if (!staff) {
@@ -7095,14 +7171,16 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
         return;
       }
     }
-    if (serveBinaryEntry(res, cachedCard, hasV)) return;
+    const verifiedMatch = Boolean(vParam && cachedCard.hash && cachedCard.hash === vParam);
+    if (serveBinaryEntry(res, cachedCard, hasV, verifiedMatch)) return;
   }
 
   let entry = getBinaryCache(memberKey);
-  let isHidden = Boolean(entry?.isHiddenMember);
-  let rawPhotoUrl = entry?.externalUrl || '';
+  const entryMatchesVersion = Boolean(entry && (!vParam || (entry.hash && entry.hash === vParam)));
+  let isHidden = Boolean(entryMatchesVersion ? entry?.isHiddenMember : false);
+  let rawPhotoUrl = entryMatchesVersion ? entry?.externalUrl || '' : '';
 
-  if (entry) {
+  if (entry && entryMatchesVersion) {
     if (isHidden) {
       const staff = await resolveStaffSession(req);
       if (!staff) {
@@ -7111,7 +7189,8 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
       }
     }
     if (entry.buf && entry.contentType) {
-      if (serveBinaryEntry(res, entry, hasV)) return;
+      const verifiedMatch = Boolean(vParam && entry.hash && entry.hash === vParam);
+      if (serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
     }
   } else {
     const { data: mem } = await supabase!
@@ -7134,7 +7213,8 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
     rawPhotoUrl = String(mem.photo_url).trim();
     entry = parseAndCacheRawMedia(memberKey, rawPhotoUrl, { isHiddenMember: isHidden }) || undefined;
     if (entry && entry.buf && entry.contentType) {
-      if (serveBinaryEntry(res, entry, hasV)) return;
+      const verifiedMatch = Boolean(vParam && entry.hash && entry.hash === vParam);
+      if (serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
     }
   }
 
@@ -7149,7 +7229,8 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
     return;
   }
   putBinaryCache(idCardKey, fetched.entry);
-  serveBinaryEntry(res, fetched.entry, hasV);
+  const verifiedMatch = Boolean(vParam && fetched.entry.hash && fetched.entry.hash === vParam);
+  serveBinaryEntry(res, fetched.entry, hasV, verifiedMatch);
 });
 
 app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res) => {
@@ -7161,10 +7242,16 @@ app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res)
   const mediaMemberMatch = rawPhotoUrl.match(
     /(?:^|https?:\/\/[^/]+)\/api\/(?:media\/member|id-card\/photo)\/([^/?#]+)/i,
   );
+  const reqVMatch = rawPhotoUrl.match(/[?&]v=([^&#]+)/i);
+  const reqVParam = reqVMatch ? decodeURIComponent(reqVMatch[1]).trim() : '';
   if (mediaMemberMatch) {
     memberIdFromRef = decodeURIComponent(mediaMemberMatch[1]);
     const cachedCard = getBinaryCache(`idcard:member:${memberIdFromRef}`);
-    if (cachedCard?.buf && cachedCard.contentType) {
+    if (
+      cachedCard?.buf &&
+      cachedCard.contentType &&
+      (!reqVParam || (cachedCard.hash && cachedCard.hash === reqVParam))
+    ) {
       if (cachedCard.isHiddenMember) {
         const staff = await resolveStaffSession(req);
         if (!staff) {
@@ -7179,7 +7266,10 @@ app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res)
     }
 
     const cachedMember = getBinaryCache(`member:${memberIdFromRef}`);
-    if (cachedMember) {
+    if (
+      cachedMember &&
+      (!reqVParam || (cachedMember.hash && cachedMember.hash === reqVParam))
+    ) {
       if (cachedMember.isHiddenMember) {
         const staff = await resolveStaffSession(req);
         if (!staff) {

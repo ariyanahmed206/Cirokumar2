@@ -220,6 +220,7 @@ export function DigitalIdCardModal({
     }
 
     let cancelled = false;
+    setPhotoImg(null);
     setLoadingPhoto(true);
     setStatusNote(null);
     void loadMemberPhotoForCard(member)

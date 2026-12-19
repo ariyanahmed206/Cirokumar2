@@ -82,7 +82,7 @@ async function importWithRetry<T>(loader: () => Promise<T>): Promise<T> {
                 .filter(
                   (k) =>
                     k !== 'cksb-fonts-v1' &&
-                    k !== 'cksb-media-cache-v1' &&
+                    k !== 'cksb-media-cache-v2' &&
                     k !== 'cksb-public-api-v1',
                 )
                 .map((k) => caches.delete(k).catch(() => false)),

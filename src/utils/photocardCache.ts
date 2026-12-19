@@ -4,7 +4,15 @@ export const BLANK_TEMPLATE_URL =
   '/assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg';
 export const CARD_FONT_URL = '/fonts/Li-Shadhinata2-2.0.ttf';
 export const CARD_FONT_FAMILY = 'LiShadhinata2';
-export const MEDIA_CACHE_NAME = 'cksb-media-cache-v1';
+export const MEDIA_CACHE_NAME = 'cksb-media-cache-v2';
+const LEGACY_MEDIA_CACHE_NAME = 'cksb-media-cache-v1';
+let legacyCachePurged = false;
+
+function purgeLegacyMediaCache(): void {
+  if (legacyCachePurged || typeof caches === 'undefined') return;
+  legacyCachePurged = true;
+  void caches.delete(LEGACY_MEDIA_CACHE_NAME).catch(() => undefined);
+}
 
 interface CachedDecodedImage {
   img: HTMLImageElement;
@@ -100,27 +108,62 @@ function loadHtmlImage(src: string, useCors = false): Promise<HTMLImageElement> 
   });
 }
 
+function extractQueryVersion(url: string): string {
+  const m = url.match(/[?&]v=([^&#]+)/i);
+  return m ? decodeURIComponent(m[1]).trim() : '';
+}
+
+async function pruneOldMemberCardEntries(cache: Cache, freshUrl: string): Promise<void> {
+  const match = freshUrl.match(/^(\/api\/id-card\/photo\/[^?#]+)/i);
+  if (!match) return;
+  const basePath = match[1];
+  try {
+    const keys = await cache.keys();
+    await Promise.all(
+      keys
+        .filter((req) => {
+          try {
+            const parsed = new URL(req.url);
+            return parsed.pathname === basePath && `${parsed.pathname}${parsed.search}` !== freshUrl;
+          } catch {
+            return false;
+          }
+        })
+        .map((req) => cache.delete(req).catch(() => false)),
+    );
+  } catch {
+    // ignore cache pruning errors
+  }
+}
+
 async function fetchImageFromCacheOrNetwork(
   url: string,
   cacheName: string,
   allowStore: boolean,
 ): Promise<CachedDecodedImage | null> {
+  purgeLegacyMediaCache();
+  const expectedHash = url.startsWith('/api/id-card/photo/') ? extractQueryVersion(url) : '';
   let cache: Cache | null = null;
   if (typeof caches !== 'undefined') {
     cache = await caches.open(cacheName).catch(() => null);
     if (cache) {
       const hit = await cache.match(url).catch(() => undefined);
       if (hit && hit.ok) {
-        const ct = (hit.headers.get('content-type') || '').toLowerCase();
-        if (!ct || ct.startsWith('image/')) {
-          const blob = await hit.blob();
-          if (blob.size > 0) {
-            const objectUrl = URL.createObjectURL(blob);
-            try {
-              const img = await loadHtmlImage(objectUrl, false);
-              return { img, objectUrl };
-            } catch {
-              URL.revokeObjectURL(objectUrl);
+        const hitHash = (hit.headers.get('x-cksb-media-hash') || '').trim();
+        if (expectedHash && hitHash && hitHash !== expectedHash) {
+          void cache.delete(url).catch(() => undefined);
+        } else {
+          const ct = (hit.headers.get('content-type') || '').toLowerCase();
+          if (!ct || ct.startsWith('image/')) {
+            const blob = await hit.blob();
+            if (blob.size > 0) {
+              const objectUrl = URL.createObjectURL(blob);
+              try {
+                const img = await loadHtmlImage(objectUrl, false);
+                return { img, objectUrl };
+              } catch {
+                URL.revokeObjectURL(objectUrl);
+              }
             }
           }
         }
@@ -130,14 +173,20 @@ async function fetchImageFromCacheOrNetwork(
 
   const res = await fetch(url, {
     credentials: 'same-origin',
-    cache: allowStore ? 'force-cache' : 'no-store',
+    cache: allowStore && !url.startsWith('/api/id-card/photo/') ? 'force-cache' : 'no-cache',
   });
   if (!res.ok) return null;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (ct && !ct.startsWith('image/')) return null;
 
-  if (allowStore && cache) {
+  const resHash = (res.headers.get('x-cksb-media-hash') || '').trim();
+  const hashValid = !expectedHash || !resHash || resHash === expectedHash;
+
+  if (allowStore && cache && hashValid) {
     void cache.put(url, res.clone()).catch(() => undefined);
+    if (url.startsWith('/api/id-card/photo/')) {
+      void pruneOldMemberCardEntries(cache, url);
+    }
   }
   const blob = await res.blob();
   if (blob.size === 0) return null;
@@ -208,6 +257,18 @@ export function getMemberCardPhotoCacheKey(
 }
 
 function putDecodedPhotoCache(key: string, entry: CachedDecodedImage) {
+  const memberPrefixIdx = key.indexOf('::');
+  if (memberPrefixIdx > 0) {
+    const memberPrefix = key.slice(0, memberPrefixIdx + 2);
+    for (const [existingKey, existingEntry] of Array.from(decodedPhotoCache.entries())) {
+      if (existingKey !== key && existingKey.startsWith(memberPrefix)) {
+        decodedPhotoCache.delete(existingKey);
+        if (existingEntry.objectUrl) {
+          URL.revokeObjectURL(existingEntry.objectUrl);
+        }
+      }
+    }
+  }
   const existing = decodedPhotoCache.get(key);
   if (existing) {
     decodedPhotoCache.delete(key);
