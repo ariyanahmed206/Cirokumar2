@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { Member } from '../types';
@@ -23,6 +24,7 @@ import {
   loadMemberPhotoForCard,
   loadTemplateImage,
 } from '../utils/photocardCache';
+import { enhancePortraitImage, PhotoEnhancePreset } from '../utils/photoEnhance';
 
 const CARD_SIZE = 960;
 
@@ -133,6 +135,13 @@ export function DigitalIdCardModal({
   const [picRequestSent, setPicRequestSent] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
+  const [enhancedPhotoImg, setEnhancedPhotoImg] = useState<HTMLImageElement | null>(null);
+  const [enhancingPhoto, setEnhancingPhoto] = useState(false);
+  const [downloadingCard, setDownloadingCard] = useState(false);
+  const [useEnhanced, setUseEnhanced] = useState(false);
+  const [enhancePreset, setEnhancePreset] = useState<PhotoEnhancePreset>('balanced');
+  const enhancedCacheRef = useRef<Partial<Record<PhotoEnhancePreset, HTMLImageElement>>>({});
+  const activePhotoImg = useEnhanced && enhancedPhotoImg ? enhancedPhotoImg : photoImg;
 
   // Manual crop controls (centered upper-body default, adjustable via sliders)
   const [cx, setCx] = useState(500);
@@ -199,6 +208,9 @@ export function DigitalIdCardModal({
 
   useEffect(() => {
     setPicRequestSent(false);
+    setEnhancedPhotoImg(null);
+    setUseEnhanced(false);
+    enhancedCacheRef.current = {};
     setCx(500);
     setCy(380);
     setZoom(1.0);
@@ -250,19 +262,11 @@ export function DigitalIdCardModal({
   // Clear stale print data URL whenever canvas changes (recomputed lazily on Print click)
   useEffect(() => {
     setPreviewDataUrl(null);
-  }, [member.id, activeCommittee, photoImg, cx, cy, zoom]);
+  }, [member.id, activeCommittee, activePhotoImg, cx, cy, zoom]);
 
-  // Render crisp 960x960 photocard on canvas without blocking main thread on PNG encoding
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !templateImg) return;
-
-    let cancelled = false;
-    const render = async () => {
-      if (!fontReady) {
-        await ensureCardFontLoaded();
-      }
-      if (cancelled) return;
+  const drawCardToCanvas = useCallback(
+    (canvas: HTMLCanvasElement, targetPhotoImg: HTMLImageElement | null) => {
+      if (!templateImg) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
@@ -303,9 +307,9 @@ export function DigitalIdCardModal({
       drawRoundedRect(ctx, PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H, PHOTO_R);
       ctx.clip();
 
-      if (photoImg) {
-        const iw = photoImg.naturalWidth || photoImg.width;
-        const ih = photoImg.naturalHeight || photoImg.height;
+      if (targetPhotoImg) {
+        const iw = targetPhotoImg.naturalWidth || targetPhotoImg.width;
+        const ih = targetPhotoImg.naturalHeight || targetPhotoImg.height;
         const baseSide = Math.min(iw, ih);
         const cropSide = baseSide / Math.max(0.85, zoom);
 
@@ -321,7 +325,9 @@ export function DigitalIdCardModal({
 
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
-        ctx.drawImage(photoImg, sx, sy, sw, sh, PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(targetPhotoImg, sx, sy, sw, sh, PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
       } else {
         const grad = ctx.createRadialGradient(
           PHOTO_X + PHOTO_W / 2,
@@ -433,13 +439,60 @@ export function DigitalIdCardModal({
       ctx.textBaseline = 'middle';
       ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 930);
       ctx.restore();
+    },
+    [templateImg, member.name, activeCommittee, cx, cy, zoom],
+  );
+
+  // Render crisp 960x960 photocard on canvas without blocking main thread on PNG encoding
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !templateImg) return;
+
+    let cancelled = false;
+    const render = async () => {
+      if (!fontReady) {
+        await ensureCardFontLoaded();
+      }
+      if (cancelled) return;
+      drawCardToCanvas(canvas, activePhotoImg);
     };
 
     void render();
     return () => {
       cancelled = true;
     };
-  }, [templateImg, fontReady, photoImg, member.name, activeCommittee, cx, cy, zoom]);
+  }, [templateImg, fontReady, activePhotoImg, drawCardToCanvas]);
+
+  const handleRunEnhance = async (preset: PhotoEnhancePreset = enhancePreset) => {
+    if (!photoImg) return;
+    setEnhancePreset(preset);
+
+    const cached = enhancedCacheRef.current[preset];
+    if (cached) {
+      setEnhancedPhotoImg(cached);
+      setUseEnhanced(true);
+      setStatusNote('ছবিটি HD ক্লিয়ার করা হয়েছে — চাইলে «মূল ছবি» বাটনে গিয়ে তুলনা করতে পারেন।');
+      return;
+    }
+
+    setEnhancingPhoto(true);
+    setStatusNote(null);
+    try {
+      // Yield a paint frame so the loading spinner displays smoothly
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      const result = await enhancePortraitImage(photoImg, preset);
+      enhancedCacheRef.current[preset] = result;
+      setEnhancedPhotoImg(result);
+      setUseEnhanced(true);
+      setStatusNote('ছবিটি HD ক্লিয়ার করা হয়েছে — ডাউনলোড, প্রিন্ট ও শেয়ারে এই ক্লিয়ার ছবিই যাবে।');
+      showToast('ছবি ক্লিয়ার করা হয়েছে');
+    } catch {
+      setStatusNote('ছবিটি ক্লিয়ার করতে সমস্যা হয়েছে — মূল ছবিটিই থাকছে।');
+      showToast('ছবি ক্লিয়ার করা যায়নি', 'error');
+    } finally {
+      setEnhancingPhoto(false);
+    }
+  };
 
   const buildDownloadFilename = () => {
     const safeNo = member.memberNo.replace(/[^a-zA-Z0-9_-]+/g, '_') || member.id;
@@ -449,16 +502,64 @@ export function DigitalIdCardModal({
     return `CKS_ID_${safeNo}.png`;
   };
 
-  const handleDownloadPng = () => {
+  const handleDownloadPng = async () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = buildDownloadFilename();
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    if (!canvas || !templateImg || downloadingCard) return;
+
+    setDownloadingCard(true);
+    try {
+      if (!fontReady) {
+        await ensureCardFontLoaded();
+      }
+
+      let photoForDownload: HTMLImageElement | null = activePhotoImg;
+      let autoEnhanced = false;
+
+      if (photoImg) {
+        const cached = enhancedCacheRef.current[enhancePreset];
+        if (cached) {
+          photoForDownload = cached;
+          autoEnhanced = true;
+          if (!useEnhanced || enhancedPhotoImg !== cached) {
+            setEnhancedPhotoImg(cached);
+            setUseEnhanced(true);
+          }
+        } else {
+          setEnhancingPhoto(true);
+          try {
+            // Yield a frame so spinner appears immediately on click
+            await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+            const result = await enhancePortraitImage(photoImg, enhancePreset);
+            enhancedCacheRef.current[enhancePreset] = result;
+            setEnhancedPhotoImg(result);
+            setUseEnhanced(true);
+            photoForDownload = result;
+            autoEnhanced = true;
+          } catch {
+            // Fall back cleanly to original photo if enhancement fails
+            photoForDownload = photoImg;
+          } finally {
+            setEnhancingPhoto(false);
+          }
+        }
+      }
+
+      drawCardToCanvas(canvas, photoForDownload);
+      const dataUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = buildDownloadFilename();
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      if (autoEnhanced) {
+        setStatusNote('ছবিটি স্বয়ংক্রিয়ভাবে HD ক্লিয়ার করে ফটোকার্ড ডাউনলোড করা হয়েছে।');
+        showToast('ক্লিয়ার করে ফটোকার্ড ডাউনলোড হয়েছে');
+      }
+    } finally {
+      setDownloadingCard(false);
+    }
   };
 
   const handlePrintCard = () => {
@@ -733,6 +834,38 @@ export function DigitalIdCardModal({
                     <span>আবার চেষ্টা</span>
                   </button>
                 ) : null}
+
+                {photoImg ? (
+                  <button
+                    type="button"
+                    disabled={loadingPhoto || enhancingPhoto}
+                    onClick={() => {
+                      if (useEnhanced && enhancedPhotoImg) {
+                        setUseEnhanced(false);
+                      } else {
+                        void handleRunEnhance(enhancePreset);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                      useEnhanced
+                        ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                        : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                    }`}
+                  >
+                    {enhancingPhoto ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {enhancingPhoto
+                        ? 'ক্লিয়ার হচ্ছে...'
+                        : useEnhanced
+                          ? 'মূল ছবি দেখুন'
+                          : 'ছবি ক্লিয়ার করুন'}
+                    </span>
+                  </button>
+                ) : null}
               </div>
 
               {photoImg ? (
@@ -746,6 +879,52 @@ export function DigitalIdCardModal({
                 </button>
               ) : null}
             </div>
+
+            {photoImg && (useEnhanced || enhancedPhotoImg) ? (
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-indigo-900">
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>ক্লিয়ার মাত্রা:</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'soft', label: 'হালকা' },
+                      { id: 'balanced', label: 'স্বাভাবিক' },
+                      { id: 'strong', label: 'বেশি শার্প' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = useEnhanced && enhancePreset === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={enhancingPhoto}
+                        onClick={() => void handleRunEnhance(opt.id)}
+                        className={`px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                          active
+                            ? 'bg-indigo-700 text-white border-indigo-700'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setUseEnhanced(false)}
+                    className={`px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer ${
+                      !useEnhanced
+                        ? 'bg-slate-800 text-white border-slate-800'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    মূল ছবি
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             {showAdjust && photoImg ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3 text-xs">
@@ -810,12 +989,16 @@ export function DigitalIdCardModal({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               <button
                 type="button"
-                disabled={!templateImg || loadingPhoto}
-                onClick={handleDownloadPng}
+                disabled={!templateImg || loadingPhoto || downloadingCard}
+                onClick={() => void handleDownloadPng()}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
-                <Download className="w-4 h-4 shrink-0" />
-                <span>ডাউনলোড</span>
+                {downloadingCard ? (
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4 shrink-0" />
+                )}
+                <span>{downloadingCard ? 'ক্লিয়ার হচ্ছে...' : 'ডাউনলোড'}</span>
               </button>
               <button
                 type="button"
