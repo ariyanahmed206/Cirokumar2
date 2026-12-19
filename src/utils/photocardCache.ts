@@ -4,14 +4,16 @@ export const BLANK_TEMPLATE_URL =
   '/assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg';
 export const CARD_FONT_URL = '/fonts/Li-Shadhinata2-2.0.ttf';
 export const CARD_FONT_FAMILY = 'LiShadhinata2';
-export const MEDIA_CACHE_NAME = 'cksb-media-cache-v2';
-const LEGACY_MEDIA_CACHE_NAME = 'cksb-media-cache-v1';
+export const MEDIA_CACHE_NAME = 'cksb-media-cache-v3';
+const LEGACY_MEDIA_CACHE_NAMES = ['cksb-media-cache-v1', 'cksb-media-cache-v2'];
 let legacyCachePurged = false;
 
 function purgeLegacyMediaCache(): void {
   if (legacyCachePurged || typeof caches === 'undefined') return;
   legacyCachePurged = true;
-  void caches.delete(LEGACY_MEDIA_CACHE_NAME).catch(() => undefined);
+  for (const name of LEGACY_MEDIA_CACHE_NAMES) {
+    void caches.delete(name).catch(() => undefined);
+  }
 }
 
 interface CachedDecodedImage {

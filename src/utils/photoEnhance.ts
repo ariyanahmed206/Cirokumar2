@@ -13,34 +13,34 @@ interface EnhanceParams {
 
 const PRESET_PARAMS: Record<PhotoEnhancePreset, EnhanceParams> = {
   soft: {
-    denoiseStrength: 0.25,
-    sharpenAmount: 0.65,
+    denoiseStrength: 0.28,
+    sharpenAmount: 0.72,
     sharpenRadius: 1,
-    contrastStrength: 0.35,
+    contrastStrength: 0.38,
     gammaLift: 1.04,
     vibrance: 0.1,
     whiteBalance: 0.12,
-    upscaleTarget: 960,
+    upscaleTarget: 1024,
   },
   balanced: {
-    denoiseStrength: 0.42,
-    sharpenAmount: 1.15,
+    denoiseStrength: 0.45,
+    sharpenAmount: 1.25,
     sharpenRadius: 1,
-    contrastStrength: 0.58,
+    contrastStrength: 0.6,
     gammaLift: 1.07,
     vibrance: 0.16,
     whiteBalance: 0.18,
-    upscaleTarget: 1080,
+    upscaleTarget: 1120,
   },
   strong: {
-    denoiseStrength: 0.58,
-    sharpenAmount: 1.65,
+    denoiseStrength: 0.6,
+    sharpenAmount: 1.75,
     sharpenRadius: 2,
-    contrastStrength: 0.72,
+    contrastStrength: 0.74,
     gammaLift: 1.1,
     vibrance: 0.2,
     whiteBalance: 0.22,
-    upscaleTarget: 1200,
+    upscaleTarget: 1280,
   },
 };
 
@@ -353,17 +353,25 @@ export async function enhancePortraitImage(
     luma[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
   }
 
-  // 3. Luminance-only Unsharp Mask (sharpens eyes, hair, and contours without boosting flat noise)
-  const blurred = boxBlurFloat(luma, width, height, params.sharpenRadius);
+  // 3. Luminance-only multi-scale sharpening: subtle local clarity + crisp fine unsharp mask
+  // (brings out eyes, eyebrows, hair, and clothing texture without color halos or harsh edges)
+  const blurredFine = boxBlurFloat(luma, width, height, params.sharpenRadius);
+  const blurredClarity = boxBlurFloat(luma, width, height, 4);
   const amount = params.sharpenAmount;
-  const threshold = 2.2;
+  const clarityAmount = amount * 0.16;
+  const threshold = 2.0;
 
   for (let p = 0, i = 0; p < pixelCount; p += 1, i += 4) {
-    const diff = luma[p] - blurred[p];
-    if (Math.abs(diff) > threshold) {
-      // Soft knee prevents harsh white halos on high-contrast hair/collar edges
-      const clampedDiff = Math.max(-28, Math.min(28, diff));
-      const delta = clampedDiff * amount;
+    const fineDiff = luma[p] - blurredFine[p];
+    const clarityDiff = luma[p] - blurredClarity[p];
+    let delta = 0;
+    if (Math.abs(fineDiff) > threshold) {
+      delta += Math.max(-28, Math.min(28, fineDiff)) * amount;
+    }
+    if (Math.abs(clarityDiff) > 4.0) {
+      delta += Math.max(-24, Math.min(24, clarityDiff)) * clarityAmount;
+    }
+    if (delta !== 0) {
       data[i] = clampByte(data[i] + delta);
       data[i + 1] = clampByte(data[i + 1] + delta);
       data[i + 2] = clampByte(data[i + 2] + delta);

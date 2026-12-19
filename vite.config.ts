@@ -140,7 +140,7 @@ export default defineConfig(({ command }) => {
               urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1).*[?&]v=/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'cksb-media-cache-v2',
+                cacheName: 'cksb-media-cache-v3',
                 expiration: {maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30},
                 cacheableResponse: {statuses: [0, 200]},
               },
@@ -149,7 +149,7 @@ export default defineConfig(({ command }) => {
               urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)/i,
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'cksb-media-cache-v2',
+                cacheName: 'cksb-media-cache-v3',
                 expiration: {maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 7},
                 cacheableResponse: {statuses: [0, 200]},
               },

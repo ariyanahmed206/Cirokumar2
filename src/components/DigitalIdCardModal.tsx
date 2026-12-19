@@ -259,6 +259,52 @@ export function DigitalIdCardModal({
     };
   }, [member, loadMemberPhoto]);
 
+  // Automatically HD-enhance previously compressed low-resolution member photos (<= 900px)
+  // while leaving new full-resolution original uploads untouched unless manually requested.
+  useEffect(() => {
+    if (!photoImg) return;
+    const natW = photoImg.naturalWidth || photoImg.width;
+    const natH = photoImg.naturalHeight || photoImg.height;
+    const maxDim = Math.max(natW, natH);
+    if (maxDim <= 0 || maxDim > 900) return;
+
+    const cached = enhancedCacheRef.current.balanced;
+    if (cached) {
+      setEnhancedPhotoImg(cached);
+      setUseEnhanced(true);
+      return;
+    }
+
+    let cancelled = false;
+    setEnhancingPhoto(true);
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      void enhancePortraitImage(photoImg, 'balanced')
+        .then((result) => {
+          if (cancelled) return;
+          enhancedCacheRef.current.balanced = result;
+          setEnhancedPhotoImg(result);
+          setUseEnhanced(true);
+          setStatusNote((prev) =>
+            prev
+              ? prev
+              : 'আগের ছোট ছবিটি অটোমেটিক HD ক্লিয়ার করে দেখানো হচ্ছে — চাইলে «মূল ছবি» বাটনে তুলনা করুন।',
+          );
+        })
+        .catch(() => {
+          // Keep original photo silently if enhancement fails
+        })
+        .finally(() => {
+          if (!cancelled) setEnhancingPhoto(false);
+        });
+    });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [photoImg]);
+
   // Clear stale print data URL whenever canvas changes (recomputed lazily on Print click)
   useEffect(() => {
     setPreviewDataUrl(null);

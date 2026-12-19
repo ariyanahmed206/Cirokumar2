@@ -3,6 +3,9 @@ import {
   Check,
   ChevronRight,
   Download,
+  Filter,
+  Layers,
+  MapPin,
   Pencil,
   Plus,
   Search,
@@ -12,8 +15,21 @@ import {
 import { useStore } from '../context/StoreContext';
 import { Committee, Member } from '../types';
 import { getInitials, getTodayIso, toBnDigits } from '../utils/bengali';
+import {
+  BD_DIVISIONS,
+  getDistrictsForDivision,
+  parseMemberLocation,
+  ParsedLocation,
+} from '../data/bdLocations';
 import { ResilientImage } from './ResilientImage';
 import { ConfirmActionModal } from './ConfirmActionModal';
+
+function detectDivisionFromText(text: string): string {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return '';
+  const parsed = parseMemberLocation(trimmed);
+  return parsed.division || '';
+}
 
 function numericMemberNo(memberNo: string): number {
   const match = memberNo.match(/(\d+)/);
@@ -56,6 +72,21 @@ function downloadCommitteeCsv(committee: Committee, membersById: Map<string, Mem
 
 type BulkRoleMode = 'same' | 'individual';
 type ActivePanel = 'none' | 'single-add' | 'bulk-add' | 'bulk-remove';
+type CommitteeMembershipFilter = 'all' | 'none' | 'in_other';
+
+interface OtherCommitteeInfo {
+  committeeId: string;
+  committeeName: string;
+  role: string;
+}
+
+function formatOtherCommitteeSummary(items: OtherCommitteeInfo[]): string {
+  if (items.length === 0) return '';
+  if (items.length === 1) {
+    return `${items[0].committeeName} (${items[0].role})`;
+  }
+  return items.map((i) => `${i.committeeName} (${i.role})`).join(', ');
+}
 
 export function AdminCommitteeManager() {
   const {
@@ -73,6 +104,7 @@ export function AdminCommitteeManager() {
   const [selectedCommitteeId, setSelectedCommitteeId] = useState<string | null>(null);
   const [createFormOpen, setCreateFormOpen] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newDivision, setNewDivision] = useState('');
   const [newTerm, setNewTerm] = useState('২০২৫–২০২৭');
   const [newDesc, setNewDesc] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -90,6 +122,10 @@ export function AdminCommitteeManager() {
   } | null>(null);
 
   // Single add state
+  const [singleDivision, setSingleDivision] = useState('');
+  const [singleDistrict, setSingleDistrict] = useState('');
+  const [singleMembershipFilter, setSingleMembershipFilter] =
+    useState<CommitteeMembershipFilter>('all');
   const [singleSearch, setSingleSearch] = useState('');
   const [singleMemberId, setSingleMemberId] = useState('');
   const [singleRole, setSingleRole] = useState('');
@@ -100,6 +136,10 @@ export function AdminCommitteeManager() {
 
   // Bulk add 2-step wizard state
   const [bulkStep, setBulkStep] = useState<1 | 2>(1);
+  const [bulkDivision, setBulkDivision] = useState('');
+  const [bulkDistrict, setBulkDistrict] = useState('');
+  const [bulkMembershipFilter, setBulkMembershipFilter] =
+    useState<CommitteeMembershipFilter>('all');
   const [bulkSearch, setBulkSearch] = useState('');
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
   const [bulkRoleMode, setBulkRoleMode] = useState<BulkRoleMode>('same');
@@ -121,10 +161,71 @@ export function AdminCommitteeManager() {
     [state.members],
   );
 
+  // Parse every member's division/district once for fast divisional committee filtering
+  const memberLocationsById = useMemo(() => {
+    const map = new Map<string, ParsedLocation>();
+    for (const m of sortedMembers) {
+      map.set(m.id, parseMemberLocation(m.area || ''));
+    }
+    return map;
+  }, [sortedMembers]);
+
+  const divisionStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const m of sortedMembers) {
+      const div = memberLocationsById.get(m.id)?.division;
+      if (div) counts.set(div, (counts.get(div) || 0) + 1);
+    }
+    return BD_DIVISIONS.map((d) => ({
+      name: d.name,
+      count: counts.get(d.name) || 0,
+    }));
+  }, [sortedMembers, memberLocationsById]);
+
+  const getDistrictStats = (divisionName: string) => {
+    if (!divisionName) return [];
+    const counts = new Map<string, number>();
+    for (const m of sortedMembers) {
+      const loc = memberLocationsById.get(m.id);
+      if (loc?.division === divisionName && loc.district) {
+        counts.set(loc.district, (counts.get(loc.district) || 0) + 1);
+      }
+    }
+    const base = getDistrictsForDivision(divisionName);
+    const seen = new Set<string>();
+    const list: { name: string; count: number }[] = [];
+    for (const dist of base) {
+      seen.add(dist.name);
+      list.push({ name: dist.name, count: counts.get(dist.name) || 0 });
+    }
+    for (const [name, count] of counts.entries()) {
+      if (!seen.has(name)) list.push({ name, count });
+    }
+    return list;
+  };
+
+  const singleDistrictStats = useMemo(
+    () => getDistrictStats(singleDivision),
+    [singleDivision, sortedMembers, memberLocationsById],
+  );
+
+  const bulkDistrictStats = useMemo(
+    () => getDistrictStats(bulkDivision),
+    [bulkDivision, sortedMembers, memberLocationsById],
+  );
+
   const selectedCommittee = useMemo(
     () => state.committees.find((c) => c.id === selectedCommitteeId) || null,
     [state.committees, selectedCommitteeId],
   );
+
+  const detectedCommitteeDivision = useMemo(() => {
+    if (!selectedCommittee) return '';
+    return (
+      detectDivisionFromText(selectedCommittee.name) ||
+      detectDivisionFromText(selectedCommittee.description || '')
+    );
+  }, [selectedCommittee]);
 
   const assignedIdSet = useMemo(() => {
     const set = new Set<string>();
@@ -134,12 +235,36 @@ export function AdminCommitteeManager() {
     return set;
   }, [selectedCommittee]);
 
+  // Map every member -> all OTHER committees they already belong to (for multi-committee visibility)
+  const otherCommitteesByMemberId = useMemo(() => {
+    const map = new Map<string, OtherCommitteeInfo[]>();
+    for (const comm of state.committees) {
+      if (selectedCommittee && comm.id === selectedCommittee.id) continue;
+      for (const a of comm.assignments) {
+        const list = map.get(a.memberId) || [];
+        list.push({
+          committeeId: comm.id,
+          committeeName: comm.name,
+          role: a.role || 'সদস্য',
+        });
+        map.set(a.memberId, list);
+      }
+    }
+    return map;
+  }, [state.committees, selectedCommittee]);
+
   const resetDetailPanels = () => {
     setActivePanel('none');
+    setSingleDivision('');
+    setSingleDistrict('');
+    setSingleMembershipFilter('all');
     setSingleSearch('');
     setSingleMemberId('');
     setSingleRole('');
     setBulkStep(1);
+    setBulkDivision('');
+    setBulkDistrict('');
+    setBulkMembershipFilter('all');
     setBulkSearch('');
     setBulkSelectedIds([]);
     setBulkRoleMode('same');
@@ -178,6 +303,7 @@ export function AdminCommitteeManager() {
     setBusy(false);
     if (!ok) return;
     setNewName('');
+    setNewDivision('');
     setNewDesc('');
     setCreateFormOpen(false);
     showToast('নতুন কমিটি যোগ করা হয়েছে');
@@ -211,10 +337,17 @@ export function AdminCommitteeManager() {
     });
   }, [selectedCommittee, memberSearch, membersById]);
 
-  // Single add filtered member options
+  // Single add filtered member options (division -> district -> committee status -> search)
   const singleFilteredMembers = useMemo(() => {
     const q = singleSearch.trim().toLowerCase();
     return sortedMembers.filter((m) => {
+      const loc = memberLocationsById.get(m.id);
+      if (singleDivision && loc?.division !== singleDivision) return false;
+      if (singleDistrict && loc?.district !== singleDistrict) return false;
+      const inOther = (otherCommitteesByMemberId.get(m.id)?.length || 0) > 0;
+      const inAny = inOther || assignedIdSet.has(m.id);
+      if (singleMembershipFilter === 'none' && inAny) return false;
+      if (singleMembershipFilter === 'in_other' && !inOther) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -222,20 +355,58 @@ export function AdminCommitteeManager() {
         m.area.toLowerCase().includes(q)
       );
     });
-  }, [sortedMembers, singleSearch]);
+  }, [
+    sortedMembers,
+    memberLocationsById,
+    singleDivision,
+    singleDistrict,
+    singleMembershipFilter,
+    otherCommitteesByMemberId,
+    assignedIdSet,
+    singleSearch,
+  ]);
 
-  // Bulk add filtered member list
-  const bulkFilteredMembers = useMemo(() => {
+  // Bulk add base list before membership status filter (so counts stay accurate)
+  const bulkBaseMembers = useMemo(() => {
     const q = bulkSearch.trim().toLowerCase();
-    if (!q) return sortedMembers;
-    return sortedMembers.filter(
-      (m) =>
+    return sortedMembers.filter((m) => {
+      const loc = memberLocationsById.get(m.id);
+      if (bulkDivision && loc?.division !== bulkDivision) return false;
+      if (bulkDistrict && loc?.district !== bulkDistrict) return false;
+      if (!q) return true;
+      return (
         m.name.toLowerCase().includes(q) ||
         m.memberNo.toLowerCase().includes(q) ||
         m.area.toLowerCase().includes(q) ||
-        m.profession.toLowerCase().includes(q),
-    );
-  }, [sortedMembers, bulkSearch]);
+        m.profession.toLowerCase().includes(q)
+      );
+    });
+  }, [sortedMembers, memberLocationsById, bulkDivision, bulkDistrict, bulkSearch]);
+
+  const bulkMembershipCounts = useMemo(() => {
+    let none = 0;
+    let inOther = 0;
+    for (const m of bulkBaseMembers) {
+      const otherLen = otherCommitteesByMemberId.get(m.id)?.length || 0;
+      if (otherLen > 0) {
+        inOther += 1;
+      } else if (!assignedIdSet.has(m.id)) {
+        none += 1;
+      }
+    }
+    return { all: bulkBaseMembers.length, none, inOther };
+  }, [bulkBaseMembers, otherCommitteesByMemberId, assignedIdSet]);
+
+  // Bulk add filtered member list (division -> district -> search -> committee status)
+  const bulkFilteredMembers = useMemo(() => {
+    if (bulkMembershipFilter === 'all') return bulkBaseMembers;
+    return bulkBaseMembers.filter((m) => {
+      const inOther = (otherCommitteesByMemberId.get(m.id)?.length || 0) > 0;
+      const inAny = inOther || assignedIdSet.has(m.id);
+      if (bulkMembershipFilter === 'none') return !inAny;
+      return inOther;
+    });
+  }, [bulkBaseMembers, bulkMembershipFilter, otherCommitteesByMemberId, assignedIdSet]);
 
   const availableVisibleBulkIds = useMemo(
     () => bulkFilteredMembers.filter((m) => !assignedIdSet.has(m.id)).map((m) => m.id),
@@ -373,6 +544,9 @@ export function AdminCommitteeManager() {
               } else {
                 resetDetailPanels();
                 setActivePanel('single-add');
+                if (detectedCommitteeDivision) {
+                  setSingleDivision(detectedCommitteeDivision);
+                }
               }
             }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer ${
@@ -394,6 +568,9 @@ export function AdminCommitteeManager() {
                 resetDetailPanels();
                 setActivePanel('bulk-add');
                 setBulkStep(1);
+                if (detectedCommitteeDivision) {
+                  setBulkDivision(detectedCommitteeDivision);
+                }
               }
             }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer ${
@@ -480,12 +657,110 @@ export function AdminCommitteeManager() {
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="rounded-lg border border-blue-100 bg-white/80 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <Filter className="w-3.5 h-3.5 text-blue-600" />
+                  <span>বিভাগ ও জেলা অনুযায়ী ফিল্টার</span>
+                </span>
+                {singleDivision || singleDistrict ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSingleDivision('');
+                      setSingleDistrict('');
+                      setSingleMemberId('');
+                    }}
+                    className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+                  >
+                    ফিল্টার মুছুন
+                  </button>
+                ) : null}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <select
+                  value={singleDivision}
+                  onChange={(e) => {
+                    const nextDiv = e.target.value;
+                    setSingleDivision(nextDiv);
+                    setSingleDistrict('');
+                    setSingleMemberId('');
+                  }}
+                  aria-label="বিভাগ নির্বাচন করুন"
+                  className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500"
+                >
+                  <option value="">সব বিভাগ ({toBnDigits(sortedMembers.length)} জন)</option>
+                  {divisionStats.map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name} বিভাগ ({toBnDigits(d.count)} জন)
+                    </option>
+                  ))}
+                </select>
+                <select
+                  disabled={!singleDivision}
+                  value={singleDistrict}
+                  onChange={(e) => {
+                    setSingleDistrict(e.target.value);
+                    setSingleMemberId('');
+                  }}
+                  aria-label="জেলা নির্বাচন করুন"
+                  className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <option value="">
+                    {singleDivision ? `সব জেলা (${singleDivision})` : 'আগে বিভাগ নির্বাচন করুন'}
+                  </option>
+                  {singleDistrictStats.map((dist) => (
+                    <option key={dist.name} value={dist.name}>
+                      {dist.name} ({toBnDigits(dist.count)} জন)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {singleDivision ? (
+                <p className="text-xs text-blue-700 inline-flex items-center gap-1 tabular-nums">
+                  <MapPin className="w-3 h-3 shrink-0" />
+                  <span>
+                    {singleDivision}
+                    {singleDistrict ? ` · ${singleDistrict}` : ' বিভাগ'}:{' '}
+                    {toBnDigits(singleFilteredMembers.length)} জন সদস্য পাওয়া গেছে
+                  </span>
+                </p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {(
+                  [
+                    { id: 'all', label: 'সবাই' },
+                    { id: 'none', label: 'কোনো কমিটিতে নেই' },
+                    { id: 'in_other', label: 'অন্য কমিটিতে আছে' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setSingleMembershipFilter(opt.id);
+                      setSingleMemberId('');
+                    }}
+                    className={`px-2.5 py-1 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                      singleMembershipFilter === opt.id
+                        ? opt.id === 'in_other'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
                 type="text"
                 value={singleSearch}
                 onChange={(e) => setSingleSearch(e.target.value)}
-                placeholder="নাম বা সদস্য নং লিখে খুঁজুন..."
+                placeholder="নাম, সদস্য নং বা এলাকা লিখে খুঁজুন..."
                 className="sm:col-span-2 px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
               />
               <select
@@ -495,12 +770,25 @@ export function AdminCommitteeManager() {
                 className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
               >
                 <option value="">সদস্য নির্বাচন করুন...</option>
-                {singleFilteredMembers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.memberNo})
-                    {assignedIdSet.has(m.id) ? ' — ইতিমধ্যে যুক্ত' : ''}
-                  </option>
-                ))}
+                {singleFilteredMembers.map((m) => {
+                  const loc = memberLocationsById.get(m.id);
+                  const locLabel = loc?.district || loc?.division || m.area;
+                  const others = otherCommitteesByMemberId.get(m.id) || [];
+                  const otherTag =
+                    others.length === 1
+                      ? ` [অন্য কমিটিতে: ${others[0].committeeName}]`
+                      : others.length > 1
+                        ? ` [${toBnDigits(others.length)}টি অন্য কমিটিতে]`
+                        : '';
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.memberNo})
+                      {locLabel ? ` · ${locLabel}` : ''}
+                      {assignedIdSet.has(m.id) ? ' — এই কমিটিতে যুক্ত' : ''}
+                      {otherTag}
+                    </option>
+                  );
+                })}
               </select>
               <input
                 type="text"
@@ -510,6 +798,18 @@ export function AdminCommitteeManager() {
                 className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
               />
             </div>
+
+            {singleMemberId && (otherCommitteesByMemberId.get(singleMemberId)?.length || 0) > 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
+                <Layers className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold">এই সদস্য ইতিমধ্যে অন্য কমিটিতে আছেন:</p>
+                  <p className="text-amber-800 leading-relaxed">
+                    {formatOtherCommitteeSummary(otherCommitteesByMemberId.get(singleMemberId) || [])}
+                  </p>
+                </div>
+              </div>
+            ) : null}
             <div className="flex items-center gap-2.5">
               <button
                 type="submit"
@@ -548,6 +848,73 @@ export function AdminCommitteeManager() {
                   </button>
                 </div>
 
+                {/* Division & District filter for divisional committees */}
+                <div className="rounded-lg border border-violet-200/80 bg-white/85 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <Filter className="w-3.5 h-3.5 text-violet-600" />
+                      <span>বিভাগ ও জেলা অনুযায়ী ফিল্টার</span>
+                    </span>
+                    {bulkDivision || bulkDistrict ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkDivision('');
+                          setBulkDistrict('');
+                        }}
+                        className="text-xs font-medium text-violet-700 hover:underline cursor-pointer"
+                      >
+                        সব বিভাগ দেখুন
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <select
+                      value={bulkDivision}
+                      onChange={(e) => {
+                        setBulkDivision(e.target.value);
+                        setBulkDistrict('');
+                      }}
+                      aria-label="বিভাগ নির্বাচন করুন"
+                      className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-violet-500"
+                    >
+                      <option value="">সব বিভাগ ({toBnDigits(sortedMembers.length)} জন)</option>
+                      {divisionStats.map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.name} বিভাগ ({toBnDigits(d.count)} জন)
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      disabled={!bulkDivision}
+                      value={bulkDistrict}
+                      onChange={(e) => setBulkDistrict(e.target.value)}
+                      aria-label="জেলা নির্বাচন করুন"
+                      className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-violet-500 disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      <option value="">
+                        {bulkDivision ? `সব জেলা (${bulkDivision})` : 'আগে বিভাগ নির্বাচন করুন'}
+                      </option>
+                      {bulkDistrictStats.map((dist) => (
+                        <option key={dist.name} value={dist.name}>
+                          {dist.name} ({toBnDigits(dist.count)} জন)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {bulkDivision ? (
+                    <p className="text-xs text-violet-700 inline-flex items-center gap-1 tabular-nums">
+                      <MapPin className="w-3 h-3 shrink-0" />
+                      <span>
+                        {bulkDivision}
+                        {bulkDistrict ? ` · ${bulkDistrict}` : ' বিভাগ'}:{' '}
+                        {toBnDigits(bulkFilteredMembers.length)} জন সদস্য (নতুন যুক্ত করা যাবে:{' '}
+                        {toBnDigits(availableVisibleBulkIds.length)} জন)
+                      </span>
+                    </p>
+                  ) : null}
+                </div>
+
                 {/* Search & Select-All controls for 136+ members */}
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <div className="relative flex-1">
@@ -581,20 +948,69 @@ export function AdminCommitteeManager() {
                   </div>
                 </div>
 
+                {/* Filter by existing committee membership (single vs multi-committee selection) */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `সবাই (${toBnDigits(bulkMembershipCounts.all)})` },
+                      {
+                        id: 'none',
+                        label: `কোনো কমিটিতে নেই (${toBnDigits(bulkMembershipCounts.none)})`,
+                      },
+                      {
+                        id: 'in_other',
+                        label: `অন্য কমিটিতে আছে (${toBnDigits(bulkMembershipCounts.inOther)})`,
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setBulkMembershipFilter(opt.id)}
+                      className={`px-2.5 py-1.5 min-h-[32px] rounded-md border text-xs font-medium transition-colors cursor-pointer tabular-nums ${
+                        bulkMembershipFilter === opt.id
+                          ? opt.id === 'in_other'
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : opt.id === 'none'
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-violet-700 text-white border-violet-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
                 {/* Scrollable member checklist */}
                 <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                  <div className="px-3.5 py-2 border-b border-slate-100 text-xs font-medium text-slate-500 bg-slate-50/70">
-                    সদস্য নির্বাচন করুন:
+                  <div className="px-3.5 py-2 border-b border-slate-100 text-xs font-medium text-slate-500 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {bulkDivision
+                        ? `${bulkDivision}${bulkDistrict ? ` · ${bulkDistrict}` : ' বিভাগ'} থেকে সদস্য নির্বাচন করুন:`
+                        : 'সদস্য নির্বাচন করুন:'}
+                    </span>
+                    <div className="flex items-center gap-3 tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-amber-700">
+                        <span className="w-2 h-2 rounded-full bg-amber-500" />
+                        <span>অন্য কমিটিতে আছে</span>
+                      </span>
+                      <span>{toBnDigits(bulkFilteredMembers.length)} জন</span>
+                    </div>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
                     {bulkFilteredMembers.length === 0 ? (
                       <p className="p-6 text-center text-xs text-slate-500">
-                        কোনো সদস্য পাওয়া যায়নি
+                        {bulkDivision
+                          ? `${bulkDivision}${bulkDistrict ? ` · ${bulkDistrict}` : ' বিভাগে'} কোনো সদস্য পাওয়া যায়নি`
+                          : 'কোনো সদস্য পাওয়া যায়নি'}
                       </p>
                     ) : (
                       bulkFilteredMembers.map((m) => {
                         const alreadyIn = assignedIdSet.has(m.id);
                         const checked = bulkSelectedIds.includes(m.id);
+                        const otherCommittees = otherCommitteesByMemberId.get(m.id) || [];
+                        const hasOther = otherCommittees.length > 0;
                         return (
                           <label
                             key={m.id}
@@ -602,8 +1018,10 @@ export function AdminCommitteeManager() {
                               alreadyIn
                                 ? 'opacity-55 bg-slate-50/60 cursor-not-allowed'
                                 : checked
-                                  ? 'bg-violet-50/60 cursor-pointer'
-                                  : 'hover:bg-slate-50 cursor-pointer'
+                                  ? 'bg-violet-50/70 border-l-2 border-l-violet-500 cursor-pointer'
+                                  : hasOther
+                                    ? 'bg-amber-50/35 border-l-2 border-l-amber-400 hover:bg-amber-50/70 cursor-pointer'
+                                    : 'hover:bg-slate-50 cursor-pointer'
                             }`}
                           >
                             <input
@@ -624,12 +1042,29 @@ export function AdminCommitteeManager() {
                                 {getInitials(m.name)}
                               </div>
                             )}
-                            <div className="min-w-0 flex-1">
-                              <p className="font-medium text-slate-900 truncate">{m.name}</p>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-medium text-slate-900 truncate">{m.name}</p>
+                                {hasOther ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                                    <Layers className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      {otherCommittees.length === 1
+                                        ? otherCommittees[0].committeeName
+                                        : `${toBnDigits(otherCommittees.length)}টি কমিটি`}
+                                    </span>
+                                  </span>
+                                ) : null}
+                              </div>
                               <p className="text-xs text-slate-500 tabular-nums truncate">
                                 নং: {m.memberNo}
                                 {m.area ? ` · ${m.area}` : ''}
                               </p>
+                              {hasOther ? (
+                                <p className="text-[11px] text-amber-800 truncate">
+                                  অন্য কমিটিতে: {formatOtherCommitteeSummary(otherCommittees)}
+                                </p>
+                              ) : null}
                             </div>
                             {alreadyIn ? (
                               <span className="text-xs text-slate-400 shrink-0">
@@ -741,13 +1176,24 @@ export function AdminCommitteeManager() {
                                 {getInitials(m.name)}
                               </div>
                             )}
-                            <div className="min-w-0">
+                            <div className="min-w-0 space-y-0.5">
                               <p className="text-sm font-medium text-slate-900 truncate">
                                 {m.name}
                               </p>
                               <p className="text-xs text-slate-500 tabular-nums">
                                 সদস্য নং: {m.memberNo}
                               </p>
+                              {(otherCommitteesByMemberId.get(memberId)?.length || 0) > 0 ? (
+                                <p className="text-[11px] text-amber-800 truncate inline-flex items-center gap-1 max-w-full">
+                                  <Layers className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">
+                                    অন্য কমিটিতে:{' '}
+                                    {formatOtherCommitteeSummary(
+                                      otherCommitteesByMemberId.get(memberId) || [],
+                                    )}
+                                  </span>
+                                </p>
+                              ) : null}
                             </div>
                           </div>
                           <input
@@ -981,7 +1427,21 @@ export function AdminCommitteeManager() {
                             </button>
                           </div>
                         ) : (
-                          <p className="text-xs text-slate-500 truncate">{assignment.role}</p>
+                          <div className="space-y-0.5">
+                            <p className="text-xs text-slate-500 truncate">{assignment.role}</p>
+                            {(otherCommitteesByMemberId.get(assignment.memberId)?.length || 0) >
+                            0 ? (
+                              <p className="text-[11px] text-amber-800 inline-flex items-center gap-1 max-w-full">
+                                <Layers className="w-3 h-3 text-amber-600 shrink-0" />
+                                <span className="truncate">
+                                  অন্য কমিটিতেও:{' '}
+                                  {formatOtherCommitteeSummary(
+                                    otherCommitteesByMemberId.get(assignment.memberId) || [],
+                                  )}
+                                </span>
+                              </p>
+                            ) : null}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1088,13 +1548,44 @@ export function AdminCommitteeManager() {
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <select
+              value={newDivision}
+              onChange={(e) => {
+                const selectedDiv = e.target.value;
+                const prevAutoName = newDivision ? `${newDivision} বিভাগীয় কমিটি` : '';
+                const prevAutoDesc = newDivision
+                  ? `${newDivision} বিভাগের সদস্যদের নিয়ে গঠিত বিভাগীয় কমিটি`
+                  : '';
+                setNewDivision(selectedDiv);
+                if (selectedDiv) {
+                  if (!newName.trim() || newName.trim() === prevAutoName) {
+                    setNewName(`${selectedDiv} বিভাগীয় কমিটি`);
+                  }
+                  if (!newDesc.trim() || newDesc.trim() === prevAutoDesc) {
+                    setNewDesc(`${selectedDiv} বিভাগের সদস্যদের নিয়ে গঠিত বিভাগীয় কমিটি`);
+                  }
+                } else {
+                  if (newName.trim() === prevAutoName) setNewName('');
+                  if (newDesc.trim() === prevAutoDesc) setNewDesc('');
+                }
+              }}
+              aria-label="কমিটির ধরন বা বিভাগ নির্বাচন"
+              className="sm:col-span-2 px-3 py-2 min-h-[42px] text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-500"
+            >
+              <option value="">সাধারণ / কেন্দ্রীয় কমিটি (বিভাগ নির্ধারিত নয়)</option>
+              {divisionStats.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.name} বিভাগীয় কমিটি ({toBnDigits(d.count)} জন সদস্য)
+                </option>
+              ))}
+            </select>
             <input
               type="text"
               required
               autoFocus
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="কমিটির নাম * (যেমন: কেন্দ্রীয় কমিটি, উপদেষ্টা, আদর্শ নেতা)"
+              placeholder="কমিটির নাম * (যেমন: কেন্দ্রীয় কমিটি, রংপুর বিভাগীয় কমিটি)"
               className="px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg"
             />
             <input

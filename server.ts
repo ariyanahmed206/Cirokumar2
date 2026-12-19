@@ -696,6 +696,52 @@ function shortMediaHash(val: string): string {
   return crypto.createHash('sha1').update(val).digest('hex').slice(0, 10);
 }
 
+function upgradeExternalImageToHdUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return trimmed;
+    const host = parsed.hostname.toLowerCase();
+
+    // Upgrade Blogger / Google CDN resized paths (e.g. /s320/, /s531/, /s1070/) to /s0/ (original)
+    const isGoogleCdn =
+      host.endsWith('.googleusercontent.com') ||
+      host.endsWith('.blogspot.com') ||
+      host === 'lh3.google.com';
+    if (isGoogleCdn) {
+      const updatedPath = parsed.pathname.replace(/\/(s|w|h)(\d+)([^/]*)\//, (m, _k, num) => {
+        if (Number(num) === 0) return m;
+        return '/s0/';
+      });
+      if (updatedPath !== parsed.pathname) {
+        parsed.pathname = updatedPath;
+        return parsed.toString();
+      }
+      // Also strip =sNNN / =wNNN downsize suffixes on /img/a/ URLs if present
+      if (/\/img\/a\/.*=(s|w|h)\d+/i.test(parsed.pathname)) {
+        parsed.pathname = parsed.pathname.replace(/=(s|w|h)\d+[^/]*$/i, '=s0');
+        return parsed.toString();
+      }
+      return trimmed;
+    }
+
+    // Upgrade Wikimedia thumbnails (e.g. thumb.wikimedia.org/.../thumb/a/ab/File.jpg/250px-File.jpg) to full upload URL
+    if (
+      (host === 'thumb.wikimedia.org' || host === 'upload.wikimedia.org') &&
+      parsed.pathname.includes('/commons/thumb/')
+    ) {
+      const match = parsed.pathname.match(/^(\/wikipedia\/commons)\/thumb\/([^/]+\/[^/]+\/[^/]+)\/\d+px-[^/]+$/i);
+      if (match) {
+        return `https://upload.wikimedia.org${match[1]}/${match[2]}`;
+      }
+    }
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
 function toMediaRef(rawUrl: string | undefined | null, endpointPath: string): string | undefined {
   if (!rawUrl || typeof rawUrl !== 'string') return undefined;
   const trimmed = rawUrl.trim();
@@ -703,7 +749,7 @@ function toMediaRef(rawUrl: string | undefined | null, endpointPath: string): st
   if (trimmed.startsWith('data:image/')) {
     return `${endpointPath}?v=${shortMediaHash(trimmed)}`;
   }
-  return trimmed;
+  return upgradeExternalImageToHdUrl(trimmed);
 }
 
 function resolveIncomingSingleImage(val: unknown, existingRaw?: string | null): string | null {
@@ -7041,36 +7087,6 @@ function isBlockedHost(hostname: string): boolean {
   return false;
 }
 
-function optimizeGoogleImageFetchUrl(parsedUrl: URL): string | null {
-  const host = parsedUrl.hostname.toLowerCase();
-  const isGoogleCdn =
-    host.endsWith('.googleusercontent.com') ||
-    host.endsWith('.blogspot.com') ||
-    host === 'lh3.google.com';
-  if (!isGoogleCdn) return null;
-
-  const pathname = parsedUrl.pathname;
-  // /img/b/.../s2047/file.jpg or /s0/file.jpg -> /s640-rw/file.jpg
-  const segMatch = pathname.match(/\/(s|w|h)(\d+)([^/]*)\//);
-  if (segMatch) {
-    const dim = Number(segMatch[2]);
-    if (dim === 0 || dim > 700) {
-      const copy = new URL(parsedUrl.toString());
-      copy.pathname = pathname.replace(/\/(s|w|h)(\d+)([^/]*)\//, '/s640-rw/');
-      return copy.toString();
-    }
-    return null;
-  }
-
-  // /img/a/AVvXsE... (without =sNNN suffix) -> append =s640-rw
-  if (pathname.startsWith('/img/a/') && !/=[^/]+$/.test(pathname)) {
-    const copy = new URL(parsedUrl.toString());
-    copy.pathname = `${pathname}=s640-rw`;
-    return copy.toString();
-  }
-  return null;
-}
-
 function quickExternalUrlHash(input: string): string {
   let h = 2166136261;
   for (let i = 0; i < input.length; i += 1) {
@@ -7084,9 +7100,11 @@ async function fetchExternalImageEntry(
   urlStr: string,
   isHiddenMember = false,
 ): Promise<{ entry?: BinaryMediaEntry; status?: number; error?: string }> {
+  const trimmedInput = urlStr.trim();
+  const upgradedStr = upgradeExternalImageToHdUrl(trimmedInput);
   let parsedUrl: URL;
   try {
-    parsedUrl = new URL(urlStr);
+    parsedUrl = new URL(trimmedInput);
   } catch {
     return { status: 400, error: 'ছবির লিংকটি সঠিক নয়' };
   }
@@ -7097,18 +7115,23 @@ async function fetchExternalImageEntry(
     return { status: 400, error: 'অননুমোদিত ছবির লিংক' };
   }
 
-  const optimizedUrl = optimizeGoogleImageFetchUrl(parsedUrl);
-  const candidates = optimizedUrl ? [optimizedUrl, parsedUrl.toString()] : [parsedUrl.toString()];
+  const candidates =
+    upgradedStr !== trimmedInput ? [upgradedStr, parsedUrl.toString()] : [parsedUrl.toString()];
 
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i];
     try {
+      const candidateParsed = new URL(candidate);
+      if (isBlockedHost(candidateParsed.hostname)) {
+        if (i < candidates.length - 1) continue;
+        return { status: 400, error: 'অননুমোদিত ছবির লিংক' };
+      }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
+      const timer = setTimeout(() => controller.abort(), 15_000);
       const imgRes = await fetch(candidate, {
         signal: controller.signal,
         headers: {
-          Accept: 'image/webp,image/jpeg,image/*,*/*;q=0.8',
+          Accept: 'image/webp,image/jpeg,image/png,image/*,*/*;q=0.8',
           'User-Agent': 'Mozilla/5.0 (compatible; CKSB-Bot/1.0)',
         },
       });
@@ -7124,8 +7147,9 @@ async function fetchExternalImageEntry(
         return { status: 422, error: 'লিংকটি কোনো বৈধ ছবি নয়' };
       }
       const arrayBuf = await imgRes.arrayBuffer();
-      if (arrayBuf.byteLength > 8 * 1024 * 1024) {
-        return { status: 413, error: 'ছবির আকার ৮ এমবি-র বেশি' };
+      if (arrayBuf.byteLength > 12 * 1024 * 1024) {
+        if (i < candidates.length - 1) continue;
+        return { status: 413, error: 'ছবির আকার ১২ এমবি-র বেশি' };
       }
       const buf = Buffer.from(arrayBuf);
       return {
@@ -7133,7 +7157,7 @@ async function fetchExternalImageEntry(
           buf,
           contentType: ct,
           bytes: buf.length,
-          hash: quickExternalUrlHash(urlStr.trim()),
+          hash: quickExternalUrlHash(upgradedStr),
           isHiddenMember,
         },
       };

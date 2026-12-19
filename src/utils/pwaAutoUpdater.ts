@@ -43,7 +43,8 @@ async function clearStalePwaCaches(): Promise<void> {
             k.startsWith('vite-') ||
             k.includes('precache') ||
             k === 'cksb-static-media-v1' ||
-            k === 'cksb-media-cache-v1'
+            k === 'cksb-media-cache-v1' ||
+            k === 'cksb-media-cache-v2'
           );
         })
         .map((k) => caches.delete(k)),
