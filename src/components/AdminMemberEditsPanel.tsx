@@ -3,7 +3,8 @@ import { Check, RefreshCw, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { MemberEditProposal, MemberEditRequest, MemberEditStatus } from '../types';
 import { ResilientImage } from './ResilientImage';
-import { getInitials, toBnDigits } from '../utils/bengali';
+import { toBnDigits } from '../utils/bengali';
+import { MemberAvatar } from './MemberAvatar';
 import { ConfirmActionModal } from './ConfirmActionModal';
 
 const FIELD_LABELS: { key: keyof MemberEditProposal; label: string }[] = [
@@ -224,17 +225,12 @@ export function AdminMemberEditsPanel() {
                     <div className="space-y-1.5">
                       <p className="text-[11px] font-semibold text-slate-500">পূর্বের ছবি</p>
                       <div className="flex items-center gap-3">
-                        {req.beforeData.photoUrl ? (
-                          <ResilientImage
-                            src={req.beforeData.photoUrl}
-                            alt="পূর্বের ছবি"
-                            className="w-16 h-16 rounded-full object-cover border border-slate-200"
-                          />
-                        ) : (
-                          <div className="w-16 h-16 rounded-full bg-slate-100 text-slate-500 font-bold text-lg flex items-center justify-center">
-                            {getInitials(req.memberName)}
-                          </div>
-                        )}
+                        <MemberAvatar
+                          src={req.beforeData.photoUrl}
+                          photoVisible={Boolean(req.beforeData.photoUrl)}
+                          alt="পূর্বের ছবি"
+                          className="w-16 h-16 rounded-full border border-slate-200 bg-white shrink-0"
+                        />
                         <span className="text-xs text-slate-600">
                           {req.beforeData.photoUrl ? 'পুরনো ছবি' : 'কোনো ছবি ছিল না'}
                         </span>

@@ -1,12 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Briefcase, Calendar, CheckCircle2, Gift, LogIn, Mail, MapPin, Phone, Trash2, Upload, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { getInitials, isValidEmail, readImageFile, toBnDigits } from '../utils/bengali';
+import { isValidEmail, readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { findDuplicateMemberInList } from '../utils/memberDuplicate';
 import { BLOOD_GROUPS, DuplicateMemberMatch, Member } from '../types';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
-import { ResilientImage } from '../components/ResilientImage';
+import { MemberAvatar } from '../components/MemberAvatar';
 
 interface BiodataPageProps {
   navigate: (path: string) => void;
@@ -794,17 +794,12 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
 
             <div className="p-5 space-y-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex items-center gap-4">
-                {duplicateModal.photoVisible !== false && duplicateModal.photoUrl ? (
-                  <ResilientImage
-                    src={duplicateModal.photoUrl}
-                    alt={duplicateModal.name}
-                    className="w-16 h-16 rounded-full object-cover border-2 border-blue-200 shrink-0"
-                  />
-                ) : (
-                  <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-800 border-2 border-blue-200 font-bold text-xl flex items-center justify-center shrink-0">
-                    {getInitials(duplicateModal.name)}
-                  </div>
-                )}
+                <MemberAvatar
+                  src={duplicateModal.photoUrl}
+                  photoVisible={duplicateModal.photoVisible !== false}
+                  alt={duplicateModal.name}
+                  className="w-16 h-16 rounded-full border-2 border-blue-200 bg-white shrink-0"
+                />
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-base font-bold text-slate-900 leading-snug break-words">
                     {duplicateModal.name}

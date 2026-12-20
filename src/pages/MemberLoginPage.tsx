@@ -14,7 +14,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { ResilientImage } from '../components/ResilientImage';
-import { getInitials } from '../utils/bengali';
+import { MemberAvatar } from '../components/MemberAvatar';
 
 interface MemberLoginPageProps {
   navigate: (path: string) => void;
@@ -91,17 +91,12 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
       <section className="py-16 bg-slate-50/70 min-h-[75vh] flex items-center">
         <div className="max-w-md w-full mx-auto px-4">
           <div className="rounded-xl border border-slate-200 bg-white p-8 shadow-xs text-center space-y-5">
-            {currentMemberAuth.photoVisible && currentMemberAuth.photoUrl ? (
-              <ResilientImage
-                src={currentMemberAuth.photoUrl}
-                alt={currentMemberAuth.name}
-                className="w-16 h-16 rounded-full object-cover border-2 border-blue-200 mx-auto"
-              />
-            ) : (
-              <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-xl flex items-center justify-center mx-auto">
-                {getInitials(currentMemberAuth.name)}
-              </div>
-            )}
+            <MemberAvatar
+              src={currentMemberAuth.photoUrl}
+              photoVisible={currentMemberAuth.photoVisible}
+              alt={currentMemberAuth.name}
+              className="w-16 h-16 rounded-full border-2 border-blue-200 bg-white mx-auto"
+            />
             <div className="space-y-1">
               <p className="text-xs font-semibold text-blue-700">আপনি লগইন করা আছেন</p>
               <h1 className="text-xl font-bold text-slate-900">{currentMemberAuth.name}</h1>

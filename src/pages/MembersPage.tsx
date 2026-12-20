@@ -15,8 +15,8 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
-import { ResilientImage } from '../components/ResilientImage';
+import { formatBnDate, toBnDigits } from '../utils/bengali';
+import { MemberAvatar } from '../components/MemberAvatar';
 import {
   BD_DIVISIONS,
   getDistrictsForDivision,
@@ -366,17 +366,12 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                     </p>
                   </div>
 
-                  {member.photoVisible && member.photoUrl ? (
-                    <ResilientImage
-                      src={member.photoUrl}
-                      alt={member.name}
-                      className="w-14 h-14 rounded-full object-cover border-2 border-white bg-white shrink-0 shadow-xs"
-                    />
-                  ) : (
-                    <div className="w-14 h-14 rounded-full bg-white text-blue-700 font-bold text-lg border-2 border-white/90 flex items-center justify-center shrink-0">
-                      {getInitials(member.name)}
-                    </div>
-                  )}
+                  <MemberAvatar
+                    src={member.photoUrl}
+                    photoVisible={member.photoVisible}
+                    alt={member.name}
+                    className="w-14 h-14 rounded-full border-2 border-white bg-white shrink-0 shadow-xs"
+                  />
                 </div>
 
                 {/* 2-Column Info Grid */}

@@ -14,8 +14,8 @@ import {
   Share2,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
-import { ResilientImage } from '../components/ResilientImage';
+import { formatBnDate, toBnDigits } from '../utils/bengali';
+import { MemberAvatar } from '../components/MemberAvatar';
 import { AttachmentPreviewModal } from '../components/ShareAndPreview';
 import { buildShareUrl } from '../utils/shareUrl';
 import {
@@ -292,17 +292,22 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
                 title="অরিজিনাল ছবি বড় করে দেখুন ও ডাউনলোড করুন"
                 className="rounded-full shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-white/80"
               >
-                <ResilientImage
+                <MemberAvatar
                   src={member.photoUrl}
+                  photoVisible={member.photoVisible}
                   previewSize="thumb"
                   alt={member.name}
-                  className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border-3 border-white bg-white shadow-sm hover:opacity-95 transition-opacity"
+                  className="w-20 h-20 sm:w-24 sm:h-24 rounded-full border-3 border-white bg-white shadow-sm hover:opacity-95 transition-opacity"
                 />
               </button>
             ) : (
-              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white text-blue-700 font-bold text-3xl border-3 border-white flex items-center justify-center shrink-0">
-                {getInitials(member.name)}
-              </div>
+              <MemberAvatar
+                src={undefined}
+                photoVisible={false}
+                alt={member.name}
+                className="w-20 h-20 sm:w-24 sm:h-24 rounded-full border-3 border-white bg-white shadow-sm shrink-0"
+                logoClassName="bg-white p-1.5"
+              />
             )}
           </div>
 

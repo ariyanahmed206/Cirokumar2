@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Committee, Member } from '../types';
-import { getInitials, getTodayIso, readImageFile, toBnDigits } from '../utils/bengali';
+import { getTodayIso, readImageFile, toBnDigits } from '../utils/bengali';
+import { MemberAvatar } from './MemberAvatar';
 import { preloadPhotocardAssets } from '../utils/photocardCache';
 import {
   BD_DIVISIONS,
@@ -1609,17 +1610,12 @@ export function AdminCommitteeManager() {
                               onChange={() => toggleBulkSelect(m.id)}
                               className="w-4 h-4 accent-blue-600 rounded shrink-0"
                             />
-                            {m.photoUrl ? (
-                              <ResilientImage
-                                src={m.photoUrl}
-                                alt={m.name}
-                                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-                              />
-                            ) : (
-                              <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
-                                {getInitials(m.name)}
-                              </div>
-                            )}
+                            <MemberAvatar
+                              src={m.photoUrl}
+                              photoVisible={Boolean(m.photoUrl)}
+                              alt={m.name}
+                              className="w-9 h-9 rounded-full border border-slate-200 bg-white shrink-0"
+                            />
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <p className="font-medium text-slate-900 truncate">{m.name}</p>
@@ -1730,17 +1726,12 @@ export function AdminCommitteeManager() {
                           className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            {m.photoUrl ? (
-                              <ResilientImage
-                                src={m.photoUrl}
-                                alt={m.name}
-                                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-                              />
-                            ) : (
-                              <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
-                                {getInitials(m.name)}
-                              </div>
-                            )}
+                            <MemberAvatar
+                              src={m.photoUrl}
+                              photoVisible={Boolean(m.photoUrl)}
+                              alt={m.name}
+                              className="w-9 h-9 rounded-full border border-slate-200 bg-white shrink-0"
+                            />
                             <div className="min-w-0 space-y-0.5">
                               <p className="text-sm font-medium text-slate-900 truncate">
                                 {m.name}
@@ -1941,27 +1932,19 @@ export function AdminCommitteeManager() {
                       ) : null}
 
                       {isEditing && editingIsExternal ? (
-                        previewPhotoForEdit ? (
-                          <ResilientImage
-                            src={previewPhotoForEdit}
-                            alt={editingName || displayName}
-                            className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-12 h-12 rounded-lg bg-slate-100 border border-dashed border-slate-300 text-slate-500 text-xs font-bold flex items-center justify-center shrink-0">
-                            {getInitials(editingName || displayName || 'স')}
-                          </div>
-                        )
-                      ) : displayPhoto ? (
-                        <ResilientImage
-                          src={displayPhoto}
-                          alt={displayName}
-                          className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                        <MemberAvatar
+                          src={previewPhotoForEdit}
+                          photoVisible={Boolean(previewPhotoForEdit)}
+                          alt={editingName || displayName}
+                          className="w-12 h-12 rounded-lg border border-slate-200 bg-white shrink-0"
                         />
                       ) : (
-                        <div className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
-                          {getInitials(displayName || 'স')}
-                        </div>
+                        <MemberAvatar
+                          src={displayPhoto}
+                          photoVisible={Boolean(displayPhoto)}
+                          alt={displayName}
+                          className="w-10 h-10 rounded-full border border-slate-200 bg-white shrink-0"
+                        />
                       )}
 
                       <div className="min-w-0 flex-1">

@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { CheckCircle2, ExternalLink, Mail, MessageCircle, Send, UserCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { LiveChatMessage, LiveChatThread } from '../types';
-import { getInitials, isValidEmail } from '../utils/bengali';
-import { ResilientImage } from '../components/ResilientImage';
+import { isValidEmail } from '../utils/bengali';
+import { MemberAvatar } from '../components/MemberAvatar';
 
 const VISITOR_TOKEN_KEY = 'cksb_live_chat_token_v1';
 const CHAT_CACHE_KEY = 'cksb_live_chat_cache_v1';
@@ -233,17 +233,12 @@ export function ContactPage() {
 
                 {currentMemberAuth ? (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex items-center gap-3">
-                    {currentMemberAuth.photoUrl ? (
-                      <ResilientImage
-                        src={currentMemberAuth.photoUrl}
-                        alt={currentMemberAuth.name}
-                        className="w-10 h-10 rounded-full object-cover border border-emerald-300 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center border border-emerald-300 shrink-0">
-                        {getInitials(currentMemberAuth.name)}
-                      </div>
-                    )}
+                    <MemberAvatar
+                      src={currentMemberAuth.photoUrl}
+                      photoVisible={currentMemberAuth.photoVisible}
+                      alt={currentMemberAuth.name}
+                      className="w-10 h-10 rounded-full border border-emerald-300 bg-white shrink-0"
+                    />
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                         <span className="truncate">{currentMemberAuth.name}</span>

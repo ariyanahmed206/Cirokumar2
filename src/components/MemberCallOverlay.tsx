@@ -16,8 +16,8 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { MemberAudioCallSession, MemberInboxPartner } from '../types';
-import { getInitials, toBnDigits } from '../utils/bengali';
-import { ResilientImage } from './ResilientImage';
+import { toBnDigits } from '../utils/bengali';
+import { MemberAvatar } from './MemberAvatar';
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -1168,17 +1168,12 @@ export function MemberCallOverlay() {
             className="fixed bottom-20 right-4 sm:right-6 z-50 w-[calc(100vw-2rem)] max-w-xs rounded-2xl border border-white/15 bg-slate-900/95 backdrop-blur-md text-white shadow-2xl p-3.5 space-y-3 no-print"
           >
             <div className="flex items-center gap-3">
-              {peerPhoto ? (
-                <ResilientImage
-                  src={peerPhoto}
-                  alt={peerName}
-                  className="w-11 h-11 rounded-full object-cover border-2 border-emerald-400 shrink-0"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-full bg-amber-700/80 text-white font-bold text-sm flex items-center justify-center border-2 border-amber-300/60 shrink-0">
-                  {getInitials(peerName)}
-                </div>
-              )}
+              <MemberAvatar
+                src={peerPhoto}
+                photoVisible={Boolean(peerPhoto)}
+                alt={peerName}
+                className="w-11 h-11 rounded-full border-2 border-emerald-400 bg-white shrink-0"
+              />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-bold truncate">{peerName}</p>
                 <p className="text-xs text-emerald-300 font-medium tabular-nums truncate">
@@ -1348,17 +1343,13 @@ export function MemberCallOverlay() {
                     <span className="absolute w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-white/15 animate-pulse" />
                   </>
                 ) : null}
-                {peerPhoto ? (
-                  <ResilientImage
-                    src={peerPhoto}
-                    alt={peerName}
-                    className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-full object-cover border-[3px] border-white/35 shadow-2xl bg-slate-900"
-                  />
-                ) : (
-                  <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-slate-900/90 text-white font-bold text-3xl flex items-center justify-center border-[3px] border-white/35 shadow-2xl">
-                    {getInitials(peerName)}
-                  </div>
-                )}
+                <MemberAvatar
+                  src={peerPhoto}
+                  photoVisible={Boolean(peerPhoto)}
+                  alt={peerName}
+                  className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-full border-[3px] border-white/35 shadow-2xl bg-white"
+                  logoClassName="bg-white p-2"
+                />
               </div>
 
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white drop-shadow-sm">

@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Check, CheckCircle2, Feather, Send, Share2, User } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { LetterDesignId } from '../types';
-import { getInitials, toBnDigits } from '../utils/bengali';
+import { toBnDigits } from '../utils/bengali';
 import { buildMemberLetterUrl } from '../utils/shareUrl';
-import { ResilientImage } from '../components/ResilientImage';
+import { MemberAvatar } from '../components/MemberAvatar';
 import { ShareModal } from '../components/ShareAndPreview';
 import { LETTER_DESIGNS, LetterPaperEditor } from '../components/LetterStationery';
 import { renderLetterCardOgDataUrl } from '../utils/letterImageRenderer';
@@ -213,17 +213,12 @@ export function WriteLetterPage({ memberRef, navigate }: WriteLetterPageProps) {
 
         {/* Recipient Identity Card */}
         <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5 flex items-center gap-3.5">
-          {recipient.photoVisible && recipient.photoUrl ? (
-            <ResilientImage
-              src={recipient.photoUrl}
-              alt={recipient.name}
-              className="w-14 h-14 rounded-full object-cover border-2 border-indigo-400/60 bg-slate-800 shrink-0"
-            />
-          ) : (
-            <div className="w-14 h-14 rounded-full bg-indigo-600/30 border border-indigo-400/40 text-indigo-200 font-bold text-lg flex items-center justify-center shrink-0">
-              {getInitials(recipient.name)}
-            </div>
-          )}
+          <MemberAvatar
+            src={recipient.photoUrl}
+            photoVisible={recipient.photoVisible}
+            alt={recipient.name}
+            className="w-14 h-14 rounded-full border-2 border-indigo-400/60 bg-white shrink-0"
+          />
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-xs font-medium text-indigo-300">চিরকুমার চিঠি · গোপন ও খোলা বার্তা</p>
             <h1 className="text-lg sm:text-xl font-bold text-white truncate">

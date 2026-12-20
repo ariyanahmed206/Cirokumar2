@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, MessageCircle, Send, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { LiveChatMessage, LiveChatThread } from '../types';
-import { getInitials, toBnDigits } from '../utils/bengali';
+import { toBnDigits } from '../utils/bengali';
+import { MemberAvatar } from './MemberAvatar';
 import { ResilientImage } from './ResilientImage';
 import {
   LiveChatImageLightbox,
@@ -386,17 +387,12 @@ export function LiveChatWidget() {
           {/* Logged-in Member Identity Strip */}
           {currentMemberAuth ? (
             <div className="px-3.5 py-2 bg-emerald-50 border-b border-emerald-200 flex items-center gap-2.5 shrink-0">
-              {currentMemberAuth.photoUrl ? (
-                <ResilientImage
-                  src={currentMemberAuth.photoUrl}
-                  alt={currentMemberAuth.name}
-                  className="w-8 h-8 rounded-full object-cover border border-emerald-300 shrink-0"
-                />
-              ) : (
-                <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center border border-emerald-300 shrink-0">
-                  {getInitials(currentMemberAuth.name)}
-                </div>
-              )}
+              <MemberAvatar
+                src={currentMemberAuth.photoUrl}
+                photoVisible={currentMemberAuth.photoVisible}
+                alt={currentMemberAuth.name}
+                className="w-8 h-8 rounded-full border border-emerald-300 bg-white shrink-0"
+              />
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1">
                   <span>{currentMemberAuth.name}</span>

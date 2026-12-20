@@ -59,6 +59,7 @@ import {
   MemberLetter,
 } from '../types';
 import { ResilientImage } from '../components/ResilientImage';
+import { MemberAvatar } from '../components/MemberAvatar';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ShareModal } from '../components/ShareAndPreview';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
@@ -1903,17 +1904,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
           <div className="bg-blue-700 text-white p-6 sm:p-7 flex flex-wrap items-center justify-between gap-5">
             <div className="flex items-center gap-4 min-w-0">
-              {member.photoVisible && member.photoUrl ? (
-                <ResilientImage
-                  src={member.photoUrl}
-                  alt={member.name}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-white bg-white shrink-0"
-                />
-              ) : (
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white text-blue-700 font-bold text-2xl flex items-center justify-center shrink-0">
-                  {getInitials(member.name)}
-                </div>
-              )}
+              <MemberAvatar
+                src={member.photoUrl}
+                photoVisible={member.photoVisible}
+                alt={member.name}
+                className="w-16 h-16 sm:w-20 sm:h-20 rounded-full border-2 border-white bg-white shrink-0"
+              />
               <div className="min-w-0 space-y-1">
                 <p className="text-xs font-semibold text-blue-100">সদস্য ড্যাশবোর্ড</p>
                 <h1 className="text-xl sm:text-2xl font-bold truncate">{member.name}</h1>
@@ -2226,17 +2222,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                   className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-blue-50 hover:border-blue-300 text-left transition-colors cursor-pointer"
                                 >
                                   <div className="relative shrink-0">
-                                    {candidate.photoVisible && candidate.photoUrl ? (
-                                      <ResilientImage
-                                        src={candidate.photoUrl}
-                                        alt={candidate.name}
-                                        className="w-9 h-9 rounded-full object-cover border border-slate-200"
-                                      />
-                                    ) : (
-                                      <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center">
-                                        {getInitials(candidate.name)}
-                                      </div>
-                                    )}
+                                    <MemberAvatar
+                                      src={candidate.photoUrl}
+                                      photoVisible={candidate.photoVisible}
+                                      alt={candidate.name}
+                                      className="w-9 h-9 rounded-full border border-slate-200 bg-white"
+                                    />
                                     {liveOnline ? (
                                       <span
                                         className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
@@ -2360,17 +2351,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                   className="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-blue-50/60 transition-colors cursor-pointer"
                                 >
                                   <div className="relative shrink-0">
-                                    {mergedPartner.photoVisible && mergedPartner.photoUrl ? (
-                                      <ResilientImage
-                                        src={mergedPartner.photoUrl}
-                                        alt={mergedPartner.name}
-                                        className="w-12 h-12 rounded-full object-cover border border-slate-200"
-                                      />
-                                    ) : (
-                                      <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-700 font-bold text-sm flex items-center justify-center">
-                                        {getInitials(mergedPartner.name)}
-                                      </div>
-                                    )}
+                                    <MemberAvatar
+                                      src={mergedPartner.photoUrl}
+                                      photoVisible={mergedPartner.photoVisible}
+                                      alt={mergedPartner.name}
+                                      className="w-12 h-12 rounded-full border border-slate-200 bg-white"
+                                    />
                                     {presence.isOnline ? (
                                       <span
                                         className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white"
@@ -2546,17 +2532,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                 className="w-full px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 hover:bg-amber-50/40 transition-colors cursor-pointer"
                               >
                                 <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                                  {t.partner.photoVisible && t.partner.photoUrl ? (
-                                    <ResilientImage
-                                      src={t.partner.photoUrl}
-                                      alt={t.partner.name}
-                                      className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
-                                    />
-                                  ) : (
-                                    <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-800 font-bold text-sm flex items-center justify-center shrink-0">
-                                      {getInitials(t.partner.name)}
-                                    </div>
-                                  )}
+                                  <MemberAvatar
+                                    src={t.partner.photoUrl}
+                                    photoVisible={t.partner.photoVisible}
+                                    alt={t.partner.name}
+                                    className="w-12 h-12 rounded-full border border-slate-200 bg-white shrink-0"
+                                  />
                                   <div className="min-w-0 flex-1 space-y-0.5">
                                     <div className="flex flex-wrap items-center gap-2">
                                       <p className="text-sm font-bold text-slate-900 truncate">
@@ -2721,17 +2702,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                             >
                               {!isMine ? (
                                 <div className="flex items-center gap-1.5 mb-1 px-1">
-                                  {msg.fromPhotoUrl ? (
-                                    <ResilientImage
-                                      src={msg.fromPhotoUrl}
-                                      alt={msg.fromName}
-                                      className="w-5 h-5 rounded-full object-cover border border-slate-200"
-                                    />
-                                  ) : (
-                                    <span className="w-5 h-5 rounded-full bg-indigo-100 text-indigo-700 text-[9px] font-bold flex items-center justify-center">
-                                      {getInitials(msg.fromName)}
-                                    </span>
-                                  )}
+                                  <MemberAvatar
+                                    src={msg.fromPhotoUrl}
+                                    photoVisible={Boolean(msg.fromPhotoUrl)}
+                                    alt={msg.fromName}
+                                    className="w-5 h-5 rounded-full border border-slate-200 bg-white"
+                                  />
                                   <span className="text-[11px] font-semibold text-slate-600">
                                     {msg.fromName}
                                   </span>
@@ -2940,17 +2916,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                           return (
                             <>
                               <div className="relative shrink-0">
-                                {mergedPartner.photoVisible && mergedPartner.photoUrl ? (
-                                  <ResilientImage
-                                    src={mergedPartner.photoUrl}
-                                    alt={mergedPartner.name}
-                                    className="w-10 h-10 rounded-full object-cover border border-slate-200"
-                                  />
-                                ) : (
-                                  <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center">
-                                    {getInitials(mergedPartner.name)}
-                                  </div>
-                                )}
+                                <MemberAvatar
+                                  src={mergedPartner.photoUrl}
+                                  photoVisible={mergedPartner.photoVisible}
+                                  alt={mergedPartner.name}
+                                  className="w-10 h-10 rounded-full border border-slate-200 bg-white"
+                                />
                                 {presence.isOnline ? (
                                   <span
                                     className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
@@ -3479,17 +3450,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                           className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors cursor-pointer"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            {rm.photoVisible && rm.photoUrl ? (
-                              <ResilientImage
-                                src={rm.photoUrl}
-                                alt={rm.name}
-                                className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
-                              />
-                            ) : (
-                              <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center shrink-0">
-                                {getInitials(rm.name)}
-                              </div>
-                            )}
+                            <MemberAvatar
+                              src={rm.photoUrl}
+                              photoVisible={rm.photoVisible}
+                              alt={rm.name}
+                              className="w-10 h-10 rounded-full border border-slate-200 bg-white shrink-0"
+                            />
                             <div className="min-w-0">
                               <p className="text-sm font-bold text-slate-900 truncate">{rm.name}</p>
                               <p className="text-xs text-slate-500 truncate tabular-nums">
@@ -4140,17 +4106,13 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                 </p>
               </div>
 
-              {member.photoVisible && member.photoUrl ? (
-                <ResilientImage
-                  src={member.photoUrl}
-                  alt={member.name}
-                  className="w-20 h-20 rounded-full object-cover border-2 border-white bg-white shrink-0"
-                />
-              ) : (
-                <div className="w-20 h-20 rounded-full bg-white text-blue-700 font-bold text-2xl border-2 border-white flex items-center justify-center shrink-0">
-                  {getInitials(member.name)}
-                </div>
-              )}
+              <MemberAvatar
+                src={member.photoUrl}
+                photoVisible={member.photoVisible}
+                alt={member.name}
+                className="w-20 h-20 rounded-full border-2 border-white bg-white shrink-0"
+                logoClassName="bg-white p-1"
+              />
             </div>
 
             <div className="p-6 space-y-6">
@@ -4285,17 +4247,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
             <form onSubmit={handleEditSubmit} className="space-y-4">
               {/* Photo Editor */}
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-wrap items-center gap-4">
-                {previewPhotoSrc ? (
-                  <ResilientImage
-                    src={previewPhotoSrc}
-                    alt={member.name}
-                    className="w-16 h-16 rounded-full object-cover border border-slate-300 bg-white shrink-0"
-                  />
-                ) : (
-                  <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-xl flex items-center justify-center shrink-0">
-                    {getInitials(eName || member.name)}
-                  </div>
-                )}
+                <MemberAvatar
+                  src={previewPhotoSrc}
+                  photoVisible={Boolean(previewPhotoSrc)}
+                  alt={member.name}
+                  className="w-16 h-16 rounded-full border border-slate-300 bg-white shrink-0"
+                />
 
                 <div className="flex-1 min-w-[200px] space-y-2">
                   <input
@@ -4613,17 +4570,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                             }
                             className="accent-indigo-600 w-4 h-4 shrink-0"
                           />
-                          {m.photoVisible && m.photoUrl ? (
-                            <ResilientImage
-                              src={m.photoUrl}
-                              alt={m.name}
-                              className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold text-[11px] flex items-center justify-center shrink-0">
-                              {getInitials(m.name)}
-                            </div>
-                          )}
+                          <MemberAvatar
+                            src={m.photoUrl}
+                            photoVisible={m.photoVisible}
+                            alt={m.name}
+                            className="w-8 h-8 rounded-full border border-slate-200 bg-white shrink-0"
+                          />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-bold text-slate-900 truncate">{m.name}</p>
                             <p className="text-[11px] text-slate-500 truncate tabular-nums">
@@ -4795,17 +4747,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                     <div key={gm.id} className="px-3 py-2.5 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="relative shrink-0">
-                          {gm.photoVisible && gm.photoUrl ? (
-                            <ResilientImage
-                              src={gm.photoUrl}
-                              alt={gm.name}
-                              className="w-9 h-9 rounded-full object-cover border border-slate-200"
-                            />
-                          ) : (
-                            <div className="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center">
-                              {getInitials(gm.name)}
-                            </div>
-                          )}
+                          <MemberAvatar
+                            src={gm.photoUrl}
+                            photoVisible={gm.photoVisible}
+                            alt={gm.name}
+                            className="w-9 h-9 rounded-full border border-slate-200 bg-white"
+                          />
                           {presence.isOnline ? (
                             <span
                               className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"

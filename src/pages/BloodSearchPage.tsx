@@ -19,9 +19,9 @@ import {
   parseMemberLocation,
 } from '../data/bdLocations';
 import { BLOOD_GROUPS, Member } from '../types';
-import { getInitials, toBnDigits } from '../utils/bengali';
+import { toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
-import { ResilientImage } from '../components/ResilientImage';
+import { MemberAvatar } from '../components/MemberAvatar';
 
 interface BloodSearchPageProps {
   navigate: (path: string) => void;
@@ -413,17 +413,12 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                       className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4 hover:border-red-300 transition-colors"
                     >
                       <div className="flex items-start gap-3.5">
-                        {member.photoVisible && member.photoUrl ? (
-                          <ResilientImage
-                            src={member.photoUrl}
-                            alt={member.name}
-                            className="w-14 h-14 rounded-full object-cover border border-slate-200 bg-slate-50 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-14 h-14 rounded-full bg-blue-50 text-blue-700 font-bold text-lg flex items-center justify-center shrink-0">
-                            {getInitials(member.name)}
-                          </div>
-                        )}
+                        <MemberAvatar
+                          src={member.photoUrl}
+                          photoVisible={member.photoVisible}
+                          alt={member.name}
+                          className="w-14 h-14 rounded-full border border-slate-200 bg-white shrink-0"
+                        />
 
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-start justify-between gap-2">
@@ -535,17 +530,12 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
 
                 {/* Confirmed Member Card Summary */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex items-center gap-4">
-                  {confirmedMember.photoVisible && confirmedMember.photoUrl ? (
-                    <ResilientImage
-                      src={confirmedMember.photoUrl}
-                      alt={confirmedMember.name}
-                      className="w-16 h-16 rounded-full object-cover border border-slate-200 bg-white shrink-0"
-                    />
-                  ) : (
-                    <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-xl flex items-center justify-center shrink-0">
-                      {getInitials(confirmedMember.name)}
-                    </div>
-                  )}
+                  <MemberAvatar
+                    src={confirmedMember.photoUrl}
+                    photoVisible={confirmedMember.photoVisible}
+                    alt={confirmedMember.name}
+                    className="w-16 h-16 rounded-full border border-slate-200 bg-white shrink-0"
+                  />
                   <div className="min-w-0 space-y-1 text-xs sm:text-sm">
                     <h2 className="text-base font-bold text-slate-900">{confirmedMember.name}</h2>
                     <p className="text-slate-600 tabular-nums">
@@ -665,17 +655,12 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                           className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-blue-300 transition-colors"
                         >
                           <div className="flex items-start gap-3.5 min-w-0">
-                            {m.photoVisible && m.photoUrl ? (
-                              <ResilientImage
-                                src={m.photoUrl}
-                                alt={m.name}
-                                className="w-16 h-16 rounded-full object-cover border border-slate-200 bg-white shrink-0"
-                              />
-                            ) : (
-                              <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-lg flex items-center justify-center shrink-0">
-                                {getInitials(m.name)}
-                              </div>
-                            )}
+                            <MemberAvatar
+                              src={m.photoUrl}
+                              photoVisible={m.photoVisible}
+                              alt={m.name}
+                              className="w-16 h-16 rounded-full border border-slate-200 bg-white shrink-0"
+                            />
 
                             <div className="min-w-0 space-y-1 text-xs">
                               <div className="flex flex-wrap items-center gap-2">
@@ -745,17 +730,12 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex items-start gap-3.5">
-              {candidateMember.photoVisible && candidateMember.photoUrl ? (
-                <ResilientImage
-                  src={candidateMember.photoUrl}
-                  alt={candidateMember.name}
-                  className="w-16 h-16 rounded-full object-cover border border-slate-200 bg-white shrink-0"
-                />
-              ) : (
-                <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-lg flex items-center justify-center shrink-0">
-                  {getInitials(candidateMember.name)}
-                </div>
-              )}
+              <MemberAvatar
+                src={candidateMember.photoUrl}
+                photoVisible={candidateMember.photoVisible}
+                alt={candidateMember.name}
+                className="w-16 h-16 rounded-full border border-slate-200 bg-white shrink-0"
+              />
               <div className="min-w-0 space-y-1 text-xs">
                 <p className="text-sm font-bold text-slate-900">{candidateMember.name}</p>
                 <p className="text-slate-600 tabular-nums">সদস্য নং: {candidateMember.memberNo}</p>

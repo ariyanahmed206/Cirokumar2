@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Member } from '../types';
 import { useStore } from '../context/StoreContext';
+import { ASSETS } from '../data/seed';
 import { getInitials, readImageFile } from '../utils/bengali';
 import { buildShareUrl } from '../utils/shareUrl';
 import {
@@ -151,6 +152,9 @@ export function DigitalIdCardModal({
   const [zoom, setZoom] = useState(1.0);
   const [showAdjust, setShowAdjust] = useState(true);
 
+  const [defaultLogoImg, setDefaultLogoImg] = useState<HTMLImageElement | null>(null);
+  const logoSourceUrl = state.settings.logoUrl || ASSETS.crest;
+
   // Load blank photocard template & HindSiliguri-Regular.ttf font (instant if prewarmed)
   useEffect(() => {
     let active = true;
@@ -170,6 +174,32 @@ export function DigitalIdCardModal({
       active = false;
     };
   }, [templateImg]);
+
+  // Preload official Chirokumar logo for cards where member has no uploaded photo
+  useEffect(() => {
+    let active = true;
+    const loadLogo = (url: string, allowFallback: boolean) => {
+      const img = new Image();
+      if (/^https?:\/\//i.test(url)) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        if (active) setDefaultLogoImg(img);
+      };
+      img.onerror = () => {
+        if (allowFallback && url !== ASSETS.crest) {
+          loadLogo(ASSETS.crest, false);
+        } else if (active) {
+          setDefaultLogoImg(null);
+        }
+      };
+      img.src = url;
+    };
+    loadLogo(logoSourceUrl, true);
+    return () => {
+      active = false;
+    };
+  }, [logoSourceUrl]);
 
   // Close on Escape
   useEffect(() => {
@@ -401,6 +431,22 @@ export function DigitalIdCardModal({
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(targetPhotoImg, sx, sy, sw, sh, PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
+      } else if (defaultLogoImg) {
+        const iw = defaultLogoImg.naturalWidth || defaultLogoImg.width || 1;
+        const ih = defaultLogoImg.naturalHeight || defaultLogoImg.height || 1;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(PHOTO_X, PHOTO_Y, PHOTO_W, PHOTO_H);
+        const pad = 28;
+        const maxW = PHOTO_W - pad * 2;
+        const maxH = PHOTO_H - pad * 2;
+        const scale = Math.min(maxW / iw, maxH / ih);
+        const drawW = iw * scale;
+        const drawH = ih * scale;
+        const drawX = PHOTO_X + (PHOTO_W - drawW) / 2;
+        const drawY = PHOTO_Y + (PHOTO_H - drawH) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(defaultLogoImg, drawX, drawY, drawW, drawH);
       } else {
         const grad = ctx.createRadialGradient(
           PHOTO_X + PHOTO_W / 2,
@@ -514,7 +560,7 @@ export function DigitalIdCardModal({
       ctx.restore();
       ctx.restore();
     },
-    [templateImg, member.name, activeCommittee, cx, cy, zoom],
+    [templateImg, defaultLogoImg, member.name, activeCommittee, cx, cy, zoom],
   );
 
   // Render crisp 960x960 photocard on canvas without blocking main thread on PNG encoding

@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import { Award, Gift, Search, ShieldCheck, Trophy, UserCheck, Users, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
-import { ResilientImage } from '../components/ResilientImage';
-import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
+import { MemberAvatar } from '../components/MemberAvatar';
+import { formatBnDate, toBnDigits } from '../utils/bengali';
 
 interface ReferralRankingPageProps {
   navigate: (path: string) => void;
@@ -180,17 +180,12 @@ export function ReferralRankingPage({ navigate }: ReferralRankingPageProps) {
                   }`}
                 >
                   <div className="relative shrink-0">
-                    {entry.member.photoVisible && entry.member.photoUrl ? (
-                      <ResilientImage
-                        src={entry.member.photoUrl}
-                        alt={entry.member.name}
-                        className="w-12 h-12 rounded-full object-cover border border-slate-200 bg-white"
-                      />
-                    ) : (
-                      <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-700 font-bold text-sm flex items-center justify-center">
-                        {getInitials(entry.member.name)}
-                      </div>
-                    )}
+                    <MemberAvatar
+                      src={entry.member.photoUrl}
+                      photoVisible={entry.member.photoVisible}
+                      alt={entry.member.name}
+                      className="w-12 h-12 rounded-full border border-slate-200 bg-white"
+                    />
                     <span
                       className={`absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums border border-white ${
                         isFirst
@@ -299,17 +294,12 @@ export function ReferralRankingPage({ navigate }: ReferralRankingPageProps) {
                           #{toBnDigits(entry.rank)}
                         </span>
 
-                        {entry.member.photoVisible && entry.member.photoUrl ? (
-                          <ResilientImage
-                            src={entry.member.photoUrl}
-                            alt={entry.member.name}
-                            className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
-                            {getInitials(entry.member.name)}
-                          </div>
-                        )}
+                        <MemberAvatar
+                          src={entry.member.photoUrl}
+                          photoVisible={entry.member.photoVisible}
+                          alt={entry.member.name}
+                          className="w-10 h-10 rounded-full border border-slate-200 bg-white shrink-0"
+                        />
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 min-w-0">
@@ -367,9 +357,12 @@ export function ReferralRankingPage({ navigate }: ReferralRankingPageProps) {
                               onClick={() => navigate(`/member/${rm.username || rm.id}`)}
                               className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 bg-white hover:border-blue-300 text-left cursor-pointer"
                             >
-                              <div className="w-8 h-8 rounded-full bg-emerald-50 text-emerald-700 font-bold text-xs flex items-center justify-center shrink-0">
-                                {getInitials(rm.name)}
-                              </div>
+                              <MemberAvatar
+                                src={rm.photoUrl}
+                                photoVisible={rm.photoVisible}
+                                alt={rm.name}
+                                className="w-8 h-8 rounded-full border border-slate-200 bg-white shrink-0"
+                              />
                               <div className="min-w-0 flex-1">
                                 <p className="text-xs font-bold text-slate-900 truncate">
                                   {rm.name}

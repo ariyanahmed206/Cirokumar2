@@ -56,6 +56,7 @@ import {
   normalizeMemberNoInput,
 } from '../utils/memberDuplicate';
 import { ResilientImage } from '../components/ResilientImage';
+import { MemberAvatar } from '../components/MemberAvatar';
 import { AdminCommitteeManager } from '../components/AdminCommitteeManager';
 import { AdminActivityLog, SchemaMigrationNotice } from '../components/AdminActivityLog';
 import { HeroSlideshowManager } from '../components/HeroSlideshowManager';
@@ -715,17 +716,12 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
         />
       </div>
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 flex flex-wrap items-center gap-4">
-        {mPhotoUrl ? (
-          <ResilientImage
-            src={mPhotoUrl}
-            alt={mName || 'সদস্যের ছবি'}
-            className="w-16 h-16 rounded-full object-cover border border-slate-300 bg-slate-100 shrink-0"
-          />
-        ) : (
-          <div className="w-16 h-16 rounded-full bg-blue-100 text-blue-700 font-bold text-xl flex items-center justify-center shrink-0">
-            {getInitials(mName || 'স')}
-          </div>
-        )}
+        <MemberAvatar
+          src={mPhotoUrl}
+          photoVisible={Boolean(mPhotoUrl)}
+          alt={mName || 'সদস্যের ছবি'}
+          className="w-16 h-16 rounded-full border border-slate-300 bg-white shrink-0"
+        />
         <div className="flex-1 min-w-[200px] space-y-2">
           <input
             ref={memberPhotoRef}
@@ -1499,17 +1495,12 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                       </td>
                                       <td className="py-3 pr-3 font-medium text-slate-900">
                                         <div className="flex items-center gap-2.5 min-w-0">
-                                          {m.photoUrl ? (
-                                            <ResilientImage
-                                              src={m.photoUrl}
-                                              alt={m.name}
-                                              className="w-8 h-8 rounded-full object-cover border border-slate-200 bg-slate-100 shrink-0"
-                                            />
-                                          ) : (
-                                            <span className="w-8 h-8 rounded-full bg-blue-50 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0">
-                                              {getInitials(m.name)}
-                                            </span>
-                                          )}
+                                          <MemberAvatar
+                                            src={m.photoUrl}
+                                            photoVisible={Boolean(m.photoUrl)}
+                                            alt={m.name}
+                                            className="w-8 h-8 rounded-full border border-slate-200 bg-white shrink-0"
+                                          />
                                           <div className="min-w-0 space-y-0.5">
                                             <div className="flex flex-wrap items-center gap-1.5">
                                               <span className="truncate">{m.name}</span>

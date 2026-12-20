@@ -2,9 +2,9 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Download } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
-import { getInitials, toBnDigits } from '../utils/bengali';
+import { toBnDigits } from '../utils/bengali';
 import { preloadPhotocardAssets } from '../utils/photocardCache';
-import { ResilientImage } from '../components/ResilientImage';
+import { MemberAvatar } from '../components/MemberAvatar';
 
 const DigitalIdCardModal = lazy(() =>
   import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
@@ -218,17 +218,12 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                       canOpenProfile ? 'hover:border-blue-300 cursor-pointer transition-colors' : ''
                     }`}
                   >
-                    {displayPhoto ? (
-                      <ResilientImage
-                        src={displayPhoto}
-                        alt={displayName}
-                        className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-14 h-14 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold text-lg flex items-center justify-center shrink-0">
-                        {getInitials(displayName || 'স')}
-                      </div>
-                    )}
+                    <MemberAvatar
+                      src={displayPhoto}
+                      photoVisible={Boolean(displayPhoto)}
+                      alt={displayName}
+                      className="w-14 h-14 rounded-lg border border-slate-200 bg-white shrink-0"
+                    />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="text-xs font-semibold text-blue-700">{assignment.role}</p>
                       <h3 className="text-base font-bold text-slate-900 truncate">
