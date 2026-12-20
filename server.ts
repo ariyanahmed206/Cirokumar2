@@ -8,6 +8,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as webPush from 'web-push';
 import nodemailer from 'nodemailer';
+import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   type BootstrapDeltaResponse,
@@ -928,16 +929,16 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 2_000 : 15_000;
-const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 60_000 : 120_000;
-const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 5_000 : 30_000;
-const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 60_000 : 180_000;
-const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 20_000 : 120_000;
-const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
-const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 120_000;
-const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
-const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 180_000;
-const POLLS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
+const BOOTSTRAP_CACHE_TTL_MS = 0;
+const BOOTSTRAP_STALE_TTL_MS = 0;
+const MEDIA_MANIFEST_TTL_MS = 0;
+const MEDIA_MANIFEST_STALE_TTL_MS = 0;
+const SITE_EXTRAS_CACHE_TTL_MS = 0;
+const SITE_EXTRAS_STALE_TTL_MS = 0;
+const CONTENT_VIEWS_CACHE_TTL_MS = 0;
+const CONTENT_VIEWS_STALE_TTL_MS = 0;
+const POLLS_CACHE_TTL_MS = 0;
+const POLLS_STALE_TTL_MS = 0;
 const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
@@ -1038,18 +1039,113 @@ function parseAndCacheRawMedia(
   return null;
 }
 
-function serveBinaryEntry(
+type MediaSizeVariant = 'thumb' | 'card' | 'hero' | 'full';
+
+function parseMediaSizeVariant(raw: unknown): MediaSizeVariant {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (val === 'thumb' || val === 'card' || val === 'hero' || val === 'full') return val;
+  return 'full';
+}
+
+function parseDownloadFlag(raw: unknown): boolean {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return val === '1' || val === 'true' || val === 'yes';
+}
+
+const VARIANT_SPEC: Record<Exclude<MediaSizeVariant, 'full'>, { maxDim: number; quality: number }> = {
+  thumb: { maxDim: 360, quality: 72 },
+  card: { maxDim: 720, quality: 78 },
+  hero: { maxDim: 1280, quality: 78 },
+};
+
+const MAX_VARIANT_CACHE_BYTES = 24 * 1024 * 1024;
+const mediaVariantCache = new Map<string, { buf: Buffer; contentType: string; bytes: number }>();
+let mediaVariantCacheBytes = 0;
+
+function putVariantCache(key: string, val: { buf: Buffer; contentType: string; bytes: number }) {
+  if (val.bytes > 2 * 1024 * 1024) return;
+  const prev = mediaVariantCache.get(key);
+  if (prev) {
+    mediaVariantCacheBytes -= prev.bytes;
+    mediaVariantCache.delete(key);
+  }
+  while (mediaVariantCacheBytes + val.bytes > MAX_VARIANT_CACHE_BYTES && mediaVariantCache.size > 0) {
+    const oldestKey = mediaVariantCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = mediaVariantCache.get(oldestKey);
+    if (oldest) mediaVariantCacheBytes -= oldest.bytes;
+    mediaVariantCache.delete(oldestKey);
+  }
+  mediaVariantCache.set(key, val);
+  mediaVariantCacheBytes += val.bytes;
+}
+
+async function generateMediaVariantBuffer(
+  entry: BinaryMediaEntry,
+  size: Exclude<MediaSizeVariant, 'full'>,
+  cacheKey?: string,
+): Promise<{ buf: Buffer; contentType: string } | null> {
+  if (!entry.buf || !entry.contentType) return null;
+  const lowerCt = entry.contentType.toLowerCase();
+  // Keep animated GIFs and vector SVGs untouched so quality & animation are preserved
+  if (lowerCt === 'image/gif' || lowerCt === 'image/svg+xml') {
+    return { buf: entry.buf, contentType: entry.contentType };
+  }
+  const hash = entry.hash || shortMediaHash(entry.buf.toString('base64').slice(0, 200));
+  const vKey = `${cacheKey || 'anon'}:${hash}:${size}`;
+  const hit = mediaVariantCache.get(vKey);
+  if (hit) {
+    // LRU touch
+    mediaVariantCache.delete(vKey);
+    mediaVariantCache.set(vKey, hit);
+    return { buf: hit.buf, contentType: hit.contentType };
+  }
+  const spec = VARIANT_SPEC[size];
+  try {
+    const resized = await sharp(entry.buf)
+      .rotate()
+      .resize({
+        width: spec.maxDim,
+        height: spec.maxDim,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .webp({ quality: spec.quality, effort: 3 })
+      .toBuffer();
+    if (resized.length > 0 && resized.length < entry.buf.length) {
+      putVariantCache(vKey, { buf: resized, contentType: 'image/webp', bytes: resized.length });
+      return { buf: resized, contentType: 'image/webp' };
+    }
+  } catch (err) {
+    console.warn('sharp variant resize failed, serving original:', (err as Error)?.message);
+  }
+  return { buf: entry.buf, contentType: entry.contentType };
+}
+
+function guessExtFromContentType(ct: string | undefined): string {
+  const lower = (ct || '').toLowerCase();
+  if (lower.includes('png')) return 'png';
+  if (lower.includes('webp')) return 'webp';
+  if (lower.includes('gif')) return 'gif';
+  if (lower.includes('svg')) return 'svg';
+  return 'jpg';
+}
+
+async function serveBinaryEntry(
   res: Response,
   entry: BinaryMediaEntry,
   hasVersionQuery: boolean,
   verifiedVersionMatch = false,
-): boolean {
-  const isImmutable = !entry.isHiddenMember && hasVersionQuery && verifiedVersionMatch;
+  options?: { size?: MediaSizeVariant; download?: boolean; cacheKey?: string; downloadName?: string },
+): Promise<boolean> {
+  const wantsDownload = Boolean(options?.download);
+  const requestedSize: MediaSizeVariant = wantsDownload ? 'full' : options?.size || 'full';
+  const isImmutable = !entry.isHiddenMember && hasVersionQuery && verifiedVersionMatch && !wantsDownload;
   const cacheControl = entry.isHiddenMember
     ? 'private, no-store'
     : isImmutable
       ? 'public, max-age=31536000, s-maxage=86400, immutable'
-      : 'public, max-age=0, must-revalidate';
+      : 'no-store, no-cache, must-revalidate, proxy-revalidate';
   if (!entry.isHiddenMember) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
@@ -1058,7 +1154,27 @@ function serveBinaryEntry(
     res.setHeader('X-CKSB-Media-Hash', entry.hash);
   }
   if (entry.buf && entry.contentType) {
+    if (wantsDownload) {
+      const ext = guessExtFromContentType(entry.contentType);
+      const safeBase = (options?.downloadName || 'photo').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 60) || 'photo';
+      res.setHeader('Content-Disposition', `attachment; filename="${safeBase}.${ext}"`);
+      res.setHeader('Content-Type', entry.contentType);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(entry.buf);
+      return true;
+    }
+    if (requestedSize !== 'full') {
+      const variant = await generateMediaVariantBuffer(entry, requestedSize, options?.cacheKey);
+      if (variant) {
+        res.setHeader('Content-Type', variant.contentType);
+        res.setHeader('X-CKSB-Media-Variant', requestedSize);
+        res.setHeader('Cache-Control', cacheControl);
+        res.send(variant.buf);
+        return true;
+      }
+    }
     res.setHeader('Content-Type', entry.contentType);
+    res.setHeader('X-CKSB-Media-Variant', 'full');
     res.setHeader('Cache-Control', cacheControl);
     res.send(entry.buf);
     return true;
@@ -1071,11 +1187,57 @@ function serveBinaryEntry(
   return false;
 }
 
+let currentSyncRev = `${Date.now().toString(36)}-0`;
+let lastSyncRevFetchAt = 0;
+
+function persistSyncRevision(rev: string): void {
+  if (!supabase) return;
+  void (async () => {
+    try {
+      await supabase.from('moderator_activities').upsert({
+        id: 'sys_sync_rev_v1',
+        actor_username: 'system',
+        action: 'update',
+        entity_type: 'site_config_extra',
+        entity_id: 'sync_rev',
+        summary: 'Sync Revision',
+        after_data: { rev, updatedAt: Date.now() },
+      });
+    } catch {
+      // Ignore background revision write failures
+    }
+  })();
+}
+
+async function readSharedSyncRevision(): Promise<string> {
+  if (!supabase) return currentSyncRev;
+  const now = Date.now();
+  // On non-serverless single server, local revision is authoritative; on serverless always check DB
+  if (!IS_SERVERLESS && now - lastSyncRevFetchAt < 10_000) {
+    return currentSyncRev;
+  }
+  try {
+    const { data } = await supabase
+      .from('moderator_activities')
+      .select('after_data')
+      .eq('id', 'sys_sync_rev_v1')
+      .maybeSingle();
+    const dbRev = (data?.after_data as { rev?: unknown } | null)?.rev;
+    if (typeof dbRev === 'string' && dbRev.trim()) {
+      currentSyncRev = dbRev.trim();
+      lastSyncRevFetchAt = now;
+    }
+  } catch {
+    // fallback to current memory revision
+  }
+  return currentSyncRev;
+}
+
 const liveEventClients = new Set<Response>();
 
 function broadcastLiveUpdate() {
   if (liveEventClients.size === 0) return;
-  const payload = `event: update\ndata: ${JSON.stringify({ epoch: cacheEpoch, ts: Date.now() })}\n\n`;
+  const payload = `event: update\ndata: ${JSON.stringify({ epoch: cacheEpoch, rev: currentSyncRev, ts: Date.now() })}\n\n`;
   for (const client of Array.from(liveEventClients)) {
     try {
       client.write(payload);
@@ -1087,6 +1249,8 @@ function broadcastLiveUpdate() {
 
 function invalidateBootstrapCache() {
   cacheEpoch += 1;
+  currentSyncRev = `${Date.now().toString(36)}-${cacheEpoch}`;
+  lastSyncRevFetchAt = Date.now();
   publicBootstrapCache = null;
   publicBootstrapInFlight = null;
   publicBootstrapBgRefreshing = false;
@@ -1102,6 +1266,9 @@ function invalidateBootstrapCache() {
   publicMemberCache.clear();
   binaryMediaCache.clear();
   binaryCacheBytes = 0;
+  mediaVariantCache.clear();
+  mediaVariantCacheBytes = 0;
+  persistSyncRevision(currentSyncRev);
   broadcastLiveUpdate();
 }
 
@@ -1139,8 +1306,9 @@ function sendCompressedJson(
   res.setHeader('Cache-Control', cacheControl);
 
   const acceptEnc = String(req.headers['accept-encoding'] || '').toLowerCase();
+  const isNoStore = cacheControl.toLowerCase().includes('no-store');
   if (precomputed) {
-    if (precomputed.etag) {
+    if (!isNoStore && precomputed.etag) {
       res.setHeader('ETag', precomputed.etag);
       const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
       if (ifNoneMatch && ifNoneMatch === precomputed.etag) {
@@ -1183,6 +1351,49 @@ function sendCompressedJson(
   res.send(jsonString);
 }
 
+async function fetchCollectionMediaRowsSafely(
+  table: 'events' | 'notices' | 'news',
+  cols: string,
+  limit: number,
+): Promise<{ rows: Record<string, any>[]; error: any | null }> {
+  const primary = await supabase!.from(table).select(cols).limit(limit);
+  if (!primary.error) {
+    return { rows: primary.data || [], error: null };
+  }
+  if (isMissingSchemaError(primary.error)) {
+    return { rows: [], error: primary.error };
+  }
+
+  console.warn(`Media manifest bulk query failed for ${table}, falling back to batches:`, primary.error.code, primary.error.message);
+  const idRes = await supabase!.from(table).select('id').limit(limit);
+  if (idRes.error || !Array.isArray(idRes.data)) {
+    console.error(`Media manifest ID query failed for ${table}:`, idRes.error?.code, idRes.error?.message);
+    return { rows: [], error: idRes.error || primary.error };
+  }
+
+  const ids = idRes.data.map((r: any) => String(r.id)).filter(Boolean);
+  const collected: Record<string, any>[] = [];
+  const BATCH_SIZE = 3;
+  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+    const slice = ids.slice(i, i + BATCH_SIZE);
+    const batchRes = await supabase!.from(table).select(cols).in('id', slice);
+    if (!batchRes.error && Array.isArray(batchRes.data)) {
+      collected.push(...batchRes.data);
+      continue;
+    }
+    // Retry rows individually if a single combined batch still exceeds timeout
+    for (const rowId of slice) {
+      const singleRes = await supabase!.from(table).select(cols).eq('id', rowId).maybeSingle();
+      if (!singleRes.error && singleRes.data) {
+        collected.push(singleRes.data);
+      } else if (singleRes.error) {
+        console.warn(`Media manifest row query failed for ${table}/${rowId}:`, singleRes.error.code, singleRes.error.message);
+      }
+    }
+  }
+  return { rows: collected, error: null };
+}
+
 async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestCacheEntry | null> {
   if (!supabase) return null;
   mediaWarmupPromise = (async () => {
@@ -1191,52 +1402,75 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
       const ntCols = noticesMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
       const nwCols = newsMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
 
+      // Fast metadata-only query for members (avoids downloading 10–40MB of base64 photos and hitting Postgres 8s statement_timeout)
       const [membersRes, eventsPrimaryRes, noticesPrimaryRes, newsPrimaryRes, settingsRes] =
         await Promise.all([
-          supabase!.from('members').select('id, photo_url, photo_visible').limit(2000),
-          supabase!.from('events').select(evCols).limit(200),
+          supabase!
+            .from('members')
+            .select('id, photo_visible')
+            .not('photo_url', 'is', null)
+            .neq('photo_url', '')
+            .limit(2000),
+          fetchCollectionMediaRowsSafely('events', evCols, 200),
           noticesMediaMode === 'minimal'
-            ? Promise.resolve({ data: [], error: null })
-            : supabase!.from('notices').select(ntCols).limit(300),
+            ? Promise.resolve({ rows: [], error: null })
+            : fetchCollectionMediaRowsSafely('notices', ntCols, 300),
           newsMediaMode === 'none'
-            ? Promise.resolve({ data: [], error: null })
-            : supabase!.from('news').select(nwCols).limit(200),
+            ? Promise.resolve({ rows: [], error: null })
+            : fetchCollectionMediaRowsSafely('news', nwCols, 200),
           supabase!.from('site_settings').select('logo_url, hero_images').eq('id', 1).maybeSingle(),
         ]);
+
+      let memberMetaRows: Record<string, any>[] = [];
+      if (membersRes.error) {
+        console.warn('Media manifest member metadata query failed, trying id+photo_visible fallback:', membersRes.error.code, membersRes.error.message);
+        const fbMembers = await supabase!
+          .from('members')
+          .select('id, photo_visible')
+          .not('photo_url', 'is', null)
+          .limit(2000);
+        if (fbMembers.error) {
+          console.error('Media manifest member fallback failed:', fbMembers.error.code, fbMembers.error.message);
+        } else {
+          memberMetaRows = fbMembers.data || [];
+        }
+      } else {
+        memberMetaRows = membersRes.data || [];
+      }
 
       let eventsRows: Record<string, any>[] = [];
       if (eventsPrimaryRes.error && isMissingSchemaError(eventsPrimaryRes.error)) {
         eventsMediaMode = 'no_images';
-        const fb = await supabase!.from('events').select('id, image_url').limit(200);
-        eventsRows = fb.data || [];
+        const fb = await fetchCollectionMediaRowsSafely('events', 'id, image_url', 200);
+        eventsRows = fb.rows;
       } else {
-        eventsRows = eventsPrimaryRes.data || [];
+        eventsRows = eventsPrimaryRes.rows;
       }
 
       let noticesRows: Record<string, any>[] = [];
       if (noticesPrimaryRes.error && isMissingSchemaError(noticesPrimaryRes.error)) {
         noticesMediaMode = 'no_images';
-        const fb = await supabase!.from('notices').select('id, image_url').limit(300);
+        const fb = await fetchCollectionMediaRowsSafely('notices', 'id, image_url', 300);
         if (!fb.error) {
-          noticesRows = fb.data || [];
+          noticesRows = fb.rows;
         } else if (isMissingSchemaError(fb.error)) {
           noticesMediaMode = 'minimal';
         }
       } else {
-        noticesRows = noticesPrimaryRes.data || [];
+        noticesRows = noticesPrimaryRes.rows;
       }
 
       let newsRows: Record<string, any>[] = [];
       if (newsPrimaryRes.error && isMissingSchemaError(newsPrimaryRes.error)) {
         newsMediaMode = 'no_images';
-        const fb = await supabase!.from('news').select('id, image_url').limit(200);
+        const fb = await fetchCollectionMediaRowsSafely('news', 'id, image_url', 200);
         if (!fb.error) {
-          newsRows = fb.data || [];
+          newsRows = fb.rows;
         } else if (isMissingSchemaError(fb.error)) {
           newsMediaMode = 'none';
         }
       } else if (!newsPrimaryRes.error) {
-        newsRows = newsPrimaryRes.data || [];
+        newsRows = newsPrimaryRes.rows;
       }
 
       if (cacheEpoch !== startEpoch) {
@@ -1247,22 +1481,14 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
       const staffMembers: Record<string, string> = {};
       const hiddenMemberIds = new Set<string>();
 
-      for (const r of membersRes.data || []) {
+      for (const r of memberMetaRows) {
         const id = String(r.id);
         const isHidden = !Boolean(r.photo_visible);
         if (isHidden) hiddenMemberIds.add(id);
-        const rawPhoto = typeof r.photo_url === 'string' ? r.photo_url.trim() : '';
-        if (!rawPhoto) continue;
-        parseAndCacheRawMedia(`member:${id}`, rawPhoto, { isHiddenMember: isHidden });
-        const ref = toMediaRef(rawPhoto, `/api/media/member/${encodeURIComponent(id)}`);
-        if (!ref) continue;
-        staffMembers[id] = isHidden
-          ? ref.includes('?')
-            ? `${ref}&priv=1`
-            : `${ref}?priv=1`
-          : ref;
+        const baseRef = `/api/media/member/${encodeURIComponent(id)}`;
+        staffMembers[id] = isHidden ? `${baseRef}?priv=1` : baseRef;
         if (!isHidden) {
-          publicMembers[id] = ref;
+          publicMembers[id] = baseRef;
         }
       }
 
@@ -1899,9 +2125,9 @@ async function fetchFreshBootstrapPayload(options: {
         ? mediaManifestCache
         : null;
     const mediaPending = !warmManifest;
-    if (mediaPending) {
+    if (mediaPending && MEDIA_MANIFEST_TTL_MS > 0) {
       void warmMediaManifestCache().catch(() => undefined);
-    } else if (warmManifest.freshUntil <= nowMedia && !mediaBgRefreshing && !mediaWarmupPromise) {
+    } else if (warmManifest && warmManifest.freshUntil <= nowMedia && !mediaBgRefreshing && !mediaWarmupPromise) {
       mediaBgRefreshing = true;
       void runMediaManifestQuery(cacheEpoch).catch(() => undefined);
     }
@@ -2230,8 +2456,8 @@ app.get('/api/bootstrap', async (req, res) => {
     req,
     res,
     result.payload,
-    result.isStaff ? 'private, no-store' : 'private, max-age=0, must-revalidate',
-    result.cacheEntry,
+    'no-store, no-cache, must-revalidate, proxy-revalidate',
+    undefined,
     'Cookie, Authorization, Accept-Encoding',
   );
 });
@@ -2420,6 +2646,13 @@ app.post('/api/bootstrap-delta', async (req, res) => {
   );
 });
 
+// Lightweight cross-instance sync revision endpoint (powers fast live updates on all devices & browsers)
+app.get('/api/sync-version', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const rev = await readSharedSyncRevision();
+  res.json({ ok: true, rev, epoch: cacheEpoch, ts: Date.now() });
+});
+
 // Real-time Server-Sent Events stream for instant live updates across open browsers
 app.get('/api/live-events', (req, res) => {
   if (IS_SERVERLESS) {
@@ -2431,7 +2664,7 @@ app.get('/api/live-events', (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
-  res.write(`event: ready\ndata: ${JSON.stringify({ epoch: cacheEpoch, ts: Date.now() })}\n\n`);
+  res.write(`event: ready\ndata: ${JSON.stringify({ epoch: cacheEpoch, rev: currentSyncRev, ts: Date.now() })}\n\n`);
   liveEventClients.add(res);
 
   const pingTimer = setInterval(() => {
@@ -2455,7 +2688,10 @@ app.get('/api/media-manifest', async (req, res) => {
     res.json({ configured: false });
     return;
   }
-  const staffSession = await resolveStaffSession(req);
+  const [staffSession, syncRev] = await Promise.all([
+    resolveStaffSession(req),
+    readSharedSyncRevision(),
+  ]);
   const isStaff = Boolean(staffSession);
 
   const entry = await warmMediaManifestCache();
@@ -2468,16 +2704,17 @@ app.get('/api/media-manifest', async (req, res) => {
     sendCompressedJson(
       req,
       res,
-      entry.publicManifest,
-      'private, no-cache, must-revalidate',
-      entry,
+      { ...entry.publicManifest, syncRev },
+      'no-store, no-cache, must-revalidate, proxy-revalidate',
+      undefined,
       'Cookie, Authorization, Accept-Encoding',
     );
     return;
   }
 
-  const staffManifest: MediaManifestPayload = {
+  const staffManifest: MediaManifestPayload & { syncRev: string } = {
     ...entry.publicManifest,
+    syncRev,
     members: {
       ...entry.publicManifest.members,
       ...entry.staffMembers,
@@ -2493,13 +2730,14 @@ app.get('/api/media-manifest', async (req, res) => {
   );
 });
 
-// Binary Cacheable Media Endpoints (served from Node RAM first, DB on miss)
-function sendBinaryMedia(
+// Binary Media Endpoints (original full-res on demand / download + fast sharp WebP preview variants)
+async function sendBinaryMedia(
   res: Response,
   rawImageUrl: string | null | undefined,
   hasVersionQuery: boolean,
   cacheKey?: string,
   isHiddenMember = false,
+  options?: { size?: MediaSizeVariant; download?: boolean; downloadName?: string },
 ) {
   const entry: BinaryMediaEntry | null = cacheKey
     ? parseAndCacheRawMedia(cacheKey, rawImageUrl, { isHiddenMember })
@@ -2523,7 +2761,16 @@ function sendBinaryMedia(
         return null;
       })();
 
-  if (entry && serveBinaryEntry(res, entry, hasVersionQuery, Boolean(hasVersionQuery && entry.hash))) {
+  if (
+    entry &&
+    (await serveBinaryEntry(
+      res,
+      entry,
+      hasVersionQuery,
+      Boolean(hasVersionQuery && entry.hash),
+      { ...options, cacheKey },
+    ))
+  ) {
     return;
   }
   res.status(404).end();
@@ -2534,8 +2781,10 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
   const cacheKey = `member:${id}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
   const hasV = Boolean(vParam);
-  const cached = getBinaryCache(cacheKey);
-  if (cached && (!vParam || (cached.hash && cached.hash === vParam))) {
+  const size = parseMediaSizeVariant(req.query.size);
+  const download = parseDownloadFlag(req.query.download);
+  const cached = hasV ? getBinaryCache(cacheKey) : null;
+  if (cached && cached.hash && cached.hash === vParam) {
     if (cached.isHiddenMember) {
       const staff = await resolveStaffSession(req);
       if (!staff) {
@@ -2543,8 +2792,16 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
         return;
       }
     }
-    const verifiedMatch = Boolean(vParam && cached.hash && cached.hash === vParam);
-    if (serveBinaryEntry(res, cached, hasV, verifiedMatch)) return;
+    if (
+      await serveBinaryEntry(res, cached, true, true, {
+        size,
+        download,
+        cacheKey,
+        downloadName: `member_${id}`,
+      })
+    ) {
+      return;
+    }
   }
 
   const { data } = await supabase!
@@ -2565,7 +2822,16 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
     }
   }
   const freshEntry = parseAndCacheRawMedia(cacheKey, data.photo_url, { isHiddenMember: isHidden });
-  if (freshEntry && serveBinaryEntry(res, freshEntry, hasV, Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam))) {
+  if (
+    freshEntry &&
+    (await serveBinaryEntry(
+      res,
+      freshEntry,
+      hasV,
+      Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam),
+      { size, download, cacheKey, downloadName: `member_${id}` },
+    ))
+  ) {
     return;
   }
   res.status(404).end();
@@ -2612,10 +2878,20 @@ app.get('/api/media/committee-member/:committeeId/:memberId', requireSupabase, a
   const cacheKey = `comm-member:${committeeId}:${memberId}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
   const hasV = Boolean(vParam);
-  const cached = getBinaryCache(cacheKey);
-  if (cached && (!vParam || (cached.hash && cached.hash === vParam))) {
-    const verifiedMatch = Boolean(vParam && cached.hash && cached.hash === vParam);
-    if (serveBinaryEntry(res, cached, hasV, verifiedMatch)) return;
+  const size = parseMediaSizeVariant(req.query.size);
+  const download = parseDownloadFlag(req.query.download);
+  const cached = hasV ? getBinaryCache(cacheKey) : null;
+  if (cached && cached.hash && cached.hash === vParam) {
+    if (
+      await serveBinaryEntry(res, cached, true, true, {
+        size,
+        download,
+        cacheKey,
+        downloadName: `committee_${memberId}`,
+      })
+    ) {
+      return;
+    }
   }
 
   const { data: com } = await supabase!
@@ -2636,12 +2912,13 @@ app.get('/api/media/committee-member/:committeeId/:memberId', requireSupabase, a
   const freshEntry = parseAndCacheRawMedia(cacheKey, rawPhoto);
   if (
     freshEntry &&
-    serveBinaryEntry(
+    (await serveBinaryEntry(
       res,
       freshEntry,
       hasV,
       Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam),
-    )
+      { size, download, cacheKey, downloadName: `committee_${memberId}` },
+    ))
   ) {
     return;
   }
@@ -2657,9 +2934,20 @@ app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
   const cacheKey = `hero:${idx}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
   const hasV = Boolean(vParam);
-  const cached = getBinaryCache(cacheKey);
-  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
-    if (serveBinaryEntry(res, cached, hasV)) return;
+  const size = parseMediaSizeVariant(req.query.size);
+  const download = parseDownloadFlag(req.query.download);
+  const cached = hasV ? getBinaryCache(cacheKey) : null;
+  if (cached && cached.hash && cached.hash === vParam) {
+    if (
+      await serveBinaryEntry(res, cached, true, true, {
+        size,
+        download,
+        cacheKey,
+        downloadName: `hero_${idx + 1}`,
+      })
+    ) {
+      return;
+    }
   }
 
   const { data } = await supabase!
@@ -2668,16 +2956,31 @@ app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
     .eq('id', 1)
     .maybeSingle();
   const list = Array.isArray(data?.hero_images) ? data.hero_images : [];
-  sendBinaryMedia(res, list[idx], hasV, cacheKey);
+  await sendBinaryMedia(res, list[idx], hasV, cacheKey, false, {
+    size,
+    download,
+    downloadName: `hero_${idx + 1}`,
+  });
 });
 
 app.get('/api/media/logo', requireSupabase, async (req, res) => {
   const cacheKey = 'logo';
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
   const hasV = Boolean(vParam);
-  const cached = getBinaryCache(cacheKey);
-  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
-    if (serveBinaryEntry(res, cached, hasV)) return;
+  const size = parseMediaSizeVariant(req.query.size);
+  const download = parseDownloadFlag(req.query.download);
+  const cached = hasV ? getBinaryCache(cacheKey) : null;
+  if (cached && cached.hash && cached.hash === vParam) {
+    if (
+      await serveBinaryEntry(res, cached, true, true, {
+        size,
+        download,
+        cacheKey,
+        downloadName: 'logo',
+      })
+    ) {
+      return;
+    }
   }
 
   const { data } = await supabase!
@@ -2685,7 +2988,11 @@ app.get('/api/media/logo', requireSupabase, async (req, res) => {
     .select('logo_url')
     .eq('id', 1)
     .maybeSingle();
-  sendBinaryMedia(res, data?.logo_url, hasV, cacheKey);
+  await sendBinaryMedia(res, data?.logo_url, hasV, cacheKey, false, {
+    size,
+    download,
+    downloadName: 'logo',
+  });
 });
 
 app.get('/api/media/:type/:id/:idx', requireSupabase, async (req, res) => {
@@ -2701,9 +3008,20 @@ app.get('/api/media/:type/:id/:idx', requireSupabase, async (req, res) => {
   const cacheKey = `${type}:${id}:${idx}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
   const hasV = Boolean(vParam);
-  const cached = getBinaryCache(cacheKey);
-  if (cached && (!vParam || !cached.hash || cached.hash === vParam)) {
-    if (serveBinaryEntry(res, cached, hasV)) return;
+  const size = parseMediaSizeVariant(req.query.size);
+  const download = parseDownloadFlag(req.query.download);
+  const cached = hasV ? getBinaryCache(cacheKey) : null;
+  if (cached && cached.hash && cached.hash === vParam) {
+    if (
+      await serveBinaryEntry(res, cached, true, true, {
+        size,
+        download,
+        cacheKey,
+        downloadName: `${type}_${id}_${idx + 1}`,
+      })
+    ) {
+      return;
+    }
   }
 
   let { data, error } = await supabase!
@@ -2719,7 +3037,11 @@ app.get('/api/media/:type/:id/:idx', requireSupabase, async (req, res) => {
     return;
   }
   const media = decodeRowImages(data);
-  sendBinaryMedia(res, media.images?.[idx], hasV, cacheKey);
+  await sendBinaryMedia(res, media.images?.[idx], hasV, cacheKey, false, {
+    size,
+    download,
+    downloadName: `${type}_${id}_${idx + 1}`,
+  });
 });
 
 function normalizePhoneForMatch(raw: unknown): string {
@@ -7346,12 +7668,13 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
   const idCardKey = `idcard:member:${memberId}`;
   const memberKey = `member:${memberId}`;
 
-  const cachedCard = getBinaryCache(idCardKey);
+  const cachedCard = hasV ? getBinaryCache(idCardKey) : null;
   if (
     cachedCard &&
     cachedCard.buf &&
     cachedCard.contentType &&
-    (!vParam || (cachedCard.hash && cachedCard.hash === vParam))
+    cachedCard.hash &&
+    cachedCard.hash === vParam
   ) {
     if (cachedCard.isHiddenMember) {
       const staff = await resolveStaffSession(req);
@@ -7360,12 +7683,11 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
         return;
       }
     }
-    const verifiedMatch = Boolean(vParam && cachedCard.hash && cachedCard.hash === vParam);
-    if (serveBinaryEntry(res, cachedCard, hasV, verifiedMatch)) return;
+    if (await serveBinaryEntry(res, cachedCard, true, true)) return;
   }
 
-  let entry = getBinaryCache(memberKey);
-  const entryMatchesVersion = Boolean(entry && (!vParam || (entry.hash && entry.hash === vParam)));
+  let entry = hasV ? getBinaryCache(memberKey) : null;
+  const entryMatchesVersion = Boolean(entry && entry.hash && entry.hash === vParam);
   let isHidden = Boolean(entryMatchesVersion ? entry?.isHiddenMember : false);
   let rawPhotoUrl = entryMatchesVersion ? entry?.externalUrl || '' : '';
 
@@ -7379,7 +7701,7 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
     }
     if (entry.buf && entry.contentType) {
       const verifiedMatch = Boolean(vParam && entry.hash && entry.hash === vParam);
-      if (serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
+      if (await serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
     }
   } else {
     const { data: mem } = await supabase!
@@ -7403,7 +7725,7 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
     entry = parseAndCacheRawMedia(memberKey, rawPhotoUrl, { isHiddenMember: isHidden }) || undefined;
     if (entry && entry.buf && entry.contentType) {
       const verifiedMatch = Boolean(vParam && entry.hash && entry.hash === vParam);
-      if (serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
+      if (await serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
     }
   }
 
@@ -7419,7 +7741,7 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
   }
   putBinaryCache(idCardKey, fetched.entry);
   const verifiedMatch = Boolean(vParam && fetched.entry.hash && fetched.entry.hash === vParam);
-  serveBinaryEntry(res, fetched.entry, hasV, verifiedMatch);
+  await serveBinaryEntry(res, fetched.entry, hasV, verifiedMatch);
 });
 
 app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res) => {
@@ -12437,53 +12759,12 @@ app.get('/api/public/member/:id', async (req, res) => {
 
   const normalizedLookup = id.toLowerCase();
   const normalizedNoAt = normalizedLookup.replace(/^@+/, '');
-  const now = Date.now();
-
-  // Fast Path 1: Serve directly from warm bootstrap RAM cache (< 1ms, zero DB query)
-  if (publicBootstrapCache && publicBootstrapCache.staleUntil > now) {
-    const bootMembers = Array.isArray(publicBootstrapCache.body?.data?.members)
-      ? (publicBootstrapCache.body.data.members as Record<string, any>[])
-      : [];
-    const hit = bootMembers.find(
-      (m) =>
-        m.id === id ||
-        String(m.memberNo || '').toLowerCase() === normalizedLookup ||
-        (m.username && String(m.username).toLowerCase() === normalizedNoAt),
-    );
-    if (hit) {
-      if (publicBootstrapCache.freshUntil <= now) {
-        triggerBackgroundPublicBootstrapRefresh();
-      }
-      sendCompressedJson(
-        req,
-        res,
-        { ok: true, member: hit },
-        'public, max-age=15, stale-while-revalidate=120',
-      );
-      return;
-    }
-  }
-
-  // Fast Path 2: Per-member RAM SWR cache
-  const cacheKey = normalizedNoAt || normalizedLookup;
-  const cachedMember = publicMemberCache.get(cacheKey);
-  if (cachedMember && cachedMember.staleUntil > now) {
-    sendCompressedJson(
-      req,
-      res,
-      cachedMember.payload,
-      'public, max-age=15, stale-while-revalidate=120',
-      cachedMember,
-    );
-    return;
-  }
-
   let [{ data, error }, extras] = await Promise.all([
     findMemberRowByIdOrNo(
       id,
       'id, member_no, name, age, profession, area, blood_group, education, phone, email, hobbies, about, photo_url, photo_visible, joined_at',
     ),
-    loadSiteExtras(),
+    loadSiteExtras(true),
   ]);
   if (error && isMissingSchemaError(error)) {
     ({ data, error } = await findMemberRowByIdOrNo(
@@ -12504,26 +12785,11 @@ app.get('/api/public/member/:id', async (req, res) => {
     extras.memberUsernames,
     extras.memberReferrals,
   );
-  const responsePayload = { ok: true, member: mappedMember };
-  const encoded = buildPrecomputedPayload(responsePayload);
-  const freshEntry = {
-    payload: responsePayload,
-    ...encoded,
-    freshUntil: Date.now() + 30_000,
-    staleUntil: Date.now() + 300_000,
-  };
-  if (publicMemberCache.size > 250) {
-    const oldestKey = publicMemberCache.keys().next().value;
-    if (oldestKey) publicMemberCache.delete(oldestKey);
-  }
-  publicMemberCache.set(cacheKey, freshEntry);
-
   sendCompressedJson(
     req,
     res,
-    responsePayload,
-    'public, max-age=15, stale-while-revalidate=120',
-    freshEntry,
+    { ok: true, member: mappedMember },
+    'no-store, no-cache, must-revalidate, proxy-revalidate',
   );
 });
 

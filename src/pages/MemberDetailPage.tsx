@@ -16,12 +16,11 @@ import {
 import { useStore } from '../context/StoreContext';
 import { formatBnDate, getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from '../components/ResilientImage';
+import { AttachmentPreviewModal } from '../components/ShareAndPreview';
 import { buildShareUrl } from '../utils/shareUrl';
 import {
   fetchWithAdaptiveTimeout,
   getNetworkQuality,
-  readCachedJsonFallback,
-  writeCachedJsonFallback,
 } from '../utils/networkAdaptive';
 
 interface MemberDetailPageProps {
@@ -40,6 +39,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
   const [usernameEditing, setUsernameEditing] = useState(false);
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [photoPreviewOpen, setPhotoPreviewOpen] = useState(false);
 
   const normalizedLookup = memberId.trim().toLowerCase();
   const normalizedLookupNoAt = normalizedLookup.replace(/^@+/, '');
@@ -66,44 +66,26 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     }
     let cancelled = false;
     setLoadingFallback(true);
-    const endpoint = `/api/public/member/${encodeURIComponent(memberId)}`;
+    const endpoint = `/api/public/member/${encodeURIComponent(memberId)}?t=${Date.now()}`;
     const quality = getNetworkQuality();
 
-    void readCachedJsonFallback<{ ok?: boolean; member?: (typeof state.members)[number] }>(
-      endpoint,
-    ).then((cached) => {
-      if (!cancelled && cached?.ok && cached.member) {
-        setFallbackMember(cached.member);
-        setLoadingFallback(false);
-      }
-    });
-
-    const slowFallbackTimer =
-      quality !== 'fast'
-        ? window.setTimeout(() => {
-            if (!cancelled) setLoadingFallback(false);
-          }, 500)
-        : undefined;
-
     void fetchWithAdaptiveTimeout(endpoint, {
-      cache: quality === 'fast' ? 'no-cache' : 'default',
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
       timeoutMs: quality === 'fast' ? 12_000 : 25_000,
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => {
         if (!cancelled && body?.ok && body.member) {
           setFallbackMember(body.member);
-          void writeCachedJsonFallback(endpoint, body);
         }
       })
       .catch(() => undefined)
       .finally(() => {
-        if (slowFallbackTimer !== undefined) window.clearTimeout(slowFallbackTimer);
         if (!cancelled) setLoadingFallback(false);
       });
     return () => {
       cancelled = true;
-      if (slowFallbackTimer !== undefined) window.clearTimeout(slowFallbackTimer);
     };
   }, [memberId, stateMember]);
 
@@ -291,11 +273,19 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
             </div>
 
             {member.photoVisible && member.photoUrl ? (
-              <ResilientImage
-                src={member.photoUrl}
-                alt={member.name}
-                className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border-3 border-white bg-white shrink-0 shadow-sm"
-              />
+              <button
+                type="button"
+                onClick={() => setPhotoPreviewOpen(true)}
+                title="অরিজিনাল ছবি বড় করে দেখুন ও ডাউনলোড করুন"
+                className="rounded-full shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-white/80"
+              >
+                <ResilientImage
+                  src={member.photoUrl}
+                  previewSize="thumb"
+                  alt={member.name}
+                  className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border-3 border-white bg-white shadow-sm hover:opacity-95 transition-opacity"
+                />
+              </button>
             ) : (
               <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white text-blue-700 font-bold text-3xl border-3 border-white flex items-center justify-center shrink-0">
                 {getInitials(member.name)}
@@ -421,6 +411,14 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
           </div>
         </div>
       </div>
+      {member.photoVisible && member.photoUrl ? (
+        <AttachmentPreviewModal
+          isOpen={photoPreviewOpen}
+          onClose={() => setPhotoPreviewOpen(false)}
+          title={`${member.name} (${member.memberNo})`}
+          imageUrl={member.photoUrl}
+        />
+      ) : null}
     </section>
   );
 }

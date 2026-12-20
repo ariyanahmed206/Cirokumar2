@@ -128,40 +128,15 @@ export default defineConfig(({ command }) => {
             },
             {
               urlPattern: /^\/api\/public\/.*/i,
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'cksb-public-api-v1',
-                networkTimeoutSeconds: 1.5,
-                expiration: {maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 14},
-                cacheableResponse: {statuses: [200]},
-              },
+              handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1).*[?&]v=/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'cksb-media-cache-v3',
-                expiration: {maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30},
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-            {
-              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)/i,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'cksb-media-cache-v3',
-                expiration: {maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 7},
-                cacheableResponse: {statuses: [0, 200]},
-              },
+              urlPattern: /^\/api\/(?:media|id-card\/photo)\/.*/i,
+              handler: 'NetworkOnly',
             },
             {
               urlPattern: /^\/(src\/assets|assets)\/.*\.(png|jpe?g|webp|gif|svg)$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'cksb-static-media-v1',
-                expiration: {maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30},
-                cacheableResponse: {statuses: [0, 200]},
-              },
+              handler: 'NetworkOnly',
             },
             {
               urlPattern: /^\/fonts\/.*\.(ttf|woff2?)$/i,
@@ -174,12 +149,7 @@ export default defineConfig(({ command }) => {
             },
             {
               urlPattern: /^https:\/\/.*\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'cksb-ext-images-v1',
-                expiration: {maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 30},
-                cacheableResponse: {statuses: [0, 200]},
-              },
+              handler: 'NetworkOnly',
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

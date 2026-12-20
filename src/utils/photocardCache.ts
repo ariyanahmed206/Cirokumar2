@@ -140,56 +140,19 @@ async function pruneOldMemberCardEntries(cache: Cache, freshUrl: string): Promis
 
 async function fetchImageFromCacheOrNetwork(
   url: string,
-  cacheName: string,
-  allowStore: boolean,
+  _cacheName: string,
+  _allowStore: boolean,
 ): Promise<CachedDecodedImage | null> {
   purgeLegacyMediaCache();
-  const expectedHash = url.startsWith('/api/id-card/photo/') ? extractQueryVersion(url) : '';
-  let cache: Cache | null = null;
-  if (typeof caches !== 'undefined') {
-    cache = await caches.open(cacheName).catch(() => null);
-    if (cache) {
-      const hit = await cache.match(url).catch(() => undefined);
-      if (hit && hit.ok) {
-        const hitHash = (hit.headers.get('x-cksb-media-hash') || '').trim();
-        if (expectedHash && hitHash && hitHash !== expectedHash) {
-          void cache.delete(url).catch(() => undefined);
-        } else {
-          const ct = (hit.headers.get('content-type') || '').toLowerCase();
-          if (!ct || ct.startsWith('image/')) {
-            const blob = await hit.blob();
-            if (blob.size > 0) {
-              const objectUrl = URL.createObjectURL(blob);
-              try {
-                const img = await loadHtmlImage(objectUrl, false);
-                return { img, objectUrl };
-              } catch {
-                URL.revokeObjectURL(objectUrl);
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
   const res = await fetch(url, {
     credentials: 'same-origin',
-    cache: allowStore && !url.startsWith('/api/id-card/photo/') ? 'force-cache' : 'no-cache',
+    cache: 'no-store',
+    headers: { 'Cache-Control': 'no-cache' },
   });
   if (!res.ok) return null;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (ct && !ct.startsWith('image/')) return null;
 
-  const resHash = (res.headers.get('x-cksb-media-hash') || '').trim();
-  const hashValid = !expectedHash || !resHash || resHash === expectedHash;
-
-  if (allowStore && cache && hashValid) {
-    void cache.put(url, res.clone()).catch(() => undefined);
-    if (url.startsWith('/api/id-card/photo/')) {
-      void pruneOldMemberCardEntries(cache, url);
-    }
-  }
   const blob = await res.blob();
   if (blob.size === 0) return null;
   const objectUrl = URL.createObjectURL(blob);

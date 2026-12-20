@@ -84,9 +84,7 @@ export function useLiveChatMediaComposer(onError: (msg: string) => void) {
       if (!file) return;
       setProcessingImage(true);
       const res = await readImageFile(file, {
-        maxDim: 1080,
-        quality: 0.78,
-        targetBytes: 150_000,
+        preserveOriginal: true,
       });
       setProcessingImage(false);
       if (!res.ok) {

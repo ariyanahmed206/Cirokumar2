@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ResilientImage } from './ResilientImage';
-import { toBnDigits, triggerImageDownload } from '../utils/bengali';
+import { toBnDigits, toMediaOriginalUrl, triggerImageDownload } from '../utils/bengali';
 
 interface ShareModalProps {
   isOpen: boolean;
@@ -408,6 +408,7 @@ export function ImageGalleryViewer({
             >
               <ResilientImage
                 src={src}
+                previewSize="thumb"
                 alt={`${title} থাম্বনেইল ${toBnDigits(idx + 1)}`}
                 className="w-full h-full object-cover"
               />
@@ -527,11 +528,12 @@ export function AttachmentPreviewModal({
 
   const handleDownloadCurrent = () => {
     if (!currentImage) return;
+    const original = toMediaOriginalUrl(currentImage, true) || currentImage;
     if (onDownloadImage) {
-      onDownloadImage(currentImage, safeIdx);
+      onDownloadImage(original, safeIdx);
     } else {
       triggerImageDownload(
-        currentImage,
+        original,
         imageList.length > 1 ? `${title}-${safeIdx + 1}` : title,
       );
     }
@@ -609,7 +611,8 @@ export function AttachmentPreviewModal({
             <>
               <div className="relative flex items-center justify-center w-full flex-1 min-h-0">
                 <ResilientImage
-                  src={currentImage}
+                  src={toMediaOriginalUrl(currentImage)}
+                  previewSize="full"
                   alt={`${title} — ছবি ${toBnDigits(safeIdx + 1)}`}
                   fallbackLabel={title}
                   className="max-h-[62vh] w-auto max-w-full rounded-lg object-contain shadow-md bg-white"
@@ -653,6 +656,7 @@ export function AttachmentPreviewModal({
                     >
                       <ResilientImage
                         src={src}
+                        previewSize="thumb"
                         alt={`প্রিভিউ থাম্বনেইল ${toBnDigits(idx + 1)}`}
                         className="w-full h-full object-cover"
                       />
@@ -694,7 +698,7 @@ export function AttachmentPreviewModal({
                 onClick={() => {
                   imageList.forEach((src, i) => {
                     window.setTimeout(() => {
-                      triggerImageDownload(src, `${title}-${i + 1}`);
+                      triggerImageDownload(toMediaOriginalUrl(src, true) || src, `${title}-${i + 1}`);
                     }, i * 180);
                   });
                 }}

@@ -164,29 +164,6 @@ function scheduleIdle(cb: () => void, delayMs = 1000): number {
  * photocard images into CacheStorage & HTTP disk cache during background idle time so
  * every page and photocard opens instantaneously without slowing initial paint.
  */
-export function prewarmSiteMedia(state: StoreState): void {
-  if (typeof window === 'undefined') return;
-  if (getNetworkQuality() !== 'fast') {
-    return;
-  }
-
-  const warmed = loadWarmedUrls();
-  const pending = collectMediaUrls(state).filter((u) => !warmed.has(u));
-
-  const runId = ++activeRunId;
-  scheduleIdle(() => {
-    if (getNetworkQuality() !== 'fast') return;
-    preloadPhotocardAssets();
-    if (pending.length === 0) return;
-    void (async () => {
-      const cachesByName = new Map<string, Cache | null>();
-      const CONCURRENCY = 2;
-      for (let i = 0; i < pending.length; i += CONCURRENCY) {
-        if (runId !== activeRunId || getNetworkQuality() !== 'fast') return;
-        const batch = pending.slice(i, i + CONCURRENCY);
-        await Promise.all(batch.map((url) => warmSingleUrl(url, cachesByName)));
-        await new Promise((r) => window.setTimeout(r, 80));
-      }
-    })();
-  }, 1800);
+export function prewarmSiteMedia(_state: StoreState): void {
+  // Caching disabled: always load latest media directly from the network
 }

@@ -79,12 +79,7 @@ async function importWithRetry<T>(loader: () => Promise<T>): Promise<T> {
             const keys = await caches.keys().catch(() => []);
             await Promise.all(
               keys
-                .filter(
-                  (k) =>
-                    k !== 'cksb-fonts-v1' &&
-                    k !== 'cksb-media-cache-v3' &&
-                    k !== 'cksb-public-api-v1',
-                )
+                .filter((k) => k !== 'cksb-fonts-v1' && !k.startsWith('google-fonts-'))
                 .map((k) => caches.delete(k).catch(() => false)),
             );
           }

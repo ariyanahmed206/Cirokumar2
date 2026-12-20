@@ -175,6 +175,7 @@ const HeroSlideshow = memo(function HeroSlideshow({ slides }: { slides: string[]
           >
             <ResilientImage
               src={src}
+              previewSize="hero"
               alt={`চিরকুমার সংঘ বাংলাদেশ — ছবি ${toBnDigits(idx + 1)}`}
               fallbackLabel="চিরকুমার সংঘ বাংলাদেশ"
               priority={idx === 0}

@@ -43,16 +43,14 @@ export function HeroSlideshowManager() {
     const added: string[] = [];
     for (const file of files.slice(0, remaining)) {
       const res = await readImageFile(file, {
-        maxDim: 1400,
-        quality: 0.8,
-        targetBytes: 140_000,
+        preserveOriginal: true,
       });
       if (!res.ok) {
         showToast(res.error, 'error');
         continue;
       }
-      if (res.dataUrl.length > 880_000) {
-        showToast('একটি ছবি অনেক বড় হওয়ায় বাদ দেওয়া হয়েছে', 'error');
+      if (res.dataUrl.length > 4_100_000) {
+        showToast('একটি ছবি অনেক বড় হওয়ায় বাদ দেওয়া হয়েছে (সর্বোচ্চ ~৩ MB)', 'error');
       } else {
         added.push(res.dataUrl);
       }

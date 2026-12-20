@@ -47,16 +47,14 @@ export function MultiImagePicker({
 
     for (const file of files.slice(0, remainingSlots)) {
       const res = await readImageFile(file, {
-        maxDim: 1280,
-        quality: 0.8,
-        targetBytes: 115_000,
+        preserveOriginal: true,
       });
       if (!res.ok) {
         onError(res.error);
         continue;
       }
-      if (res.dataUrl.length > 980_000) {
-        onError('একটি ছবি অনেক বড় হওয়ায় বাদ দেওয়া হয়েছে');
+      if (res.dataUrl.length > 4_100_000) {
+        onError('একটি ছবি অনেক বড় হওয়ায় বাদ দেওয়া হয়েছে (সর্বোচ্চ ~৩ MB)');
         continue;
       }
       if (currentTotalLen + res.dataUrl.length > MAX_TOTAL_DATA_URL_LEN) {

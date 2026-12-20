@@ -79,33 +79,12 @@ export function isSlowOrOfflineNetwork(): boolean {
   return getNetworkQuality() !== 'fast';
 }
 
-export async function readCachedJsonFallback<T>(url: string): Promise<T | null> {
-  if (typeof window === 'undefined' || typeof caches === 'undefined') return null;
-  try {
-    const cache = await caches.open(API_CACHE_BUCKET);
-    const match = await cache.match(url);
-    if (!match) return null;
-    return (await match.json()) as T;
-  } catch {
-    return null;
-  }
+export async function readCachedJsonFallback<T>(_url: string): Promise<T | null> {
+  return null;
 }
 
-export async function writeCachedJsonFallback(url: string, data: unknown): Promise<void> {
-  if (typeof window === 'undefined' || typeof caches === 'undefined') return;
-  try {
-    const cache = await caches.open(API_CACHE_BUCKET);
-    const resp = new Response(JSON.stringify(data), {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'X-CKSB-Cached-At': String(Date.now()),
-      },
-    });
-    await cache.put(url, resp);
-  } catch {
-    // ignore storage quota errors gracefully
-  }
+export async function writeCachedJsonFallback(_url: string, _data: unknown): Promise<void> {
+  // Caching disabled: always serve fresh network data
 }
 
 export async function fetchWithAdaptiveTimeout(

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Shield } from 'lucide-react';
+import { type MediaPreviewSize, toMediaPreviewUrl } from '../utils/bengali';
 
 interface ResilientImageProps {
   src?: string;
@@ -8,6 +9,7 @@ interface ResilientImageProps {
   className?: string;
   fallbackLabel?: string;
   priority?: boolean;
+  previewSize?: MediaPreviewSize;
 }
 
 export function ResilientImage({
@@ -17,14 +19,17 @@ export function ResilientImage({
   className = '',
   fallbackLabel,
   priority = false,
+  previewSize = 'card',
 }: ResilientImageProps) {
-  const [activeSrc, setActiveSrc] = useState<string | undefined>(src || fallbackSrc);
+  const resolvedSrc = toMediaPreviewUrl(src, previewSize);
+  const resolvedFallback = toMediaPreviewUrl(fallbackSrc, previewSize);
+  const [activeSrc, setActiveSrc] = useState<string | undefined>(resolvedSrc || resolvedFallback);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    setActiveSrc(src || fallbackSrc);
+    setActiveSrc(resolvedSrc || resolvedFallback);
     setFailed(false);
-  }, [src, fallbackSrc]);
+  }, [resolvedSrc, resolvedFallback]);
 
   if (!activeSrc || failed) {
     return (
@@ -50,8 +55,8 @@ export function ResilientImage({
       fetchPriority={priority ? 'high' : undefined}
       referrerPolicy="no-referrer"
       onError={() => {
-        if (fallbackSrc && activeSrc !== fallbackSrc) {
-          setActiveSrc(fallbackSrc);
+        if (resolvedFallback && activeSrc !== resolvedFallback) {
+          setActiveSrc(resolvedFallback);
         } else {
           setFailed(true);
         }
@@ -68,6 +73,7 @@ interface FittedThumbnailProps {
   className?: string;
   imgClassName?: string;
   priority?: boolean;
+  previewSize?: MediaPreviewSize;
 }
 
 export function FittedThumbnail({
@@ -77,14 +83,16 @@ export function FittedThumbnail({
   className = '',
   imgClassName = '',
   priority = false,
+  previewSize = 'card',
 }: FittedThumbnailProps) {
+  const resolvedSrc = toMediaPreviewUrl(src, previewSize);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-  }, [src]);
+  }, [resolvedSrc]);
 
-  if (!src || failed) {
+  if (!resolvedSrc || failed) {
     return (
       <ResilientImage
         src={undefined}
@@ -100,7 +108,7 @@ export function FittedThumbnail({
       className={`relative w-full h-full overflow-hidden bg-gradient-to-br from-slate-100 via-slate-50 to-slate-200/80 flex items-center justify-center ${className}`}
     >
       <img
-        src={src}
+        src={resolvedSrc}
         alt={alt}
         loading={priority ? 'eager' : 'lazy'}
         decoding="async"

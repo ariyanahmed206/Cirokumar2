@@ -36,15 +36,17 @@ async function clearStalePwaCaches(): Promise<void> {
     await Promise.all(
       keys
         .filter((k) => {
-          // Keep large static font cache; purge precache & stale runtime asset caches
-          if (k === 'cksb-fonts-v1') return false;
+          // Keep static font caches only; purge all data, API, media, asset & SW runtime caches
+          if (k === 'cksb-fonts-v1' || k.startsWith('google-fonts-')) return false;
           return (
             k.startsWith('workbox-') ||
             k.startsWith('vite-') ||
             k.includes('precache') ||
-            k === 'cksb-static-media-v1' ||
-            k === 'cksb-media-cache-v1' ||
-            k === 'cksb-media-cache-v2'
+            k.startsWith('cksb-public-api') ||
+            k.startsWith('cksb-media-cache') ||
+            k.startsWith('cksb-ext-images') ||
+            k.startsWith('cksb-hashed-assets') ||
+            k.startsWith('cksb-static-media')
           );
         })
         .map((k) => caches.delete(k)),
@@ -132,6 +134,7 @@ export function initPwaAutoUpdater(): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
   if (import.meta.env.DEV) {
+    void clearStalePwaCaches();
     navigator.serviceWorker.getRegistrations().then((regs) => {
       regs.forEach((reg) => {
         void reg.unregister();
@@ -139,6 +142,8 @@ export function initPwaAutoUpdater(): void {
     });
     return;
   }
+
+  void clearStalePwaCaches();
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'prod';

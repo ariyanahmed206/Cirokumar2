@@ -89,200 +89,85 @@ function hydrateSnapshotToState(
   };
 }
 
+export async function clearAllClientDataCaches(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(FAST_MIRROR_KEY);
+    localStorage.removeItem(LEGACY_CACHE_KEY);
+    localStorage.removeItem(LEGACY_ETAG_KEY);
+    localStorage.removeItem('cksb_store_v1');
+    localStorage.removeItem('cksb_warmed_urls_v4');
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    if ('indexedDB' in window) {
+      window.indexedDB.deleteDatabase(IDB_NAME);
+    }
+  } catch {
+    // ignore indexedDB errors
+  }
+  try {
+    if (typeof caches !== 'undefined') {
+      const keys = await caches.keys().catch(() => []);
+      await Promise.all(
+        keys
+          .filter(
+            (k) =>
+              k.startsWith('cksb-public-api') ||
+              k.startsWith('cksb-media-cache') ||
+              k.startsWith('cksb-static-media') ||
+              k.startsWith('cksb-ext-images') ||
+              k.startsWith('cksb-hashed-assets') ||
+              k.startsWith('workbox-') ||
+              k.startsWith('vite-') ||
+              k.includes('precache'),
+          )
+          .map((k) => caches.delete(k).catch(() => false)),
+      );
+    }
+  } catch {
+    // ignore cache storage errors
+  }
+}
+
 export function loadFastMirrorSnapshot(
-  readIds: Set<string>,
-  rsvpIds: string[],
-  defaultSettings: SiteSettings,
-  defaultPayments: StoreState['payments'],
+  _readIds: Set<string>,
+  _rsvpIds: string[],
+  _defaultSettings: SiteSettings,
+  _defaultPayments: StoreState['payments'],
 ): {
   state: StoreState;
   hasAdmins: boolean;
   schemaPending: boolean;
   syncHashes?: SyncMetaHashes;
 } | null {
-  try {
-    const rawV2 = localStorage.getItem(FAST_MIRROR_KEY);
-    if (rawV2) {
-      const parsed = JSON.parse(rawV2) as PersistedCloudSnapshot;
-      if (parsed?.version === 2 && parsed?.data && Array.isArray(parsed.data.members)) {
-        return {
-          hasAdmins: Boolean(parsed.hasAdmins),
-          schemaPending: Boolean(parsed.schemaPending),
-          syncHashes: parsed.syncHashes,
-          state: hydrateSnapshotToState(
-            parsed,
-            readIds,
-            rsvpIds,
-            defaultSettings,
-            defaultPayments,
-          ),
-        };
-      }
-    }
-
-    // One-time upgrade path from v1 localStorage cache if present
-    const rawV1 = localStorage.getItem(LEGACY_CACHE_KEY);
-    if (rawV1) {
-      const legacy = JSON.parse(rawV1) as { hasAdmins?: boolean; data?: Partial<StoreState> };
-      if (legacy?.data && Array.isArray(legacy.data.members)) {
-        const converted: PersistedCloudSnapshot = {
-          version: 2,
-          hasAdmins: Boolean(legacy.hasAdmins),
-          schemaPending: false,
-          savedAt: Date.now(),
-          data: {
-            members: legacy.data.members || [],
-            committees: legacy.data.committees || [],
-            events: legacy.data.events || [],
-            notices: legacy.data.notices || [],
-            news: legacy.data.news || [],
-            notifications: legacy.data.notifications || [],
-            polls: legacy.data.polls || [],
-            payments: legacy.data.payments || defaultPayments,
-            settings: { ...defaultSettings, ...(legacy.data.settings || {}) },
-          },
-        };
-        return {
-          hasAdmins: converted.hasAdmins,
-          schemaPending: false,
-          state: hydrateSnapshotToState(
-            converted,
-            readIds,
-            rsvpIds,
-            defaultSettings,
-            defaultPayments,
-          ),
-        };
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
   return null;
 }
 
-function openCacheDb(): Promise<IDBDatabase | null> {
-  if (typeof window === 'undefined' || !('indexedDB' in window)) {
-    return Promise.resolve(null);
-  }
-  return new Promise((resolve) => {
-    try {
-      const req = window.indexedDB.open(IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
 export async function loadIndexedDbSnapshot(
-  readIds: Set<string>,
-  rsvpIds: string[],
-  defaultSettings: SiteSettings,
-  defaultPayments: StoreState['payments'],
+  _readIds: Set<string>,
+  _rsvpIds: string[],
+  _defaultSettings: SiteSettings,
+  _defaultPayments: StoreState['payments'],
 ): Promise<{
   state: StoreState;
   hasAdmins: boolean;
   schemaPending: boolean;
   syncHashes?: SyncMetaHashes;
 } | null> {
-  const db = await openCacheDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      req.onsuccess = () => {
-        const snap = req.result as PersistedCloudSnapshot | undefined;
-        if (snap?.version === 2 && snap?.data && Array.isArray(snap.data.members)) {
-          resolve({
-            hasAdmins: Boolean(snap.hasAdmins),
-            schemaPending: Boolean(snap.schemaPending),
-            syncHashes: snap.syncHashes,
-            state: hydrateSnapshotToState(
-              snap,
-              readIds,
-              rsvpIds,
-              defaultSettings,
-              defaultPayments,
-            ),
-          });
-        } else {
-          resolve(null);
-        }
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    } finally {
-      db.close();
-    }
-  });
+  return null;
 }
 
 export async function persistCloudSnapshot(
-  snapshot: StoreState,
-  meta: {
+  _snapshot: StoreState,
+  _meta: {
     hasAdmins: boolean;
     schemaPending: boolean;
     syncHashes?: SyncMetaHashes;
   },
 ): Promise<void> {
-  const payload: PersistedCloudSnapshot = {
-    version: 2,
-    hasAdmins: meta.hasAdmins,
-    schemaPending: meta.schemaPending,
-    savedAt: Date.now(),
-    syncHashes: meta.syncHashes,
-    data: {
-      members: snapshot.members,
-      committees: snapshot.committees,
-      events: snapshot.events,
-      notices: snapshot.notices,
-      news: snapshot.news,
-      notifications: snapshot.notifications.slice(0, 120).map((n) => ({ ...n, read: false })),
-      polls: snapshot.polls || [],
-      payments: snapshot.payments,
-      settings: snapshot.settings,
-    },
-  };
-
-  // 1. Write compact JSON mirror to localStorage for instant 0ms synchronous boot
-  try {
-    const serialized = JSON.stringify(payload);
-    if (serialized.length <= MAX_LOCAL_MIRROR_BYTES) {
-      localStorage.setItem(FAST_MIRROR_KEY, serialized);
-    } else {
-      localStorage.removeItem(FAST_MIRROR_KEY);
-    }
-    localStorage.removeItem(LEGACY_CACHE_KEY);
-    localStorage.removeItem(LEGACY_ETAG_KEY);
-  } catch {
-    // Ignore localStorage quota limits cleanly; IndexedDB still stores full dataset
-  }
-
-  // 2. Always persist full dataset asynchronously in IndexedDB (handles large member lists cleanly)
-  const db = await openCacheDb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(payload, IDB_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    } finally {
-      db.close();
-    }
-  });
+  // Data caching disabled: always fetch fresh data from the network
 }
 
 function toRecordHashMap<T extends { id: string }>(

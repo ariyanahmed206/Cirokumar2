@@ -1202,9 +1202,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     setDmImageBusy(true);
     try {
       const res = await readImageFile(file, {
-        maxDim: 1000,
-        quality: 0.8,
-        targetBytes: 220_000,
+        preserveOriginal: true,
       });
       if (!res.ok) {
         showToast(res.error || 'ছবি পড়া যায়নি', 'error');

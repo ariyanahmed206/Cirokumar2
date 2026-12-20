@@ -13,6 +13,7 @@ import {
   Globe,
   History,
   Image as ImageIcon,
+  Layers,
   Link2,
   Loader2,
   Lock,
@@ -193,6 +194,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
   // Member modal/form state
   const [adminMemberQuery, setAdminMemberQuery] = useState('');
+  const [adminMemberCommitteeFilter, setAdminMemberCommitteeFilter] = useState<
+    'all' | 'in_committee' | 'no_committee'
+  >('all');
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [mMemberNo, setMMemberNo] = useState('');
@@ -1069,9 +1073,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     if (logoRef.current) logoRef.current.value = '';
     if (!file) return;
     const res = await readImageFile(file, {
-      maxDim: 512,
-      quality: 0.82,
-      targetBytes: 55_000,
+      preserveOriginal: true,
     });
     if (!res.ok) {
       showToast('লোগো আপলোড ব্যর্থ', 'error');
@@ -1349,123 +1351,254 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                 {/* Top form ONLY when adding a brand new member */}
                 {memberFormOpen && !editingMemberId ? renderMemberForm(false) : null}
 
-                {/* Quick search bar for 136+ members */}
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={adminMemberQuery}
-                    onChange={(e) => setAdminMemberQuery(e.target.value)}
-                    placeholder="নাম, সদস্য নং, পেশা বা এলাকা দিয়ে খুঁজুন..."
-                    className="w-full pl-10 pr-4 py-2 min-h-[40px] text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
-                  />
-                </div>
+                {/* Quick search bar & committee membership filter for members */}
+                {(() => {
+                  const committeesByMemberId = new Map<
+                    string,
+                    { committeeId: string; committeeName: string; role: string }[]
+                  >();
+                  for (const comm of state.committees) {
+                    for (const a of comm.assignments) {
+                      if (a.isExternal) continue;
+                      const list = committeesByMemberId.get(a.memberId) || [];
+                      list.push({
+                        committeeId: comm.id,
+                        committeeName: comm.name,
+                        role: a.role || 'সদস্য',
+                      });
+                      committeesByMemberId.set(a.memberId, list);
+                    }
+                  }
+                  const inCommitteeTotal = state.members.reduce(
+                    (acc, m) => acc + ((committeesByMemberId.get(m.id)?.length || 0) > 0 ? 1 : 0),
+                    0,
+                  );
+                  const noCommitteeTotal = Math.max(0, state.members.length - inCommitteeTotal);
+                  const filteredAdminMembers = state.members.filter((m) => {
+                    const memberComms = committeesByMemberId.get(m.id) || [];
+                    if (adminMemberCommitteeFilter === 'in_committee' && memberComms.length === 0) {
+                      return false;
+                    }
+                    if (adminMemberCommitteeFilter === 'no_committee' && memberComms.length > 0) {
+                      return false;
+                    }
+                    const q = adminMemberQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      m.name.toLowerCase().includes(q) ||
+                      m.memberNo.toLowerCase().includes(q) ||
+                      m.profession.toLowerCase().includes(q) ||
+                      m.area.toLowerCase().includes(q) ||
+                      memberComms.some(
+                        (c) =>
+                          c.committeeName.toLowerCase().includes(q) ||
+                          c.role.toLowerCase().includes(q),
+                      )
+                    );
+                  });
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-xs text-slate-500">
-                        <th className="py-2.5 pr-3 font-medium whitespace-nowrap">সদস্য নং</th>
-                        <th className="py-2.5 pr-3 font-medium">নাম ও ছবি</th>
-                        <th className="py-2.5 text-right font-medium whitespace-nowrap">অ্যাকশন</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {state.members
-                        .filter((m) => {
-                          const q = adminMemberQuery.trim().toLowerCase();
-                          if (!q) return true;
-                          return (
-                            m.name.toLowerCase().includes(q) ||
-                            m.memberNo.toLowerCase().includes(q) ||
-                            m.profession.toLowerCase().includes(q) ||
-                            m.area.toLowerCase().includes(q)
-                          );
-                        })
-                        .map((m) => {
-                          const isEditingThis = memberFormOpen && editingMemberId === m.id;
-                          return (
-                            <React.Fragment key={m.id}>
-                              <tr className={isEditingThis ? 'bg-blue-50/40' : undefined}>
-                                <td className="py-3 pr-3 text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                                  {m.memberNo}
-                                </td>
-                                <td className="py-3 pr-3 font-medium text-slate-900">
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    {m.photoUrl ? (
-                                      <ResilientImage
-                                        src={m.photoUrl}
-                                        alt={m.name}
-                                        className="w-8 h-8 rounded-full object-cover border border-slate-200 bg-slate-100 shrink-0"
-                                      />
-                                    ) : (
-                                      <span className="w-8 h-8 rounded-full bg-blue-50 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0">
-                                        {getInitials(m.name)}
-                                      </span>
-                                    )}
-                                    <span className="truncate">{m.name}</span>
-                                  </div>
-                                </td>
-                                <td className="py-3 text-right whitespace-nowrap">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (isEditingThis) {
-                                        setMemberFormOpen(false);
-                                        setEditingMemberId(null);
-                                      } else {
-                                        openEditMember(m);
-                                      }
-                                    }}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer mr-1 ${
-                                      isEditingThis
-                                        ? 'bg-blue-700 text-white'
-                                        : 'text-blue-700 hover:bg-blue-50'
-                                    }`}
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                    <span>{isEditingThis ? 'বন্ধ' : 'সম্পাদন'}</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPendingConfirm({
-                                        title: 'সদস্য ডিলিট করুন',
-                                        message: `আপনি কি '${m.name}' (${m.memberNo})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান?`,
-                                        confirmLabel: 'হ্যাঁ, ডিলিট করুন',
-                                        tone: 'danger',
-                                        busyLabel: 'ডিলিট হচ্ছে...',
-                                        action: async () => {
-                                          const ok = await deleteMember(m.id);
-                                          if (!ok) return;
-                                          if (isEditingThis) {
-                                            setMemberFormOpen(false);
-                                            setEditingMemberId(null);
-                                          }
-                                          showToast('সদস্য মুছে ফেলা হয়েছে', 'info');
-                                        },
-                                      });
-                                    }}
-                                    aria-label={`${m.name} মুছুন`}
-                                    className="inline-flex items-center p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                  return (
+                    <>
+                      <div className="space-y-3">
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={adminMemberQuery}
+                            onChange={(e) => setAdminMemberQuery(e.target.value)}
+                            placeholder="নাম, সদস্য নং, পেশা, এলাকা বা কমিটি দিয়ে খুঁজুন..."
+                            className="w-full pl-10 pr-4 py-2 min-h-[40px] text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                              [
+                                {
+                                  id: 'all',
+                                  label: `সবাই (${toBnDigits(state.members.length)})`,
+                                },
+                                {
+                                  id: 'in_committee',
+                                  label: `কমিটিতে আছে (${toBnDigits(inCommitteeTotal)})`,
+                                },
+                                {
+                                  id: 'no_committee',
+                                  label: `কোনো কমিটিতে নেই (${toBnDigits(noCommitteeTotal)})`,
+                                },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setAdminMemberCommitteeFilter(opt.id)}
+                                className={`px-2.5 py-1.5 min-h-[32px] rounded-md border text-xs font-medium transition-colors cursor-pointer tabular-nums ${
+                                  adminMemberCommitteeFilter === opt.id
+                                    ? opt.id === 'in_committee'
+                                      ? 'bg-amber-600 text-white border-amber-600'
+                                      : opt.id === 'no_committee'
+                                        ? 'bg-emerald-700 text-white border-emerald-700'
+                                        : 'bg-blue-700 text-white border-blue-700'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <span className="inline-flex items-center gap-1.5 text-xs text-amber-700">
+                            <span className="w-2 h-2 rounded-full bg-amber-500" />
+                            <span>কমিটিতে যুক্ত সদস্য</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 text-xs text-slate-500">
+                              <th className="py-2.5 pr-3 font-medium whitespace-nowrap">সদস্য নং</th>
+                              <th className="py-2.5 pr-3 font-medium">নাম ও ছবি</th>
+                              <th className="py-2.5 text-right font-medium whitespace-nowrap">
+                                অ্যাকশন
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredAdminMembers.length === 0 ? (
+                              <tr>
+                                <td
+                                  colSpan={3}
+                                  className="py-8 text-center text-xs text-slate-500"
+                                >
+                                  কোনো সদস্য পাওয়া যায়নি
                                 </td>
                               </tr>
-                              {isEditingThis ? (
-                                <tr>
-                                  <td colSpan={3} className="py-2">
-                                    {renderMemberForm(true)}
-                                  </td>
-                                </tr>
-                              ) : null}
-                            </React.Fragment>
-                          );
-                        })}
-                    </tbody>
-                  </table>
-                </div>
+                            ) : (
+                              filteredAdminMembers.map((m) => {
+                                const isEditingThis = memberFormOpen && editingMemberId === m.id;
+                                const memberComms = committeesByMemberId.get(m.id) || [];
+                                const inCommittee = memberComms.length > 0;
+                                const commSummary = memberComms
+                                  .map((c) => `${c.committeeName} (${c.role})`)
+                                  .join(', ');
+                                return (
+                                  <React.Fragment key={m.id}>
+                                    <tr
+                                      className={
+                                        isEditingThis
+                                          ? 'bg-blue-50/40'
+                                          : inCommittee
+                                            ? 'bg-amber-50/35 border-l-2 border-l-amber-400'
+                                            : undefined
+                                      }
+                                    >
+                                      <td className="py-3 pr-3 pl-2 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                                        {m.memberNo}
+                                      </td>
+                                      <td className="py-3 pr-3 font-medium text-slate-900">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          {m.photoUrl ? (
+                                            <ResilientImage
+                                              src={m.photoUrl}
+                                              alt={m.name}
+                                              className="w-8 h-8 rounded-full object-cover border border-slate-200 bg-slate-100 shrink-0"
+                                            />
+                                          ) : (
+                                            <span className="w-8 h-8 rounded-full bg-blue-50 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0">
+                                              {getInitials(m.name)}
+                                            </span>
+                                          )}
+                                          <div className="min-w-0 space-y-0.5">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="truncate">{m.name}</span>
+                                              {inCommittee ? (
+                                                <span
+                                                  title={commSummary}
+                                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800 border border-amber-200 shrink-0"
+                                                >
+                                                  <Layers className="w-3 h-3 shrink-0" />
+                                                  <span>
+                                                    {memberComms.length === 1
+                                                      ? 'কমিটিতে আছে'
+                                                      : `${toBnDigits(memberComms.length)}টি কমিটিতে`}
+                                                  </span>
+                                                </span>
+                                              ) : null}
+                                            </div>
+                                            {inCommittee ? (
+                                              <p className="text-[11px] font-normal text-amber-800 truncate max-w-xs sm:max-w-md">
+                                                {commSummary}
+                                              </p>
+                                            ) : null}
+                                          </div>
+                                        </div>
+                                      </td>
+                                      <td className="py-3 text-right whitespace-nowrap">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (isEditingThis) {
+                                              setMemberFormOpen(false);
+                                              setEditingMemberId(null);
+                                            } else {
+                                              openEditMember(m);
+                                            }
+                                          }}
+                                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer mr-1 ${
+                                            isEditingThis
+                                              ? 'bg-blue-700 text-white'
+                                              : 'text-blue-700 hover:bg-blue-50'
+                                          }`}
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                          <span>{isEditingThis ? 'বন্ধ' : 'সম্পাদন'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setPendingConfirm({
+                                              title: 'সদস্য ডিলিট করুন',
+                                              message: `আপনি কি '${m.name}' (${m.memberNo})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান?`,
+                                              confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                              tone: 'danger',
+                                              busyLabel: 'ডিলিট হচ্ছে...',
+                                              action: async () => {
+                                                const ok = await deleteMember(m.id);
+                                                if (!ok) return;
+                                                if (isEditingThis) {
+                                                  setMemberFormOpen(false);
+                                                  setEditingMemberId(null);
+                                                }
+                                                showToast('সদস্য মুছে ফেলা হয়েছে', 'info');
+                                              },
+                                            });
+                                          }}
+                                          aria-label={`${m.name} মুছুন`}
+                                          className="inline-flex items-center p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                    {isEditingThis ? (
+                                      <tr>
+                                        <td colSpan={3} className="py-2">
+                                          {renderMemberForm(true)}
+                                        </td>
+                                      </tr>
+                                    ) : null}
+                                  </React.Fragment>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             ) : null}
 

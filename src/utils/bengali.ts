@@ -530,15 +530,59 @@ export function readPdfFile(file: File): Promise<{ ok: true; dataUrl: string; na
   });
 }
 
+export type MediaPreviewSize = 'thumb' | 'card' | 'hero' | 'full';
+
+export function toMediaPreviewUrl(
+  url: string | undefined,
+  size: MediaPreviewSize = 'card',
+): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed || !trimmed.startsWith('/api/media/')) return trimmed;
+  if (size === 'full') return toMediaOriginalUrl(trimmed, false);
+  try {
+    const parsed = new URL(trimmed, 'http://local');
+    parsed.searchParams.set('size', size);
+    parsed.searchParams.delete('download');
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function toMediaOriginalUrl(
+  url: string | undefined,
+  forDownload = false,
+): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed || !trimmed.startsWith('/api/media/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed, 'http://local');
+    parsed.searchParams.delete('size');
+    if (forDownload) {
+      parsed.searchParams.set('download', '1');
+    } else {
+      parsed.searchParams.delete('download');
+    }
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
 export function triggerImageDownload(imageUrl: string, baseName: string): void {
+  const originalUrl = toMediaOriginalUrl(imageUrl, true) || imageUrl;
   const link = document.createElement('a');
-  const extMatch = imageUrl.match(/^data:image\/([a-z0-9+.-]+);/i);
+  const extMatch = originalUrl.match(/^data:image\/([a-z0-9+.-]+);/i);
   const ext = extMatch ? extMatch[1].replace('jpeg', 'jpg') : 'jpg';
   const safeBase = baseName.replace(/[^a-zA-Z0-9\u0980-\u09FF_-]+/g, '_').slice(0, 60) || 'image';
-  link.href = imageUrl;
+  link.href = originalUrl;
   link.download = `${safeBase}.${ext}`;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
+  if (!originalUrl.startsWith('/api/media/') && !originalUrl.startsWith('data:')) {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
