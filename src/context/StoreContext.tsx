@@ -132,6 +132,11 @@ interface StoreContextValue {
     committeeId: string,
     items: { memberId: string; role: string }[],
   ) => Promise<boolean>;
+  bulkAssignExternalCommitteeMembers: (
+    committeeId: string,
+    items: { name: string; role: string; photoUrl?: string }[],
+    onProgress?: (done: number, total: number) => void,
+  ) => Promise<{ addedCount: number; failedIndices: number[] }>;
   removeCommitteeMember: (committeeId: string, memberId: string) => Promise<boolean>;
   bulkRemoveCommitteeMembers: (committeeId: string, memberIds: string[]) => Promise<boolean>;
 
@@ -2230,6 +2235,91 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
+  const bulkAssignExternalCommitteeMembers = useCallback(
+    async (
+      committeeId: string,
+      items: { name: string; role: string; photoUrl?: string }[],
+      onProgress?: (done: number, total: number) => void,
+    ): Promise<{ addedCount: number; failedIndices: number[] }> => {
+      if (items.length === 0) return { addedCount: 0, failedIndices: [] };
+      const failedIndices: number[] = [];
+      let addedCount = 0;
+
+      if (isCloudSynced) {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          const cleanName = item.name.trim();
+          const cleanRole = item.role.trim() || 'সদস্য';
+          if (!cleanName) {
+            failedIndices.push(i);
+            onProgress?.(i + 1, items.length);
+            continue;
+          }
+          try {
+            const payload: Record<string, unknown> = {
+              isExternal: true,
+              name: cleanName,
+              role: cleanRole,
+            };
+            if (item.photoUrl) {
+              payload.photoUrl = item.photoUrl;
+            }
+            const res = await fetch(
+              `/api/committees/${encodeURIComponent(committeeId)}/members`,
+              {
+                method: 'POST',
+                headers: authHeaders(),
+                body: JSON.stringify(payload),
+              },
+            );
+            if (!res.ok) {
+              failedIndices.push(i);
+              if (failedIndices.length === 1) {
+                await reportAdminError(res, `'${cleanName}'-কে যুক্ত করা যায়নি`);
+              }
+            } else {
+              addedCount += 1;
+            }
+          } catch {
+            failedIndices.push(i);
+          }
+          onProgress?.(i + 1, items.length);
+        }
+        if (addedCount > 0) {
+          await refreshFromServer();
+        }
+        return { addedCount, failedIndices };
+      }
+
+      const entries = items
+        .map((item) => {
+          const cleanName = item.name.trim();
+          if (!cleanName) return null;
+          return {
+            memberId: generateId('ext'),
+            role: item.role.trim() || 'সদস্য',
+            isExternal: true,
+            name: cleanName,
+            ...(item.photoUrl ? { photoUrl: item.photoUrl } : {}),
+          };
+        })
+        .filter((e): e is NonNullable<typeof e> => e !== null);
+
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) =>
+          c.id === committeeId
+            ? { ...c, assignments: [...c.assignments, ...entries] }
+            : c,
+        ),
+      }));
+      addedCount = entries.length;
+      onProgress?.(items.length, items.length);
+      return { addedCount, failedIndices };
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
   const removeCommitteeMember = useCallback(
     async (committeeId: string, memberId: string): Promise<boolean> => {
       if (isCloudSynced) {
@@ -4068,6 +4158,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       assignCommitteeMember,
       assignExternalCommitteeMember,
       bulkAssignCommitteeMembers,
+      bulkAssignExternalCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,
       addNotification,
@@ -4167,6 +4258,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       assignCommitteeMember,
       assignExternalCommitteeMember,
       bulkAssignCommitteeMembers,
+      bulkAssignExternalCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,
       addNotification,

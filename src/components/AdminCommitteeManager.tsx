@@ -84,6 +84,24 @@ type ActivePanel = 'none' | 'single-add' | 'bulk-add' | 'bulk-remove';
 type SingleAddMode = 'list' | 'manual';
 type CommitteeMembershipFilter = 'all' | 'none' | 'in_other';
 
+interface BulkManualRow {
+  rowId: string;
+  name: string;
+  role: string;
+  photoUrl: string;
+  readingPhoto: boolean;
+}
+
+function createEmptyBulkManualRow(seed?: string): BulkManualRow {
+  return {
+    rowId: `row_${seed || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`}`,
+    name: '',
+    role: '',
+    photoUrl: '',
+    readingPhoto: false,
+  };
+}
+
 interface OtherCommitteeInfo {
   committeeId: string;
   committeeName: string;
@@ -107,6 +125,7 @@ export function AdminCommitteeManager() {
     assignCommitteeMember,
     assignExternalCommitteeMember,
     bulkAssignCommitteeMembers,
+    bulkAssignExternalCommitteeMembers,
     removeCommitteeMember,
     bulkRemoveCommitteeMembers,
   } = useStore();
@@ -163,7 +182,8 @@ export function AdminCommitteeManager() {
   // Quick photocard preview modal
   const [cardTargetMemberId, setCardTargetMemberId] = useState<string | null>(null);
 
-  // Bulk add 2-step wizard state
+  // Bulk add state (list 2-step wizard vs manual/external multi-row)
+  const [bulkAddMode, setBulkAddMode] = useState<SingleAddMode>('list');
   const [bulkStep, setBulkStep] = useState<1 | 2>(1);
   const [bulkDivision, setBulkDivision] = useState('');
   const [bulkDistrict, setBulkDistrict] = useState('');
@@ -174,6 +194,18 @@ export function AdminCommitteeManager() {
   const [bulkRoleMode, setBulkRoleMode] = useState<BulkRoleMode>('same');
   const [bulkSameRole, setBulkSameRole] = useState('');
   const [bulkIndividualRoles, setBulkIndividualRoles] = useState<Record<string, string>>({});
+
+  // Bulk manual (external) multi-row state
+  const [bulkManualRows, setBulkManualRows] = useState<BulkManualRow[]>(() => [
+    createEmptyBulkManualRow('init_1'),
+    createEmptyBulkManualRow('init_2'),
+  ]);
+  const [bulkManualDefaultRole, setBulkManualDefaultRole] = useState('');
+  const [bulkManualProgress, setBulkManualProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const bulkManualFileRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Bulk remove state
   const [removeSelectedIds, setRemoveSelectedIds] = useState<string[]>([]);
@@ -296,6 +328,7 @@ export function AdminCommitteeManager() {
     setManualRole('');
     setManualPhotoUrl('');
     setManualReadingPhoto(false);
+    setBulkAddMode('list');
     setBulkStep(1);
     setBulkDivision('');
     setBulkDistrict('');
@@ -305,6 +338,9 @@ export function AdminCommitteeManager() {
     setBulkRoleMode('same');
     setBulkSameRole('');
     setBulkIndividualRoles({});
+    setBulkManualRows([createEmptyBulkManualRow('reset_1'), createEmptyBulkManualRow('reset_2')]);
+    setBulkManualDefaultRole('');
+    setBulkManualProgress(null);
     setRemoveSelectedIds([]);
     setEditingMemberId(null);
     setEditingRole('');
@@ -544,6 +580,83 @@ export function AdminCommitteeManager() {
     setManualName('');
     setManualRole('');
     setManualPhotoUrl('');
+  };
+
+  const updateBulkManualRow = (rowId: string, patch: Partial<BulkManualRow>) => {
+    setBulkManualRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)));
+  };
+
+  const handleBulkManualPhotoChange = async (
+    rowId: string,
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    const inputEl = bulkManualFileRefs.current[rowId];
+    if (inputEl) inputEl.value = '';
+    if (!file) return;
+    updateBulkManualRow(rowId, { readingPhoto: true });
+    try {
+      const res = await readImageFile(file, { preserveOriginal: true });
+      if (!res.ok) {
+        showToast(res.error || 'ছবি পড়া যায়নি', 'error');
+        return;
+      }
+      updateBulkManualRow(rowId, { photoUrl: res.dataUrl });
+    } finally {
+      updateBulkManualRow(rowId, { readingPhoto: false });
+    }
+  };
+
+  const addBulkManualRow = () => {
+    setBulkManualRows((prev) => [...prev, createEmptyBulkManualRow()]);
+  };
+
+  const removeBulkManualRow = (rowId: string) => {
+    setBulkManualRows((prev) => {
+      if (prev.length <= 1) {
+        return [createEmptyBulkManualRow()];
+      }
+      return prev.filter((r) => r.rowId !== rowId);
+    });
+  };
+
+  const handleBulkManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommittee) return;
+    const validRows = bulkManualRows.filter((r) => r.name.trim().length > 0);
+    if (validRows.length === 0) {
+      showToast('কমপক্ষে একজনের নাম লিখুন', 'error');
+      return;
+    }
+    const items = validRows.map((r) => ({
+      name: r.name.trim(),
+      role: r.role.trim() || bulkManualDefaultRole.trim() || 'সদস্য',
+      photoUrl: r.photoUrl || undefined,
+    }));
+    setBusy(true);
+    setBulkManualProgress({ done: 0, total: items.length });
+    const result = await bulkAssignExternalCommitteeMembers(
+      selectedCommittee.id,
+      items,
+      (done, total) => setBulkManualProgress({ done, total }),
+    );
+    setBulkManualProgress(null);
+    setBusy(false);
+
+    if (result.failedIndices.length === 0) {
+      showToast(`${toBnDigits(result.addedCount)} জন বাইরের সদস্য কমিটিতে যুক্ত হয়েছে`);
+      resetDetailPanels();
+      return;
+    }
+
+    if (result.addedCount > 0) {
+      showToast(
+        `${toBnDigits(result.addedCount)} জন যুক্ত হয়েছে, ${toBnDigits(result.failedIndices.length)} জন যুক্ত হয়নি`,
+        'error',
+      );
+      const failedSet = new Set(result.failedIndices);
+      setBulkManualRows(validRows.filter((_, idx) => failedSet.has(idx)));
+    }
   };
 
   const handleSingleAddSubmit = async (e: React.FormEvent) => {
@@ -1083,24 +1196,235 @@ export function AdminCommitteeManager() {
           </div>
         ) : null}
 
-        {/* 2-Step Bulk Add Wizard */}
+        {/* Bulk Add Panel (2 Options: From Member List vs Manual/External Multi-Row) */}
         {activePanel === 'bulk-add' ? (
           <div className="rounded-xl border border-violet-200 bg-violet-50/45 p-4 sm:p-5 space-y-4">
-            {bulkStep === 1 ? (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900 tabular-nums">
-                    সদস্য নির্বাচন করুন ({toBnDigits(bulkSelectedIds.length)} নির্বাচিত)
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={resetDetailPanels}
-                    aria-label="বন্ধ করুন"
-                    className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 tabular-nums">
+                {bulkAddMode === 'manual'
+                  ? 'বাল্ক ম্যানুয়াল সদস্য যোগ করুন'
+                  : bulkStep === 1
+                    ? `সদস্য নির্বাচন করুন (${toBnDigits(bulkSelectedIds.length)} নির্বাচিত)`
+                    : 'পদবি নির্ধারণ করুন'}
+              </h3>
+              <button
+                type="button"
+                onClick={resetDetailPanels}
+                aria-label="বন্ধ করুন"
+                className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* 2-Option Segmented Selector */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-white border border-violet-200/80 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setBulkAddMode('list')}
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  bulkAddMode === 'list'
+                    ? 'bg-violet-700 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span>সদস্য তালিকা থেকে</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkAddMode('manual')}
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  bulkAddMode === 'manual'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>ম্যানুয়াল (তালিকার বাইরে)</span>
+              </button>
+            </div>
+
+            {bulkAddMode === 'manual' ? (
+              <form onSubmit={handleBulkManualSubmit} className="space-y-4">
+                <p className="text-xs text-slate-600">
+                  একসাথে একাধিক তালিকার বাইরের ব্যক্তির নাম, পদবি ও ছবি আপলোড করে এই কমিটিতে যোগ করুন। সবার জন্য একটি সাধারণ পদবি দিলে আলাদা করে না লিখলেও সেটি বসে যাবে।
+                </p>
+
+                <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    সবার জন্য একই পদবি (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="text"
+                    value={bulkManualDefaultRole}
+                    onChange={(e) => setBulkManualDefaultRole(e.target.value)}
+                    placeholder="যেমন: সদস্য, উপদেষ্টা, কার্যনির্বাহী সদস্য (খালি রাখলে 'সদস্য' বসবে)"
+                    className="w-full px-3 py-2 min-h-[38px] text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                  />
                 </div>
+
+                <div className="space-y-3">
+                  {bulkManualRows.map((row, idx) => (
+                    <div
+                      key={row.rowId}
+                      className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-700 tabular-nums">
+                          সদস্য {toBnDigits(idx + 1)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => removeBulkManualRow(row.rowId)}
+                          aria-label={`সারি ${toBnDigits(idx + 1)} মুছুন`}
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          {row.photoUrl ? (
+                            <img
+                              src={row.photoUrl}
+                              alt={row.name || `প্রিভিউ ${idx + 1}`}
+                              className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-lg bg-slate-100 border border-dashed border-slate-300 text-slate-400 flex items-center justify-center shrink-0">
+                              <Camera className="w-5 h-5" />
+                            </div>
+                          )}
+                          <input
+                            ref={(el) => {
+                              bulkManualFileRefs.current[row.rowId] = el;
+                            }}
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleBulkManualPhotoChange(row.rowId, e)}
+                            className="hidden"
+                          />
+                          <div className="flex flex-col gap-1 sm:hidden">
+                            <button
+                              type="button"
+                              disabled={row.readingPhoto || busy}
+                              onClick={() => bulkManualFileRefs.current[row.rowId]?.click()}
+                              className="px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md cursor-pointer disabled:opacity-50"
+                            >
+                              {row.readingPhoto
+                                ? 'পড়া হচ্ছে...'
+                                : row.photoUrl
+                                  ? 'ছবি বদলান'
+                                  : 'ছবি দিন'}
+                            </button>
+                            {row.photoUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => updateBulkManualRow(row.rowId, { photoUrl: '' })}
+                                className="px-2 py-0.5 text-[11px] font-medium text-red-600 text-left cursor-pointer"
+                              >
+                                মুছুন
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <input
+                            type="text"
+                            value={row.name}
+                            onChange={(e) =>
+                              updateBulkManualRow(row.rowId, { name: e.target.value })
+                            }
+                            placeholder="পূর্ণ নাম *"
+                            className="px-3 py-2 min-h-[38px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                          />
+                          <input
+                            type="text"
+                            value={row.role}
+                            onChange={(e) =>
+                              updateBulkManualRow(row.rowId, { role: e.target.value })
+                            }
+                            placeholder={bulkManualDefaultRole.trim() || 'পদবি (যেমন: সদস্য)'}
+                            className="px-3 py-2 min-h-[38px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+
+                        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={row.readingPhoto || busy}
+                            onClick={() => bulkManualFileRefs.current[row.rowId]?.click()}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>
+                              {row.readingPhoto
+                                ? 'পড়া হচ্ছে...'
+                                : row.photoUrl
+                                  ? 'বদলান'
+                                  : 'ছবি দিন'}
+                            </span>
+                          </button>
+                          {row.photoUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => updateBulkManualRow(row.rowId, { photoUrl: '' })}
+                              aria-label="ছবি মুছুন"
+                              className="p-2 min-h-[38px] text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={addBulkManualRow}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[40px] text-xs font-semibold text-emerald-700 bg-white border border-dashed border-emerald-400 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>আরও একজন যোগ করুন</span>
+                </button>
+
+                {(() => {
+                  const readyCount = bulkManualRows.filter((r) => r.name.trim().length > 0).length;
+                  const anyReading = bulkManualRows.some((r) => r.readingPhoto);
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="submit"
+                        disabled={busy || anyReading || readyCount === 0}
+                        className="w-full py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed tabular-nums"
+                      >
+                        {bulkManualProgress
+                          ? `${toBnDigits(bulkManualProgress.done)}/${toBnDigits(bulkManualProgress.total)} জন যোগ হচ্ছে...`
+                          : busy
+                            ? 'যোগ হচ্ছে...'
+                            : `${toBnDigits(readyCount)} জন যোগ করুন`}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={resetDetailPanels}
+                        className="w-full py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                      >
+                        বাতিল
+                      </button>
+                    </div>
+                  );
+                })()}
+              </form>
+            ) : bulkStep === 1 ? (
+              <>
 
                 {/* Division & District filter for divisional committees */}
                 <div className="rounded-lg border border-violet-200/80 bg-white/85 p-3 space-y-2.5">
@@ -1354,19 +1678,6 @@ export function AdminCommitteeManager() {
             ) : (
               <>
                 {/* Step 2: Assign Roles */}
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                    পদবি নির্ধারণ করুন
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={resetDetailPanels}
-                    aria-label="বন্ধ করুন"
-                    className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
 
                 {/* Radio toggle: same role vs individual role */}
                 <div className="space-y-2">
