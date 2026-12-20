@@ -50,6 +50,7 @@ interface CommitteeRoleEntry {
 interface DigitalIdCardModalProps {
   member: Member;
   initialCommitteeId?: string;
+  isExternal?: boolean;
   onClose: () => void;
 }
 
@@ -74,6 +75,7 @@ function drawRoundedRect(
 export function DigitalIdCardModal({
   member,
   initialCommitteeId,
+  isExternal = false,
   onClose,
 }: DigitalIdCardModalProps) {
   const { state, submitMemberEditRequest, showToast } = useStore();
@@ -219,7 +221,11 @@ export function DigitalIdCardModal({
     if (!url) {
       setPhotoImg(null);
       setLoadingPhoto(false);
-      setStatusNote('এই সদস্যের অনুমোদিত ছবি যুক্ত নেই — ছবি যুক্ত করতে "চেঞ্জ পিক" এ ক্লিক করুন');
+      setStatusNote(
+        isExternal
+          ? 'এই সদস্যের ছবি যুক্ত নেই — এডমিন প্যানেল থেকে ছবি আপলোড করুন'
+          : 'এই সদস্যের অনুমোদিত ছবি যুক্ত নেই — ছবি যুক্ত করতে "চেঞ্জ পিক" এ ক্লিক করুন',
+      );
       return;
     }
 
@@ -637,7 +643,13 @@ export function DigitalIdCardModal({
     const canvas = canvasRef.current;
     if (!canvas || !templateImg) return;
     const filename = buildDownloadFilename();
-    const profileUrl = buildShareUrl(`/member/${encodeURIComponent(member.id)}`);
+    const profileUrl = isExternal
+      ? buildShareUrl(
+          activeCommittee
+            ? `/committee/${encodeURIComponent(activeCommittee.committeeId)}`
+            : '/committees',
+        )
+      : buildShareUrl(`/member/${encodeURIComponent(member.id)}`);
     const shareTitle = `${member.name} — ${activeCommittee ? activeCommittee.committeeName : 'ডিজিটাল ফটোকার্ড'}`;
     const shareText = activeCommittee
       ? `${member.name} (${activeCommittee.role}, ${activeCommittee.committeeName}) — চিরকুমার সংঘ, বাংলাদেশ`
@@ -789,7 +801,7 @@ export function DigitalIdCardModal({
 
           <div className="p-4 sm:p-5 space-y-4">
             {/* Switch between multiple committee photocards or general member card */}
-            {memberCommittees.length > 0 ? (
+            {!isExternal && memberCommittees.length > 0 ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
                 <p className="text-xs font-semibold text-slate-700">
                   কার্ডের ধরন নির্বাচন করুন ({memberCommittees.length}টি কমিটিতে যুক্ত):
@@ -867,19 +879,21 @@ export function DigitalIdCardModal({
                 className="hidden"
               />
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={loadingPhoto || submittingPic}
-                  onClick={() => uploadRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-50"
-                >
-                  {submittingPic ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Camera className="w-3.5 h-3.5" />
-                  )}
-                  <span>{submittingPic ? 'পাঠানো হচ্ছে...' : 'চেঞ্জ পিক'}</span>
-                </button>
+                {!isExternal ? (
+                  <button
+                    type="button"
+                    disabled={loadingPhoto || submittingPic}
+                    onClick={() => uploadRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-50"
+                  >
+                    {submittingPic ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" />
+                    )}
+                    <span>{submittingPic ? 'পাঠানো হচ্ছে...' : 'চেঞ্জ পিক'}</span>
+                  </button>
+                ) : null}
 
                 {!loadingPhoto && !photoImg && member.photoVisible && member.photoUrl ? (
                   <button

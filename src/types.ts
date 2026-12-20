@@ -178,6 +178,9 @@ export interface MemberLetter {
 export interface CommitteeAssignment {
   memberId: string;
   role: string;
+  isExternal?: boolean;
+  name?: string;
+  photoUrl?: string;
 }
 
 export interface Committee {

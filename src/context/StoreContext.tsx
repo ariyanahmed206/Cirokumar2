@@ -118,6 +118,16 @@ interface StoreContextValue {
   addCommittee: (data: Omit<Committee, 'id' | 'assignments'>) => Promise<boolean>;
   deleteCommittee: (id: string) => Promise<boolean>;
   assignCommitteeMember: (committeeId: string, memberId: string, role: string) => Promise<boolean>;
+  assignExternalCommitteeMember: (
+    committeeId: string,
+    data: {
+      memberId?: string;
+      name: string;
+      role: string;
+      photoUrl?: string | null;
+      removePhoto?: boolean;
+    },
+  ) => Promise<boolean>;
   bulkAssignCommitteeMembers: (
     committeeId: string,
     items: { memberId: string; role: string }[],
@@ -2101,6 +2111,75 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
+  const assignExternalCommitteeMember = useCallback(
+    async (
+      committeeId: string,
+      data: {
+        memberId?: string;
+        name: string;
+        role: string;
+        photoUrl?: string | null;
+        removePhoto?: boolean;
+      },
+    ): Promise<boolean> => {
+      const cleanName = data.name.trim();
+      const cleanRole = data.role.trim() || 'সদস্য';
+      if (!cleanName) return false;
+      if (isCloudSynced) {
+        const payload: Record<string, unknown> = {
+          isExternal: true,
+          name: cleanName,
+          role: cleanRole,
+        };
+        if (data.memberId) payload.memberId = data.memberId;
+        if (data.removePhoto) {
+          payload.removePhoto = true;
+        } else if (data.photoUrl !== undefined) {
+          payload.photoUrl = data.photoUrl;
+        }
+        const res = await fetch(`/api/committees/${encodeURIComponent(committeeId)}/members`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          await reportAdminError(res, 'সদস্য যুক্ত করা যায়নি');
+          return false;
+        }
+        await refreshFromServer();
+        return true;
+      }
+      const id = data.memberId || generateId('ext');
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) => {
+          if (c.id !== committeeId) return c;
+          const idx = c.assignments.findIndex((a) => a.memberId === id);
+          const existing = idx >= 0 ? c.assignments[idx] : undefined;
+          const nextPhoto = data.removePhoto
+            ? undefined
+            : data.photoUrl !== undefined
+              ? data.photoUrl || undefined
+              : existing?.photoUrl;
+          const entry = {
+            memberId: id,
+            role: cleanRole,
+            isExternal: true,
+            name: cleanName,
+            ...(nextPhoto ? { photoUrl: nextPhoto } : {}),
+          };
+          const next =
+            idx >= 0
+              ? c.assignments.map((a, i) => (i === idx ? entry : a))
+              : [...c.assignments, entry];
+          return { ...c, assignments: next };
+        }),
+      }));
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
   const bulkAssignCommitteeMembers = useCallback(
     async (
       committeeId: string,
@@ -3987,6 +4066,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       addCommittee,
       deleteCommittee,
       assignCommitteeMember,
+      assignExternalCommitteeMember,
       bulkAssignCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,
@@ -4085,6 +4165,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       addCommittee,
       deleteCommittee,
       assignCommitteeMember,
+      assignExternalCommitteeMember,
       bulkAssignCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,

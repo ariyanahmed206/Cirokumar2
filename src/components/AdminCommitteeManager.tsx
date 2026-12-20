@@ -1,20 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   ChevronRight,
   Download,
   Filter,
+  IdCard,
   Layers,
   MapPin,
   Pencil,
   Plus,
   Search,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Committee, Member } from '../types';
-import { getInitials, getTodayIso, toBnDigits } from '../utils/bengali';
+import { getInitials, getTodayIso, readImageFile, toBnDigits } from '../utils/bengali';
+import { preloadPhotocardAssets } from '../utils/photocardCache';
 import {
   BD_DIVISIONS,
   getDistrictsForDivision,
@@ -23,6 +27,10 @@ import {
 } from '../data/bdLocations';
 import { ResilientImage } from './ResilientImage';
 import { ConfirmActionModal } from './ConfirmActionModal';
+
+const DigitalIdCardModal = lazy(() =>
+  import('./DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
+);
 
 function detectDivisionFromText(text: string): string {
   const trimmed = (text || '').trim();
@@ -44,11 +52,12 @@ function csvCell(value: string): string {
 function downloadCommitteeCsv(committee: Committee, membersById: Map<string, Member>) {
   const header = ['ক্রম', 'সদস্য নং', 'নাম', 'পদবি', 'পেশা', 'এলাকা', 'ফোন'];
   const rows = committee.assignments.map((a, idx) => {
-    const m = membersById.get(a.memberId);
+    const isExt = Boolean(a.isExternal);
+    const m = isExt ? undefined : membersById.get(a.memberId);
     return [
       String(idx + 1),
-      m?.memberNo || '',
-      m?.name || 'অজানা সদস্য',
+      isExt ? 'তালিকার বাইরে' : m?.memberNo || '',
+      isExt ? a.name || 'নাম নেই' : m?.name || 'অজানা সদস্য',
       a.role || 'সদস্য',
       m?.profession || '',
       m?.area || '',
@@ -72,6 +81,7 @@ function downloadCommitteeCsv(committee: Committee, membersById: Map<string, Mem
 
 type BulkRoleMode = 'same' | 'individual';
 type ActivePanel = 'none' | 'single-add' | 'bulk-add' | 'bulk-remove';
+type SingleAddMode = 'list' | 'manual';
 type CommitteeMembershipFilter = 'all' | 'none' | 'in_other';
 
 interface OtherCommitteeInfo {
@@ -95,6 +105,7 @@ export function AdminCommitteeManager() {
     addCommittee,
     deleteCommittee,
     assignCommitteeMember,
+    assignExternalCommitteeMember,
     bulkAssignCommitteeMembers,
     removeCommitteeMember,
     bulkRemoveCommitteeMembers,
@@ -121,7 +132,8 @@ export function AdminCommitteeManager() {
     action: () => Promise<void>;
   } | null>(null);
 
-  // Single add state
+  // Single add state (list vs manual/external)
+  const [singleAddMode, setSingleAddMode] = useState<SingleAddMode>('list');
   const [singleDivision, setSingleDivision] = useState('');
   const [singleDistrict, setSingleDistrict] = useState('');
   const [singleMembershipFilter, setSingleMembershipFilter] =
@@ -130,9 +142,26 @@ export function AdminCommitteeManager() {
   const [singleMemberId, setSingleMemberId] = useState('');
   const [singleRole, setSingleRole] = useState('');
 
-  // Inline edit role state
+  // Manual (external) member add state
+  const [manualName, setManualName] = useState('');
+  const [manualRole, setManualRole] = useState('');
+  const [manualPhotoUrl, setManualPhotoUrl] = useState<string>('');
+  const [manualReadingPhoto, setManualReadingPhoto] = useState(false);
+  const manualPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Inline edit state (role for regular, name + role + photo for external)
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [editingRole, setEditingRole] = useState('');
+  const [editingIsExternal, setEditingIsExternal] = useState(false);
+  const [editingName, setEditingName] = useState('');
+  const [editingPhotoUrl, setEditingPhotoUrl] = useState<string | undefined>(undefined);
+  const [editingPhotoChanged, setEditingPhotoChanged] = useState(false);
+  const [editingRemovePhoto, setEditingRemovePhoto] = useState(false);
+  const [editingReadingPhoto, setEditingReadingPhoto] = useState(false);
+  const editPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Quick photocard preview modal
+  const [cardTargetMemberId, setCardTargetMemberId] = useState<string | null>(null);
 
   // Bulk add 2-step wizard state
   const [bulkStep, setBulkStep] = useState<1 | 2>(1);
@@ -241,6 +270,7 @@ export function AdminCommitteeManager() {
     for (const comm of state.committees) {
       if (selectedCommittee && comm.id === selectedCommittee.id) continue;
       for (const a of comm.assignments) {
+        if (a.isExternal) continue;
         const list = map.get(a.memberId) || [];
         list.push({
           committeeId: comm.id,
@@ -255,12 +285,17 @@ export function AdminCommitteeManager() {
 
   const resetDetailPanels = () => {
     setActivePanel('none');
+    setSingleAddMode('list');
     setSingleDivision('');
     setSingleDistrict('');
     setSingleMembershipFilter('all');
     setSingleSearch('');
     setSingleMemberId('');
     setSingleRole('');
+    setManualName('');
+    setManualRole('');
+    setManualPhotoUrl('');
+    setManualReadingPhoto(false);
     setBulkStep(1);
     setBulkDivision('');
     setBulkDistrict('');
@@ -273,6 +308,12 @@ export function AdminCommitteeManager() {
     setRemoveSelectedIds([]);
     setEditingMemberId(null);
     setEditingRole('');
+    setEditingIsExternal(false);
+    setEditingName('');
+    setEditingPhotoUrl(undefined);
+    setEditingPhotoChanged(false);
+    setEditingRemovePhoto(false);
+    setEditingReadingPhoto(false);
   };
 
   const openCommittee = (id: string) => {
@@ -285,6 +326,7 @@ export function AdminCommitteeManager() {
   const closeCommittee = () => {
     setSelectedCommitteeId(null);
     setMemberSearch('');
+    setCardTargetMemberId(null);
     resetDetailPanels();
   };
 
@@ -327,10 +369,12 @@ export function AdminCommitteeManager() {
     const q = memberSearch.trim().toLowerCase();
     if (!q) return selectedCommittee.assignments;
     return selectedCommittee.assignments.filter((a) => {
-      const m = membersById.get(a.memberId);
+      const m = a.isExternal ? undefined : membersById.get(a.memberId);
+      const displayName = a.isExternal ? a.name || '' : m?.name || '';
       return (
         a.role.toLowerCase().includes(q) ||
-        (m?.name.toLowerCase().includes(q) ?? false) ||
+        displayName.toLowerCase().includes(q) ||
+        (a.isExternal && 'তালিকার বাইরে'.includes(q)) ||
         (m?.memberNo.toLowerCase().includes(q) ?? false) ||
         (m?.area.toLowerCase().includes(q) ?? false)
       );
@@ -445,6 +489,63 @@ export function AdminCommitteeManager() {
     }
   };
 
+  const handleManualPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (manualPhotoInputRef.current) manualPhotoInputRef.current.value = '';
+    if (!file) return;
+    setManualReadingPhoto(true);
+    try {
+      const res = await readImageFile(file, { preserveOriginal: true });
+      if (!res.ok) {
+        showToast(res.error || 'ছবি পড়া যায়নি', 'error');
+        return;
+      }
+      setManualPhotoUrl(res.dataUrl);
+    } finally {
+      setManualReadingPhoto(false);
+    }
+  };
+
+  const handleEditPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (editPhotoInputRef.current) editPhotoInputRef.current.value = '';
+    if (!file) return;
+    setEditingReadingPhoto(true);
+    try {
+      const res = await readImageFile(file, { preserveOriginal: true });
+      if (!res.ok) {
+        showToast(res.error || 'ছবি পড়া যায়নি', 'error');
+        return;
+      }
+      setEditingPhotoUrl(res.dataUrl);
+      setEditingPhotoChanged(true);
+      setEditingRemovePhoto(false);
+    } finally {
+      setEditingReadingPhoto(false);
+    }
+  };
+
+  const handleManualAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommittee) return;
+    if (!manualName.trim()) {
+      showToast('অনুগ্রহ করে সদস্যের নাম লিখুন', 'error');
+      return;
+    }
+    setBusy(true);
+    const ok = await assignExternalCommitteeMember(selectedCommittee.id, {
+      name: manualName.trim(),
+      role: manualRole.trim() || 'সদস্য',
+      photoUrl: manualPhotoUrl || undefined,
+    });
+    setBusy(false);
+    if (!ok) return;
+    showToast('তালিকার বাইরের সদস্য কমিটিতে যুক্ত হয়েছে');
+    setManualName('');
+    setManualRole('');
+    setManualPhotoUrl('');
+  };
+
   const handleSingleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCommittee || !singleMemberId) {
@@ -489,6 +590,35 @@ export function AdminCommitteeManager() {
     setEditingMemberId(null);
     setEditingRole('');
     showToast('পদবি আপডেট করা হয়েছে');
+  };
+
+  const handleSaveExternalEdit = async (memberId: string) => {
+    if (!selectedCommittee) return;
+    if (!editingName.trim()) {
+      showToast('অনুগ্রহ করে নাম লিখুন', 'error');
+      return;
+    }
+    setBusy(true);
+    const ok = await assignExternalCommitteeMember(selectedCommittee.id, {
+      memberId,
+      name: editingName.trim(),
+      role: editingRole.trim() || 'সদস্য',
+      ...(editingRemovePhoto
+        ? { removePhoto: true }
+        : editingPhotoChanged
+          ? { photoUrl: editingPhotoUrl || '' }
+          : {}),
+    });
+    setBusy(false);
+    if (!ok) return;
+    setEditingMemberId(null);
+    setEditingIsExternal(false);
+    setEditingName('');
+    setEditingRole('');
+    setEditingPhotoUrl(undefined);
+    setEditingPhotoChanged(false);
+    setEditingRemovePhoto(false);
+    showToast('সদস্যের তথ্য আপডেট করা হয়েছে');
   };
 
   const handleBulkRemoveSubmit = async () => {
@@ -640,12 +770,9 @@ export function AdminCommitteeManager() {
           ) : null}
         </div>
 
-        {/* Single Member Add Panel */}
+        {/* Single Member Add Panel (2 Options: From Member List vs Manual/External) */}
         {activePanel === 'single-add' ? (
-          <form
-            onSubmit={handleSingleAddSubmit}
-            className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:p-5 space-y-4"
-          >
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">নতুন সদস্য যোগ করুন</h3>
               <button
@@ -657,176 +784,303 @@ export function AdminCommitteeManager() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="rounded-lg border border-blue-100 bg-white/80 p-3 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <Filter className="w-3.5 h-3.5 text-blue-600" />
-                  <span>বিভাগ ও জেলা অনুযায়ী ফিল্টার</span>
-                </span>
-                {singleDivision || singleDistrict ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSingleDivision('');
-                      setSingleDistrict('');
-                      setSingleMemberId('');
-                    }}
-                    className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
-                  >
-                    ফিল্টার মুছুন
-                  </button>
-                ) : null}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <select
-                  value={singleDivision}
-                  onChange={(e) => {
-                    const nextDiv = e.target.value;
-                    setSingleDivision(nextDiv);
-                    setSingleDistrict('');
-                    setSingleMemberId('');
-                  }}
-                  aria-label="বিভাগ নির্বাচন করুন"
-                  className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500"
-                >
-                  <option value="">সব বিভাগ ({toBnDigits(sortedMembers.length)} জন)</option>
-                  {divisionStats.map((d) => (
-                    <option key={d.name} value={d.name}>
-                      {d.name} বিভাগ ({toBnDigits(d.count)} জন)
-                    </option>
-                  ))}
-                </select>
-                <select
-                  disabled={!singleDivision}
-                  value={singleDistrict}
-                  onChange={(e) => {
-                    setSingleDistrict(e.target.value);
-                    setSingleMemberId('');
-                  }}
-                  aria-label="জেলা নির্বাচন করুন"
-                  className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                >
-                  <option value="">
-                    {singleDivision ? `সব জেলা (${singleDivision})` : 'আগে বিভাগ নির্বাচন করুন'}
-                  </option>
-                  {singleDistrictStats.map((dist) => (
-                    <option key={dist.name} value={dist.name}>
-                      {dist.name} ({toBnDigits(dist.count)} জন)
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {singleDivision ? (
-                <p className="text-xs text-blue-700 inline-flex items-center gap-1 tabular-nums">
-                  <MapPin className="w-3 h-3 shrink-0" />
-                  <span>
-                    {singleDivision}
-                    {singleDistrict ? ` · ${singleDistrict}` : ' বিভাগ'}:{' '}
-                    {toBnDigits(singleFilteredMembers.length)} জন সদস্য পাওয়া গেছে
-                  </span>
-                </p>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {(
-                  [
-                    { id: 'all', label: 'সবাই' },
-                    { id: 'none', label: 'কোনো কমিটিতে নেই' },
-                    { id: 'in_other', label: 'অন্য কমিটিতে আছে' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setSingleMembershipFilter(opt.id);
-                      setSingleMemberId('');
-                    }}
-                    className={`px-2.5 py-1 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
-                      singleMembershipFilter === opt.id
-                        ? opt.id === 'in_other'
-                          ? 'bg-amber-600 text-white border-amber-600'
-                          : 'bg-blue-700 text-white border-blue-700'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
-                value={singleSearch}
-                onChange={(e) => setSingleSearch(e.target.value)}
-                placeholder="নাম, সদস্য নং বা এলাকা লিখে খুঁজুন..."
-                className="sm:col-span-2 px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
-              />
-              <select
-                required
-                value={singleMemberId}
-                onChange={(e) => setSingleMemberId(e.target.value)}
-                className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
-              >
-                <option value="">সদস্য নির্বাচন করুন...</option>
-                {singleFilteredMembers.map((m) => {
-                  const loc = memberLocationsById.get(m.id);
-                  const locLabel = loc?.district || loc?.division || m.area;
-                  const others = otherCommitteesByMemberId.get(m.id) || [];
-                  const otherTag =
-                    others.length === 1
-                      ? ` [অন্য কমিটিতে: ${others[0].committeeName}]`
-                      : others.length > 1
-                        ? ` [${toBnDigits(others.length)}টি অন্য কমিটিতে]`
-                        : '';
-                  return (
-                    <option key={m.id} value={m.id}>
-                      {m.name} ({m.memberNo})
-                      {locLabel ? ` · ${locLabel}` : ''}
-                      {assignedIdSet.has(m.id) ? ' — এই কমিটিতে যুক্ত' : ''}
-                      {otherTag}
-                    </option>
-                  );
-                })}
-              </select>
-              <input
-                type="text"
-                value={singleRole}
-                onChange={(e) => setSingleRole(e.target.value)}
-                placeholder="পদবি (যেমন: সভাপতি, উপদেষ্টা, সদস্য)"
-                className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            {singleMemberId && (otherCommitteesByMemberId.get(singleMemberId)?.length || 0) > 0 ? (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
-                <Layers className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <p className="font-semibold">এই সদস্য ইতিমধ্যে অন্য কমিটিতে আছেন:</p>
-                  <p className="text-amber-800 leading-relaxed">
-                    {formatOtherCommitteeSummary(otherCommitteesByMemberId.get(singleMemberId) || [])}
-                  </p>
-                </div>
-              </div>
-            ) : null}
-            <div className="flex items-center gap-2.5">
+            {/* 2-Option Segmented Selector */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-white border border-blue-200/80 rounded-lg">
               <button
-                type="submit"
-                disabled={busy || !singleMemberId}
-                className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => setSingleAddMode('list')}
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  singleAddMode === 'list'
+                    ? 'bg-blue-700 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
               >
-                যোগ করুন
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span>সদস্য তালিকা থেকে</span>
               </button>
               <button
                 type="button"
-                onClick={resetDetailPanels}
-                className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                onClick={() => setSingleAddMode('manual')}
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  singleAddMode === 'manual'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
               >
-                বাতিল
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>ম্যানুয়াল (তালিকার বাইরে)</span>
               </button>
             </div>
-          </form>
+
+            {singleAddMode === 'list' ? (
+              <form onSubmit={handleSingleAddSubmit} className="space-y-4">
+                <div className="rounded-lg border border-blue-100 bg-white/80 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <Filter className="w-3.5 h-3.5 text-blue-600" />
+                      <span>বিভাগ ও জেলা অনুযায়ী ফিল্টার</span>
+                    </span>
+                    {singleDivision || singleDistrict ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSingleDivision('');
+                          setSingleDistrict('');
+                          setSingleMemberId('');
+                        }}
+                        className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+                      >
+                        ফিল্টার মুছুন
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <select
+                      value={singleDivision}
+                      onChange={(e) => {
+                        const nextDiv = e.target.value;
+                        setSingleDivision(nextDiv);
+                        setSingleDistrict('');
+                        setSingleMemberId('');
+                      }}
+                      aria-label="বিভাগ নির্বাচন করুন"
+                      className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500"
+                    >
+                      <option value="">সব বিভাগ ({toBnDigits(sortedMembers.length)} জন)</option>
+                      {divisionStats.map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.name} বিভাগ ({toBnDigits(d.count)} জন)
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      disabled={!singleDivision}
+                      value={singleDistrict}
+                      onChange={(e) => {
+                        setSingleDistrict(e.target.value);
+                        setSingleMemberId('');
+                      }}
+                      aria-label="জেলা নির্বাচন করুন"
+                      className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      <option value="">
+                        {singleDivision ? `সব জেলা (${singleDivision})` : 'আগে বিভাগ নির্বাচন করুন'}
+                      </option>
+                      {singleDistrictStats.map((dist) => (
+                        <option key={dist.name} value={dist.name}>
+                          {dist.name} ({toBnDigits(dist.count)} জন)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {singleDivision ? (
+                    <p className="text-xs text-blue-700 inline-flex items-center gap-1 tabular-nums">
+                      <MapPin className="w-3 h-3 shrink-0" />
+                      <span>
+                        {singleDivision}
+                        {singleDistrict ? ` · ${singleDistrict}` : ' বিভাগ'}:{' '}
+                        {toBnDigits(singleFilteredMembers.length)} জন সদস্য পাওয়া গেছে
+                      </span>
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {(
+                      [
+                        { id: 'all', label: 'সবাই' },
+                        { id: 'none', label: 'কোনো কমিটিতে নেই' },
+                        { id: 'in_other', label: 'অন্য কমিটিতে আছে' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setSingleMembershipFilter(opt.id);
+                          setSingleMemberId('');
+                        }}
+                        className={`px-2.5 py-1 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                          singleMembershipFilter === opt.id
+                            ? opt.id === 'in_other'
+                              ? 'bg-amber-600 text-white border-amber-600'
+                              : 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={singleSearch}
+                    onChange={(e) => setSingleSearch(e.target.value)}
+                    placeholder="নাম, সদস্য নং বা এলাকা লিখে খুঁজুন..."
+                    className="sm:col-span-2 px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+                  />
+                  <select
+                    required
+                    value={singleMemberId}
+                    onChange={(e) => setSingleMemberId(e.target.value)}
+                    className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="">সদস্য নির্বাচন করুন...</option>
+                    {singleFilteredMembers.map((m) => {
+                      const loc = memberLocationsById.get(m.id);
+                      const locLabel = loc?.district || loc?.division || m.area;
+                      const others = otherCommitteesByMemberId.get(m.id) || [];
+                      const otherTag =
+                        others.length === 1
+                          ? ` [অন্য কমিটিতে: ${others[0].committeeName}]`
+                          : others.length > 1
+                            ? ` [${toBnDigits(others.length)}টি অন্য কমিটিতে]`
+                            : '';
+                      return (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.memberNo})
+                          {locLabel ? ` · ${locLabel}` : ''}
+                          {assignedIdSet.has(m.id) ? ' — এই কমিটিতে যুক্ত' : ''}
+                          {otherTag}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <input
+                    type="text"
+                    value={singleRole}
+                    onChange={(e) => setSingleRole(e.target.value)}
+                    placeholder="পদবি (যেমন: সভাপতি, উপদেষ্টা, সদস্য)"
+                    className="px-3 py-2 min-h-[40px] text-sm bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                {singleMemberId && (otherCommitteesByMemberId.get(singleMemberId)?.length || 0) > 0 ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
+                    <Layers className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">এই সদস্য ইতিমধ্যে অন্য কমিটিতে আছেন:</p>
+                      <p className="text-amber-800 leading-relaxed">
+                        {formatOtherCommitteeSummary(otherCommitteesByMemberId.get(singleMemberId) || [])}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="submit"
+                    disabled={busy || !singleMemberId}
+                    className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    যোগ করুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetDetailPanels}
+                    className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleManualAddSubmit} className="space-y-4">
+                <p className="text-xs text-slate-600">
+                  সদস্য তালিকার বাইরে থেকে কারো নাম, পদবি ও ছবি আপলোড করে সরাসরি এই কমিটিতে যোগ করুন। এটি কমিটির তালিকা ও ফটোকার্ডে দেখা যাবে।
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                    placeholder="পূর্ণ নাম * (যেমন: মোঃ করিম উদ্দিন)"
+                    className="px-3 py-2 min-h-[42px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    value={manualRole}
+                    onChange={(e) => setManualRole(e.target.value)}
+                    placeholder="পদবি (যেমন: সভাপতি, উপদেষ্টা, সদস্য)"
+                    className="px-3 py-2 min-h-[42px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-wrap items-center gap-4">
+                  {manualPhotoUrl ? (
+                    <img
+                      src={manualPhotoUrl}
+                      alt={manualName || 'প্রিভিউ'}
+                      className="w-16 h-16 rounded-xl object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-xl bg-slate-100 border border-dashed border-slate-300 text-slate-500 flex items-center justify-center shrink-0">
+                      <Camera className="w-6 h-6" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-800">ছবি আপলোড করুন (ঐচ্ছিক)</p>
+                    <p className="text-[11px] text-slate-500">
+                      মূল সাইজ ও রেজুলেশনে সংরক্ষণ হবে যাতে ফটোকার্ড ঘোলা না হয়।
+                    </p>
+                    <input
+                      ref={manualPhotoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleManualPhotoChange}
+                      className="hidden"
+                    />
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={manualReadingPhoto || busy}
+                        onClick={() => manualPhotoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>
+                          {manualReadingPhoto
+                            ? 'পড়া হচ্ছে...'
+                            : manualPhotoUrl
+                              ? 'ছবি পরিবর্তন করুন'
+                              : 'ছবি নির্বাচন করুন'}
+                        </span>
+                      </button>
+                      {manualPhotoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => setManualPhotoUrl('')}
+                          className="px-2.5 py-1.5 min-h-[34px] text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
+                        >
+                          ছবি মুছুন
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="submit"
+                    disabled={busy || manualReadingPhoto || !manualName.trim()}
+                    className="px-5 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {busy ? 'যোগ হচ্ছে...' : 'যোগ করুন'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetDetailPanels}
+                    className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         ) : null}
 
         {/* 2-Step Bulk Add Wizard */}
@@ -1330,10 +1584,25 @@ export function AdminCommitteeManager() {
           ) : (
             <div className="space-y-2.5">
               {filteredAssignments.map((assignment) => {
-                const mem = membersById.get(assignment.memberId);
+                const isExt = Boolean(assignment.isExternal);
+                const mem = isExt ? undefined : membersById.get(assignment.memberId);
+                const displayName = isExt
+                  ? assignment.name || 'নাম নেই'
+                  : mem?.name || 'অজানা সদস্য';
+                const displayPhoto = isExt ? assignment.photoUrl : mem?.photoUrl;
                 const isEditing = editingMemberId === assignment.memberId;
                 const isRemoveChecked = removeSelectedIds.includes(assignment.memberId);
                 const isBulkRemove = activePanel === 'bulk-remove';
+                const previewPhotoForEdit = editingRemovePhoto ? undefined : editingPhotoUrl;
+                const preloadTarget = isExt
+                  ? assignment.photoUrl
+                    ? {
+                        id: assignment.memberId,
+                        photoUrl: assignment.photoUrl,
+                        photoVisible: true,
+                      }
+                    : null
+                  : mem || null;
 
                 return (
                   <div
@@ -1360,101 +1629,223 @@ export function AdminCommitteeManager() {
                         />
                       ) : null}
 
-                      {mem?.photoUrl ? (
+                      {isEditing && editingIsExternal ? (
+                        previewPhotoForEdit ? (
+                          <ResilientImage
+                            src={previewPhotoForEdit}
+                            alt={editingName || displayName}
+                            className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-slate-100 border border-dashed border-slate-300 text-slate-500 text-xs font-bold flex items-center justify-center shrink-0">
+                            {getInitials(editingName || displayName || 'স')}
+                          </div>
+                        )
+                      ) : displayPhoto ? (
                         <ResilientImage
-                          src={mem.photoUrl}
-                          alt={mem.name}
+                          src={displayPhoto}
+                          alt={displayName}
                           className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
                         />
                       ) : (
                         <div className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
-                          {getInitials(mem?.name || 'স')}
+                          {getInitials(displayName || 'স')}
                         </div>
                       )}
 
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-baseline gap-x-2">
-                          <p className="text-sm font-semibold text-slate-900 truncate">
-                            {mem?.name || 'অজানা সদস্য'}
-                          </p>
-                          {mem?.memberNo ? (
-                            <span className="text-xs text-slate-400 tabular-nums">
-                              {mem.memberNo}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        {isEditing ? (
-                          <div className="mt-1.5 flex items-center gap-1.5 max-w-xs">
+                        {isEditing && editingIsExternal ? (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editingName}
+                                onChange={(e) => setEditingName(e.target.value)}
+                                placeholder="নাম *"
+                                className="px-2.5 py-1.5 text-xs border border-blue-400 rounded-md focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                value={editingRole}
+                                onChange={(e) => setEditingRole(e.target.value)}
+                                placeholder="পদবি লিখুন"
+                                className="px-2.5 py-1.5 text-xs border border-blue-400 rounded-md focus:outline-none"
+                              />
+                            </div>
                             <input
-                              type="text"
-                              autoFocus
-                              value={editingRole}
-                              onChange={(e) => setEditingRole(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  requestSaveInlineRole(assignment.memberId, mem?.name || 'সদস্য');
-                                } else if (e.key === 'Escape') {
-                                  setEditingMemberId(null);
-                                  setEditingRole('');
-                                }
-                              }}
-                              placeholder="পদবি লিখুন"
-                              className="flex-1 px-2.5 py-1 text-xs border border-blue-400 rounded-md focus:outline-none"
+                              ref={editPhotoInputRef}
+                              type="file"
+                              accept="image/*"
+                              onChange={handleEditPhotoChange}
+                              className="hidden"
                             />
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                requestSaveInlineRole(assignment.memberId, mem?.name || 'সদস্য')
-                              }
-                              aria-label="সংরক্ষণ করুন"
-                              className="p-1.5 text-white bg-emerald-600 hover:bg-emerald-700 rounded-md cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingMemberId(null);
-                                setEditingRole('');
-                              }}
-                              aria-label="বাতিল"
-                              className="p-1.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={editingReadingPhoto || busy}
+                                onClick={() => editPhotoInputRef.current?.click()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer"
+                              >
+                                <Camera className="w-3 h-3" />
+                                <span>
+                                  {editingReadingPhoto
+                                    ? 'পড়া হচ্ছে...'
+                                    : previewPhotoForEdit
+                                      ? 'ছবি বদলান'
+                                      : 'ছবি যোগ করুন'}
+                                </span>
+                              </button>
+                              {previewPhotoForEdit ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingRemovePhoto(true);
+                                    setEditingPhotoUrl(undefined);
+                                    setEditingPhotoChanged(false);
+                                  }}
+                                  className="px-2 py-1 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer"
+                                >
+                                  ছবি মুছুন
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                disabled={busy || editingReadingPhoto || !editingName.trim()}
+                                onClick={() => void handleSaveExternalEdit(assignment.memberId)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>সেভ</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingMemberId(null);
+                                  setEditingIsExternal(false);
+                                  setEditingName('');
+                                  setEditingRole('');
+                                  setEditingPhotoUrl(undefined);
+                                  setEditingPhotoChanged(false);
+                                  setEditingRemovePhoto(false);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>বাতিল</span>
+                              </button>
+                            </div>
                           </div>
                         ) : (
-                          <div className="space-y-0.5">
-                            <p className="text-xs text-slate-500 truncate">{assignment.role}</p>
-                            {(otherCommitteesByMemberId.get(assignment.memberId)?.length || 0) >
-                            0 ? (
-                              <p className="text-[11px] text-amber-800 inline-flex items-center gap-1 max-w-full">
-                                <Layers className="w-3 h-3 text-amber-600 shrink-0" />
-                                <span className="truncate">
-                                  অন্য কমিটিতেও:{' '}
-                                  {formatOtherCommitteeSummary(
-                                    otherCommitteesByMemberId.get(assignment.memberId) || [],
-                                  )}
-                                </span>
+                          <>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <p className="text-sm font-semibold text-slate-900 truncate">
+                                {displayName}
                               </p>
-                            ) : null}
-                          </div>
+                              {isExt ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                  তালিকার বাইরে
+                                </span>
+                              ) : mem?.memberNo ? (
+                                <span className="text-xs text-slate-400 tabular-nums">
+                                  {mem.memberNo}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            {isEditing ? (
+                              <div className="mt-1.5 flex items-center gap-1.5 max-w-xs">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingRole}
+                                  onChange={(e) => setEditingRole(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      requestSaveInlineRole(assignment.memberId, displayName);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingMemberId(null);
+                                      setEditingRole('');
+                                    }
+                                  }}
+                                  placeholder="পদবি লিখুন"
+                                  className="flex-1 px-2.5 py-1 text-xs border border-blue-400 rounded-md focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    requestSaveInlineRole(assignment.memberId, displayName)
+                                  }
+                                  aria-label="সংরক্ষণ করুন"
+                                  className="p-1.5 text-white bg-emerald-600 hover:bg-emerald-700 rounded-md cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMemberId(null);
+                                    setEditingRole('');
+                                  }}
+                                  aria-label="বাতিল"
+                                  className="p-1.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <p className="text-xs text-slate-500 truncate">{assignment.role}</p>
+                                {!isExt &&
+                                (otherCommitteesByMemberId.get(assignment.memberId)?.length || 0) >
+                                  0 ? (
+                                  <p className="text-[11px] text-amber-800 inline-flex items-center gap-1 max-w-full">
+                                    <Layers className="w-3 h-3 text-amber-600 shrink-0" />
+                                    <span className="truncate">
+                                      অন্য কমিটিতেও:{' '}
+                                      {formatOtherCommitteeSummary(
+                                        otherCommitteesByMemberId.get(assignment.memberId) || [],
+                                      )}
+                                    </span>
+                                  </p>
+                                ) : null}
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
 
                     {!isBulkRemove && !isEditing ? (
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isExt || mem ? (
+                          <button
+                            type="button"
+                            onMouseEnter={() => preloadTarget && preloadPhotocardAssets(preloadTarget)}
+                            onClick={() => setCardTargetMemberId(assignment.memberId)}
+                            title="ফটোকার্ড দেখুন"
+                            aria-label={`${displayName} এর ফটোকার্ড`}
+                            className="p-2 text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer"
+                          >
+                            <IdCard className="w-3.5 h-3.5" />
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => {
                             setEditingMemberId(assignment.memberId);
                             setEditingRole(assignment.role);
+                            setEditingIsExternal(isExt);
+                            if (isExt) {
+                              setEditingName(assignment.name || '');
+                              setEditingPhotoUrl(assignment.photoUrl);
+                              setEditingPhotoChanged(false);
+                              setEditingRemovePhoto(false);
+                            }
                           }}
-                          aria-label={`${mem?.name || 'সদস্য'} এর পদবি পরিবর্তন`}
+                          aria-label={`${displayName} এর তথ্য পরিবর্তন`}
                           className="p-2 text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -1465,7 +1856,7 @@ export function AdminCommitteeManager() {
                           onClick={() =>
                             setPendingConfirm({
                               title: 'সদস্যকে কমিটি থেকে সরান',
-                              message: `আপনি কি '${mem?.name || 'সদস্য'}'-কে "${selectedCommittee.name}" কমিটি থেকে সরাতে চান?`,
+                              message: `আপনি কি '${displayName}'-কে "${selectedCommittee.name}" কমিটি থেকে সরাতে চান?`,
                               tone: 'danger',
                               busyLabel: 'মুছে ফেলা হচ্ছে...',
                               action: async () => {
@@ -1479,7 +1870,7 @@ export function AdminCommitteeManager() {
                               },
                             })
                           }
-                          aria-label={`${mem?.name || 'সদস্য'} কে সরান`}
+                          aria-label={`${displayName} কে সরান`}
                           className="p-2 text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1507,6 +1898,43 @@ export function AdminCommitteeManager() {
             setPendingConfirm(null);
           }}
         />
+
+        {(() => {
+          if (!cardTargetMemberId) return null;
+          const cardAssignment = selectedCommittee.assignments.find(
+            (a) => a.memberId === cardTargetMemberId,
+          );
+          if (!cardAssignment) return null;
+          const isExt = Boolean(cardAssignment.isExternal);
+          const cardMember: Member | null = isExt
+            ? {
+                id: cardAssignment.memberId,
+                memberNo: 'তালিকার বাইরে',
+                name: cardAssignment.name || 'নাম নেই',
+                age: 0,
+                profession: cardAssignment.role || 'সদস্য',
+                area: '',
+                phone: '',
+                email: '',
+                hobbies: '',
+                about: '',
+                photoUrl: cardAssignment.photoUrl,
+                photoVisible: Boolean(cardAssignment.photoUrl),
+                joinedAt: '',
+              }
+            : membersById.get(cardAssignment.memberId) || null;
+          if (!cardMember) return null;
+          return (
+            <Suspense fallback={null}>
+              <DigitalIdCardModal
+                member={cardMember}
+                initialCommitteeId={selectedCommittee.id}
+                isExternal={isExt}
+                onClose={() => setCardTargetMemberId(null)}
+              />
+            </Suspense>
+          );
+        })()}
       </div>
     );
   }

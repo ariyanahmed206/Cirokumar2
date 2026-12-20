@@ -84,8 +84,28 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
     null,
   );
   const committee = state.committees.find((c) => c.id === committeeId);
+  const activeAssignment = cardTarget && committee
+    ? committee.assignments.find((a) => a.memberId === cardTarget.memberId) || null
+    : null;
+  const activeIsExternal = Boolean(activeAssignment?.isExternal);
   const activeCardMember: Member | null = cardTarget
-    ? state.members.find((m) => m.id === cardTarget.memberId) || null
+    ? activeIsExternal && activeAssignment
+      ? {
+          id: activeAssignment.memberId,
+          memberNo: 'তালিকার বাইরে',
+          name: activeAssignment.name || 'নাম নেই',
+          age: 0,
+          profession: activeAssignment.role || 'সদস্য',
+          area: '',
+          phone: '',
+          email: '',
+          hobbies: '',
+          about: '',
+          photoUrl: activeAssignment.photoUrl,
+          photoVisible: Boolean(activeAssignment.photoUrl),
+          joinedAt: '',
+        }
+      : state.members.find((m) => m.id === cardTarget.memberId) || null
     : null;
 
   useEffect(() => {
@@ -93,6 +113,16 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
     document.title = `${committee.name} — চিরকুমার সংঘ বাংলাদেশ`;
     preloadPhotocardAssets();
     for (const assignment of committee.assignments.slice(0, 8)) {
+      if (assignment.isExternal) {
+        if (assignment.photoUrl) {
+          preloadPhotocardAssets({
+            id: assignment.memberId,
+            photoUrl: assignment.photoUrl,
+            photoVisible: true,
+          });
+        }
+        continue;
+      }
       const m = state.members.find((mem) => mem.id === assignment.memberId);
       if (m && m.photoVisible && m.photoUrl) {
         preloadPhotocardAssets(m);
@@ -161,30 +191,48 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
               {committee.assignments.map((assignment) => {
-                const member = state.members.find((m) => m.id === assignment.memberId);
+                const isExternal = Boolean(assignment.isExternal);
+                const member = isExternal
+                  ? null
+                  : state.members.find((m) => m.id === assignment.memberId) || null;
+                const displayName = isExternal
+                  ? assignment.name || 'নাম নেই'
+                  : member?.name || 'নাম নেই';
+                const displayPhoto = isExternal ? assignment.photoUrl : member?.photoUrl;
+                const canOpenProfile = Boolean(member);
+                const canOpenCard = Boolean(member || isExternal);
+                const preloadTarget = isExternal
+                  ? assignment.photoUrl
+                    ? {
+                        id: assignment.memberId,
+                        photoUrl: assignment.photoUrl,
+                        photoVisible: true,
+                      }
+                    : null
+                  : member;
                 return (
                   <article
                     key={assignment.memberId}
-                    onClick={() => member && navigate(`/member/${member.id}`)}
+                    onClick={() => canOpenProfile && member && navigate(`/member/${member.id}`)}
                     className={`rounded-xl border border-slate-200 bg-white p-5 flex items-center gap-4 ${
-                      member ? 'hover:border-blue-300 cursor-pointer transition-colors' : ''
+                      canOpenProfile ? 'hover:border-blue-300 cursor-pointer transition-colors' : ''
                     }`}
                   >
-                    {member?.photoUrl ? (
+                    {displayPhoto ? (
                       <ResilientImage
-                        src={member.photoUrl}
-                        alt={member.name}
+                        src={displayPhoto}
+                        alt={displayName}
                         className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
                       />
                     ) : (
                       <div className="w-14 h-14 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold text-lg flex items-center justify-center shrink-0">
-                        {getInitials(member?.name || 'স')}
+                        {getInitials(displayName || 'স')}
                       </div>
                     )}
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="text-xs font-semibold text-blue-700">{assignment.role}</p>
                       <h3 className="text-base font-bold text-slate-900 truncate">
-                        {member?.name || 'নাম নেই'}
+                        {displayName}
                       </h3>
                       {member ? (
                         <p className="text-xs text-slate-500 truncate tabular-nums">
@@ -192,14 +240,17 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                         </p>
                       ) : null}
                     </div>
-                    {member ? (
+                    {canOpenCard ? (
                       <button
                         type="button"
-                        onMouseEnter={() => preloadPhotocardAssets(member)}
-                        onTouchStart={() => preloadPhotocardAssets(member)}
+                        onMouseEnter={() => preloadTarget && preloadPhotocardAssets(preloadTarget)}
+                        onTouchStart={() => preloadTarget && preloadPhotocardAssets(preloadTarget)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setCardTarget({ memberId: member.id, committeeId: committee.id });
+                          setCardTarget({
+                            memberId: assignment.memberId,
+                            committeeId: committee.id,
+                          });
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors shrink-0 cursor-pointer"
                       >
@@ -220,6 +271,7 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
           <DigitalIdCardModal
             member={activeCardMember}
             initialCommitteeId={cardTarget.committeeId}
+            isExternal={activeIsExternal}
             onClose={() => setCardTarget(null)}
           />
         </Suspense>

@@ -19,10 +19,20 @@ import { MemberAudioCallSession, MemberInboxPartner } from '../types';
 import { getInitials, toBnDigits } from '../utils/bengali';
 import { ResilientImage } from './ResilientImage';
 
-const ICE_SERVERS: RTCIceServer[] = [
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:openrelay.metered.ca:80' },
+  {
+    urls: [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
 ];
 
 type CallPhase = 'idle' | 'outgoing_ringing' | 'incoming_ringing' | 'connecting' | 'active';
@@ -125,13 +135,17 @@ export function MemberCallOverlay() {
   const [busyAction, setBusyAction] = useState(false);
   const [micBlockedReason, setMicBlockedReason] = useState<string | null>(null);
   const [micRetrying, setMicRetrying] = useState(false);
+  const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const audioTransceiverRef = useRef<RTCRtpTransceiver | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const addedCandidateKeysRef = useRef<Set<string>>(new Set());
   const pendingIceQueueRef = useRef<RTCIceCandidateInit[]>([]);
+  const candidateSendQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const disconnectTimerRef = useRef<number | null>(null);
   const callSessionRef = useRef<MemberAudioCallSession | null>(null);
   const phaseRef = useRef<CallPhase>('idle');
   const durationSecRef = useRef(0);
@@ -141,6 +155,7 @@ export function MemberCallOverlay() {
   const boostGainRef = useRef<GainNode | null>(null);
   const mutedRef = useRef(false);
   const localOnHoldRef = useRef(false);
+  const isEitherHoldRef = useRef(false);
 
   useEffect(() => {
     callSessionRef.current = callSession;
@@ -229,7 +244,47 @@ export function MemberCallOverlay() {
     [stopRingtone],
   );
 
+  const clearDisconnectTimer = useCallback(() => {
+    if (disconnectTimerRef.current) {
+      window.clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const attemptPlayRemoteAudio = useCallback(async () => {
+    const audioEl = remoteAudioRef.current;
+    if (!audioEl) return;
+    audioEl.muted = isEitherHoldRef.current;
+    if (!boostCtxRef.current || boostCtxRef.current.state !== 'running') {
+      audioEl.volume = 1;
+    }
+    try {
+      await audioEl.play();
+      setAudioPlaybackBlocked(false);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        setAudioPlaybackBlocked(true);
+      }
+    }
+  }, []);
+
+  const unlockRemoteAudioGesture = useCallback(() => {
+    const audioEl = remoteAudioRef.current;
+    if (!audioEl) return;
+    try {
+      audioEl.muted = false;
+      audioEl.volume = 1;
+      const p = audioEl.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => setAudioPlaybackBlocked(false)).catch(() => undefined);
+      }
+    } catch {
+      // ignore unlock error prior to stream attachment
+    }
+  }, []);
+
   const cleanupPeer = useCallback(() => {
+    clearDisconnectTimer();
     stopRingtone();
     teardownLoudspeakerBoost();
     if (localStreamRef.current) {
@@ -247,6 +302,7 @@ export function MemberCallOverlay() {
         pcRef.current.ontrack = null;
         pcRef.current.onicecandidate = null;
         pcRef.current.onconnectionstatechange = null;
+        pcRef.current.oniceconnectionstatechange = null;
         pcRef.current.close();
       } catch {
         // ignore
@@ -260,8 +316,10 @@ export function MemberCallOverlay() {
     }
     addedCandidateKeysRef.current.clear();
     pendingIceQueueRef.current = [];
+    candidateSendQueueRef.current = Promise.resolve();
     audioTransceiverRef.current = null;
     durationSecRef.current = 0;
+    setAudioPlaybackBlocked(false);
     setMicBlockedReason(null);
     setMicRetrying(false);
     setMuted(false);
@@ -271,7 +329,7 @@ export function MemberCallOverlay() {
     setDurationSec(0);
     setPhase('idle');
     setCallSession(null);
-  }, [stopRingtone, teardownLoudspeakerBoost]);
+  }, [clearDisconnectTimer, stopRingtone, teardownLoudspeakerBoost]);
 
   useEffect(() => {
     if (!currentMemberAuth) {
@@ -301,6 +359,7 @@ export function MemberCallOverlay() {
   const isEitherHold = localOnHold || peerOnHold;
 
   useEffect(() => {
+    isEitherHoldRef.current = isEitherHold;
     if (localStreamRef.current) {
       const shouldTransmit = !muted && !localOnHold;
       for (const track of localStreamRef.current.getAudioTracks()) {
@@ -310,8 +369,36 @@ export function MemberCallOverlay() {
     const audioEl = remoteAudioRef.current;
     if (audioEl) {
       audioEl.muted = isEitherHold;
+      if (!isEitherHold && (!boostCtxRef.current || boostCtxRef.current.state !== 'running')) {
+        audioEl.volume = 1;
+      }
     }
   }, [muted, localOnHold, isEitherHold]);
+
+  // Fetch optional private TURN server credentials from server when logged in
+  useEffect(() => {
+    if (!currentMemberAuth || !isCloudSynced) return;
+    let cancelled = false;
+    void fetch('/api/member-calls/ice-servers', {
+      headers: getMemberAuthHeaders(),
+      credentials: 'include',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { hasCustomTurn?: boolean; iceServers?: RTCIceServer[] } | null) => {
+        if (cancelled || !body?.iceServers || !Array.isArray(body.iceServers)) return;
+        if (body.hasCustomTurn) {
+          iceServersRef.current = body.iceServers;
+        } else {
+          iceServersRef.current = DEFAULT_ICE_SERVERS;
+        }
+      })
+      .catch(() => {
+        iceServersRef.current = DEFAULT_ICE_SERVERS;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentMemberAuth, isCloudSynced, getMemberAuthHeaders]);
 
   const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
     if (!pc.remoteDescription) return;
@@ -345,18 +432,27 @@ export function MemberCallOverlay() {
   }, []);
 
   const sendIceCandidateToServer = useCallback(
-    async (callId: string, candidate: RTCIceCandidate) => {
+    (callId: string, candidate: RTCIceCandidate) => {
       if (!callId || !isCloudSynced) return;
-      try {
-        await fetch(`/api/member-calls/${encodeURIComponent(callId)}/candidate`, {
-          method: 'POST',
-          headers: getMemberAuthHeaders(),
-          credentials: 'include',
-          body: JSON.stringify({ candidate: JSON.stringify(candidate.toJSON()) }),
+      const serialized = JSON.stringify(candidate.toJSON());
+      candidateSendQueueRef.current = candidateSendQueueRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          if (!callSessionRef.current || callSessionRef.current.id !== callId) {
+            // Still allow sending during initial call setup before setCallSession resolves
+            if (phaseRef.current === 'idle') return;
+          }
+          try {
+            await fetch(`/api/member-calls/${encodeURIComponent(callId)}/candidate`, {
+              method: 'POST',
+              headers: getMemberAuthHeaders(),
+              credentials: 'include',
+              body: JSON.stringify({ candidate: serialized }),
+            });
+          } catch {
+            // ignore transient network failure
+          }
         });
-      } catch {
-        // ignore transient network failure
-      }
     },
     [isCloudSynced, getMemberAuthHeaders],
   );
@@ -411,50 +507,80 @@ export function MemberCallOverlay() {
     return () => window.clearTimeout(timer);
   }, [phase, endOrRejectCall]);
 
-  const createConfiguredPeer = useCallback(
-    (stream: MediaStream | null, getCallId: () => string) => {
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-      const audioTrack = stream?.getAudioTracks()[0] || null;
-      if (typeof pc.addTransceiver === 'function') {
-        const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
-        audioTransceiverRef.current = transceiver;
-        if (audioTrack) {
-          void transceiver.sender.replaceTrack(audioTrack).catch(() => undefined);
-        }
-      } else if (stream) {
-        for (const track of stream.getTracks()) {
-          pc.addTrack(track, stream);
-        }
-      }
+  const attachPeerHandlers = useCallback(
+    (pc: RTCPeerConnection, getCallId: () => string, pendingLocalCands?: RTCIceCandidate[]) => {
       pc.ontrack = (event) => {
         const audioEl = remoteAudioRef.current;
         if (!audioEl) return;
         const remoteStream = event.streams[0] || new MediaStream([event.track]);
         audioEl.srcObject = remoteStream;
-        void audioEl.play().catch(() => undefined);
+        audioEl.muted = isEitherHoldRef.current;
+        audioEl.volume = 1;
+        stopRingtone();
+        void attemptPlayRemoteAudio();
       };
       pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          const cid = getCallId();
-          if (cid) {
-            void sendIceCandidateToServer(cid, event.candidate);
-          }
+        if (!event.candidate) return;
+        const cid = getCallId();
+        if (cid) {
+          sendIceCandidateToServer(cid, event.candidate);
+        } else if (pendingLocalCands) {
+          pendingLocalCands.push(event.candidate);
         }
+      };
+      const markConnected = () => {
+        clearDisconnectTimer();
+        stopRingtone();
+        setPhase('active');
+        void attemptPlayRemoteAudio();
+      };
+      const scheduleDisconnectEnd = () => {
+        if (phaseRef.current !== 'active' && phaseRef.current !== 'connecting') return;
+        if (disconnectTimerRef.current) return;
+        disconnectTimerRef.current = window.setTimeout(() => {
+          disconnectTimerRef.current = null;
+          const st = pc.connectionState;
+          const ist = pc.iceConnectionState;
+          if (
+            (st === 'disconnected' || st === 'failed' || ist === 'disconnected' || ist === 'failed') &&
+            (phaseRef.current === 'active' || phaseRef.current === 'connecting')
+          ) {
+            void endOrRejectCall('end', 'অডিও কল সংযোগ বিচ্ছিন্ন হয়েছে');
+          }
+        }, 5500);
       };
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
-          stopRingtone();
-          setPhase('active');
-        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          markConnected();
+        } else if (pc.connectionState === 'failed') {
           if (phaseRef.current === 'active' || phaseRef.current === 'connecting') {
+            clearDisconnectTimer();
             void endOrRejectCall('end', 'অডিও কল সংযোগ বিচ্ছিন্ন হয়েছে');
           }
+        } else if (pc.connectionState === 'disconnected') {
+          scheduleDisconnectEnd();
         }
       };
-      pcRef.current = pc;
-      return pc;
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          markConnected();
+        } else if (pc.iceConnectionState === 'failed') {
+          if (phaseRef.current === 'active' || phaseRef.current === 'connecting') {
+            clearDisconnectTimer();
+            void endOrRejectCall('end', 'অডিও কল সংযোগ বিচ্ছিন্ন হয়েছে');
+          }
+        } else if (pc.iceConnectionState === 'disconnected') {
+          scheduleDisconnectEnd();
+        }
+      };
     },
-    [sendIceCandidateToServer, stopRingtone, endOrRejectCall],
+    [
+      attemptPlayRemoteAudio,
+      clearDisconnectTimer,
+      endOrRejectCall,
+      sendIceCandidateToServer,
+      stopRingtone,
+    ],
   );
 
   // Mid-call microphone enable/retry without interrupting an active call
@@ -520,6 +646,8 @@ export function MemberCallOverlay() {
       setBusyAction(true);
       setMinimized(false);
       setMicBlockedReason(null);
+      setAudioPlaybackBlocked(false);
+      unlockRemoteAudioGesture();
       try {
         const { stream } = await requestMicrophoneResilient();
         localStreamRef.current = stream;
@@ -537,43 +665,21 @@ export function MemberCallOverlay() {
 
         let activeCallId = '';
         const pendingLocalCandidates: RTCIceCandidate[] = [];
-        const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
         const audioTrack = stream?.getAudioTracks()[0] || null;
-        if (typeof pc.addTransceiver === 'function') {
+        if (stream && audioTrack) {
+          const sender = pc.addTrack(audioTrack, stream);
+          const matchingTransceiver =
+            pc.getTransceivers?.().find((t) => t.sender === sender) || null;
+          if (matchingTransceiver) {
+            matchingTransceiver.direction = 'sendrecv';
+            audioTransceiverRef.current = matchingTransceiver;
+          }
+        } else if (typeof pc.addTransceiver === 'function') {
           const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
           audioTransceiverRef.current = transceiver;
-          if (audioTrack) {
-            void transceiver.sender.replaceTrack(audioTrack).catch(() => undefined);
-          }
-        } else if (stream) {
-          for (const track of stream.getTracks()) {
-            pc.addTrack(track, stream);
-          }
         }
-        pc.ontrack = (event) => {
-          const audioEl = remoteAudioRef.current;
-          if (!audioEl) return;
-          audioEl.srcObject = event.streams[0] || new MediaStream([event.track]);
-          void audioEl.play().catch(() => undefined);
-        };
-        pc.onicecandidate = (event) => {
-          if (!event.candidate) return;
-          if (activeCallId) {
-            void sendIceCandidateToServer(activeCallId, event.candidate);
-          } else {
-            pendingLocalCandidates.push(event.candidate);
-          }
-        };
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'connected') {
-            stopRingtone();
-            setPhase('active');
-          } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-            if (phaseRef.current === 'active' || phaseRef.current === 'connecting') {
-              void endOrRejectCall('end', 'অডিও কল সংযোগ বিচ্ছিন্ন হয়েছে');
-            }
-          }
-        };
+        attachPeerHandlers(pc, () => activeCallId, pendingLocalCandidates);
         pcRef.current = pc;
 
         const offer = await pc.createOffer({ offerToReceiveAudio: true });
@@ -605,7 +711,7 @@ export function MemberCallOverlay() {
         startRingtone(false);
 
         for (const cand of pendingLocalCandidates) {
-          void sendIceCandidateToServer(activeCallId, cand);
+          sendIceCandidateToServer(activeCallId, cand);
         }
       } finally {
         setBusyAction(false);
@@ -616,9 +722,9 @@ export function MemberCallOverlay() {
       isCloudSynced,
       getMemberAuthHeaders,
       showToast,
+      unlockRemoteAudioGesture,
+      attachPeerHandlers,
       sendIceCandidateToServer,
-      stopRingtone,
-      endOrRejectCall,
       cleanupPeer,
       startRingtone,
     ],
@@ -634,7 +740,9 @@ export function MemberCallOverlay() {
     }
 
     setBusyAction(true);
+    setAudioPlaybackBlocked(false);
     stopRingtone();
+    unlockRemoteAudioGesture();
     try {
       const { stream } = await requestMicrophoneResilient();
       localStreamRef.current = stream;
@@ -651,10 +759,38 @@ export function MemberCallOverlay() {
         );
       }
 
-      const pc = createConfiguredPeer(stream, () => incoming.id);
+      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+      attachPeerHandlers(pc, () => incoming.id);
+      pcRef.current = pc;
+
+      // CRITICAL: setRemoteDescription(offer) MUST happen BEFORE attaching callee mic track
+      // so the mic binds to the offer's negotiated audio transceiver instead of an orphan m-line.
       await pc.setRemoteDescription(
         new RTCSessionDescription({ type: 'offer', sdp: incoming.offerSdp }),
       );
+
+      const audioTrack = stream?.getAudioTracks()[0] || null;
+      const negotiatedAudioTransceiver =
+        pc
+          .getTransceivers?.()
+          .find(
+            (t) => t.receiver?.track?.kind === 'audio' || t.sender?.track?.kind === 'audio',
+          ) || null;
+
+      if (negotiatedAudioTransceiver) {
+        negotiatedAudioTransceiver.direction = 'sendrecv';
+        audioTransceiverRef.current = negotiatedAudioTransceiver;
+        if (audioTrack) {
+          await negotiatedAudioTransceiver.sender.replaceTrack(audioTrack);
+        }
+      } else if (stream && audioTrack) {
+        const sender = pc.addTrack(audioTrack, stream);
+        audioTransceiverRef.current =
+          pc.getTransceivers?.().find((t) => t.sender === sender) || null;
+      } else if (typeof pc.addTransceiver === 'function') {
+        audioTransceiverRef.current = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      }
+
       await ingestRemoteCandidates(incoming.callerCandidates || []);
       await flushPendingIce(pc);
 
@@ -687,8 +823,9 @@ export function MemberCallOverlay() {
   }, [
     busyAction,
     stopRingtone,
+    unlockRemoteAudioGesture,
     showToast,
-    createConfiguredPeer,
+    attachPeerHandlers,
     ingestRemoteCandidates,
     flushPendingIce,
     getMemberAuthHeaders,
@@ -937,7 +1074,8 @@ export function MemberCallOverlay() {
       }
     }
 
-    // 2. Apply Web Audio gain boost (1.85x) for clear loudspeaker playback on supported streams
+    // 2. Apply Web Audio gain boost (1.85x) ONLY once AudioContext is actively running,
+    // so suspended AudioContext on mobile browsers never silences remote call audio.
     try {
       const stream = audioEl.srcObject as MediaStream | null;
       if (nextSpeaker && stream && !boostCtxRef.current) {
@@ -946,22 +1084,40 @@ export function MemberCallOverlay() {
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (AudioCtx) {
           const ctx = new AudioCtx();
-          const source = ctx.createMediaStreamSource(stream);
-          const gain = ctx.createGain();
-          gain.gain.value = 1.85;
-          source.connect(gain);
-          gain.connect(ctx.destination);
-          boostCtxRef.current = ctx;
-          boostGainRef.current = gain;
-          audioEl.volume = 0.05; // prevent double-playback echo while GainNode carries boosted audio
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => undefined);
+          }
+          if (ctx.state === 'running') {
+            const source = ctx.createMediaStreamSource(stream);
+            const gain = ctx.createGain();
+            gain.gain.value = 1.85;
+            source.connect(gain);
+            gain.connect(ctx.destination);
+            boostCtxRef.current = ctx;
+            boostGainRef.current = gain;
+            audioEl.volume = 0.05; // prevent double-playback echo while GainNode carries boosted audio
+          } else {
+            void ctx.close().catch(() => undefined);
+            audioEl.volume = 1;
+          }
         }
       } else if (!nextSpeaker && boostCtxRef.current) {
         teardownLoudspeakerBoost();
         audioEl.volume = 1;
       } else if (boostGainRef.current) {
-        boostGainRef.current.gain.value = nextSpeaker ? 1.85 : 1.0;
+        if (boostCtxRef.current && boostCtxRef.current.state === 'suspended') {
+          await boostCtxRef.current.resume().catch(() => undefined);
+        }
+        if (boostCtxRef.current?.state === 'running') {
+          boostGainRef.current.gain.value = nextSpeaker ? 1.85 : 1.0;
+          audioEl.volume = nextSpeaker ? 0.05 : 1;
+        } else {
+          teardownLoudspeakerBoost();
+          audioEl.volume = 1;
+        }
       }
     } catch {
+      teardownLoudspeakerBoost();
       audioEl.volume = 1;
     }
   };
@@ -995,8 +1151,13 @@ export function MemberCallOverlay() {
 
   return (
     <>
-      {/* Hidden audio output element for live WebRTC voice stream */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+      {/* Visually hidden (not display:none) audio element so mobile browsers never suspend WebRTC playback */}
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        className="sr-only pointer-events-none"
+      />
 
       {phase !== 'idle' && callSession ? (
         minimized ? (
@@ -1033,6 +1194,17 @@ export function MemberCallOverlay() {
                 <Maximize2 className="w-4 h-4" />
               </button>
             </div>
+
+            {audioPlaybackBlocked && phase !== 'incoming_ringing' ? (
+              <button
+                type="button"
+                onClick={() => void attemptPlayRemoteAudio()}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer shadow"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>কথা শুনতে ট্যাপ করুন</span>
+              </button>
+            ) : null}
 
             {micBlockedReason && phase !== 'incoming_ringing' ? (
               <div className="rounded-xl bg-amber-500/20 border border-amber-300/40 p-2 space-y-1.5">
@@ -1222,6 +1394,22 @@ export function MemberCallOverlay() {
 
             {/* Bottom Messenger-Style Circular Control Dock */}
             <div className="relative z-10 w-full max-w-md mx-auto px-5 pb-9 sm:pb-12 pt-4 space-y-4">
+              {audioPlaybackBlocked && phase !== 'incoming_ringing' ? (
+                <div className="rounded-2xl bg-emerald-500/20 backdrop-blur-md border border-emerald-300/50 p-3 text-center space-y-2 shadow-lg">
+                  <p className="text-xs leading-relaxed text-emerald-100">
+                    ব্রাউজার অটো-প্লে বন্ধ রেখেছে — অপর প্রান্তের কথা শুনতে নিচের বাটনে ট্যাপ করুন।
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void attemptPlayRemoteAudio()}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2 min-h-[38px] rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-bold shadow cursor-pointer"
+                  >
+                    <Volume2 className="w-4 h-4" />
+                    <span>সাউন্ড চালু করুন</span>
+                  </button>
+                </div>
+              ) : null}
+
               {micBlockedReason && phase !== 'incoming_ringing' ? (
                 <div className="rounded-2xl bg-black/40 backdrop-blur-md border border-amber-300/45 p-3.5 text-center space-y-2 shadow-lg">
                   <p className="text-xs leading-relaxed text-amber-100">

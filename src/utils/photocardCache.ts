@@ -242,7 +242,12 @@ export function getMemberCardPhotoUrl(
   const raw = typeof member.photoUrl === 'string' ? member.photoUrl.trim() : '';
   if (!raw || !member.photoVisible) return null;
   if (raw.startsWith('data:image/')) return raw;
-  if (raw.startsWith('/assets/') || raw.startsWith('/src/') || raw.startsWith('/fonts/')) {
+  if (
+    raw.startsWith('/assets/') ||
+    raw.startsWith('/src/') ||
+    raw.startsWith('/fonts/') ||
+    raw.startsWith('/api/media/committee-member/')
+  ) {
     return raw;
   }
 

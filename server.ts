@@ -2009,7 +2009,7 @@ async function fetchFreshBootstrapPayload(options: {
           name: c.name,
           description: c.description || '',
           term: c.term || undefined,
-          assignments: Array.isArray(c.assignments) ? c.assignments : [],
+          assignments: mapCommitteeAssignmentsForClient(String(c.id), c.assignments),
         })),
         events: (eventsRes.data || []).map((e: Record<string, any>) => {
           const imgs = eventImgMap[String(e.id)];
@@ -2566,6 +2566,83 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
   }
   const freshEntry = parseAndCacheRawMedia(cacheKey, data.photo_url, { isHiddenMember: isHidden });
   if (freshEntry && serveBinaryEntry(res, freshEntry, hasV, Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam))) {
+    return;
+  }
+  res.status(404).end();
+});
+
+function mapCommitteeAssignmentsForClient(committeeId: string, rawAssignments: unknown): any[] {
+  if (!Array.isArray(rawAssignments)) return [];
+  return rawAssignments
+    .filter((a: any) => a && typeof a === 'object' && typeof a.memberId === 'string' && a.memberId.trim())
+    .map((a: any) => {
+      const memberId = String(a.memberId).trim();
+      const role = typeof a.role === 'string' && a.role.trim() ? a.role.trim() : 'সদস্য';
+      if (!a.isExternal) {
+        return { memberId, role };
+      }
+      const name = typeof a.name === 'string' ? a.name.trim() : '';
+      const rawPhoto = typeof a.photoUrl === 'string' ? a.photoUrl.trim() : '';
+      let photoUrl: string | undefined;
+      if (rawPhoto) {
+        const cacheKey = `comm-member:${committeeId}:${memberId}`;
+        parseAndCacheRawMedia(cacheKey, rawPhoto);
+        photoUrl = toMediaRef(
+          rawPhoto,
+          `/api/media/committee-member/${encodeURIComponent(committeeId)}/${encodeURIComponent(memberId)}`,
+        );
+      }
+      return {
+        memberId,
+        role,
+        isExternal: true,
+        name: name || 'নাম নেই',
+        ...(photoUrl ? { photoUrl } : {}),
+      };
+    });
+}
+
+app.get('/api/media/committee-member/:committeeId/:memberId', requireSupabase, async (req, res) => {
+  const committeeId = cleanText(req.params.committeeId, 80);
+  const memberId = cleanText(req.params.memberId, 80);
+  if (!committeeId || !memberId) {
+    res.status(404).end();
+    return;
+  }
+  const cacheKey = `comm-member:${committeeId}:${memberId}`;
+  const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const hasV = Boolean(vParam);
+  const cached = getBinaryCache(cacheKey);
+  if (cached && (!vParam || (cached.hash && cached.hash === vParam))) {
+    const verifiedMatch = Boolean(vParam && cached.hash && cached.hash === vParam);
+    if (serveBinaryEntry(res, cached, hasV, verifiedMatch)) return;
+  }
+
+  const { data: com } = await supabase!
+    .from('committees')
+    .select('assignments')
+    .eq('id', committeeId)
+    .maybeSingle();
+  if (!com || !Array.isArray(com.assignments)) {
+    res.status(404).end();
+    return;
+  }
+  const target = com.assignments.find((a: any) => a && a.memberId === memberId && a.isExternal);
+  const rawPhoto = target && typeof target.photoUrl === 'string' ? target.photoUrl.trim() : '';
+  if (!rawPhoto) {
+    res.status(404).end();
+    return;
+  }
+  const freshEntry = parseAndCacheRawMedia(cacheKey, rawPhoto);
+  if (
+    freshEntry &&
+    serveBinaryEntry(
+      res,
+      freshEntry,
+      hasV,
+      Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam),
+    )
+  ) {
     return;
   }
   res.status(404).end();
@@ -4110,12 +4187,10 @@ app.delete('/api/committees/:id', requireSupabase, requireStaff, async (req, res
 
 app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (req, res) => {
   const committeeId = cleanText(req.params.id, 80);
-  const memberId = cleanText(req.body?.memberId, 80);
+  const isExternal = Boolean(req.body?.isExternal);
+  const requestedMemberId = cleanText(req.body?.memberId, 80);
   const role = cleanText(req.body?.role, 80) || 'সদস্য';
-  if (!memberId) {
-    res.status(400).json({ error: 'সদস্য নির্বাচন করুন' });
-    return;
-  }
+
   const { data: com, error: getErr } = await supabase!
     .from('committees')
     .select('name, assignments')
@@ -4125,7 +4200,84 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
     return;
   }
+
   const current = Array.isArray(com.assignments) ? com.assignments : [];
+
+  if (isExternal) {
+    const extName = cleanText(req.body?.name, 160);
+    if (!extName) {
+      res.status(400).json({ error: 'সদস্যের নাম আবশ্যক' });
+      return;
+    }
+    const memberId = requestedMemberId || makeId('ext');
+    const existsIdx = current.findIndex((a: any) => a?.memberId === memberId);
+    const existingEntry = existsIdx >= 0 ? current[existsIdx] : null;
+    const removePhoto = Boolean(req.body?.removePhoto);
+    const hasPhotoField = Object.prototype.hasOwnProperty.call(req.body || {}, 'photoUrl');
+    const nextPhotoUrl = removePhoto
+      ? null
+      : hasPhotoField
+        ? resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl)
+        : existingEntry?.photoUrl || null;
+
+    if (!removePhoto && hasPhotoField && req.body?.photoUrl && !nextPhotoUrl) {
+      res.status(400).json({ error: 'অবৈধ ছবি ফরম্যাট — অনুগ্রহ করে বৈধ ছবি আপলোড করুন' });
+      return;
+    }
+
+    const entryRecord: Record<string, any> = {
+      memberId,
+      role,
+      isExternal: true,
+      name: extName,
+      ...(nextPhotoUrl ? { photoUrl: nextPhotoUrl } : {}),
+    };
+    const next =
+      existsIdx >= 0
+        ? current.map((a: any, i: number) => (i === existsIdx ? entryRecord : a))
+        : [...current, entryRecord];
+
+    const { error } = await supabase!
+      .from('committees')
+      .update({ assignments: next })
+      .eq('id', committeeId);
+    if (error) {
+      res.status(500).json({ error: 'সদস্য যুক্ত করা যায়নি' });
+      return;
+    }
+
+    const cacheKey = `comm-member:${committeeId}:${memberId}`;
+    if (nextPhotoUrl) {
+      parseAndCacheRawMedia(cacheKey, nextPhotoUrl);
+    } else {
+      binaryMediaCache.delete(cacheKey);
+    }
+
+    const clientBefore = mapCommitteeAssignmentsForClient(committeeId, current);
+    const clientNext = mapCommitteeAssignmentsForClient(committeeId, next);
+
+    await recordModeratorActivity(res, {
+      action: existsIdx >= 0 ? 'update' : 'create',
+      entityType: 'committee_member',
+      entityId: committeeId,
+      summary:
+        existsIdx >= 0
+          ? `'${com.name}' কমিটিতে বাইরের সদস্য '${extName}'-এর তথ্য আপডেট করেছেন`
+          : `'${com.name}' কমিটিতে তালিকার বাইরের সদস্য '${extName}' (${role}) যুক্ত করেছেন`,
+      beforeData: { committeeId, assignments: clientBefore },
+      afterData: { committeeId, assignments: clientNext },
+    });
+
+    invalidateBootstrapCache();
+    res.json({ assignments: clientNext, memberId });
+    return;
+  }
+
+  const memberId = requestedMemberId;
+  if (!memberId) {
+    res.status(400).json({ error: 'সদস্য নির্বাচন করুন' });
+    return;
+  }
   const existsIdx = current.findIndex((a: any) => a.memberId === memberId);
   const next =
     existsIdx >= 0
@@ -4140,6 +4292,9 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     return;
   }
 
+  const clientBefore = mapCommitteeAssignmentsForClient(committeeId, current);
+  const clientNext = mapCommitteeAssignmentsForClient(committeeId, next);
+
   await recordModeratorActivity(res, {
     action: existsIdx >= 0 ? 'update' : 'create',
     entityType: 'committee_member',
@@ -4148,12 +4303,12 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
       existsIdx >= 0
         ? `'${com.name}' কমিটিতে সদস্যের পদ '${role}'-এ পরিবর্তন করেছেন`
         : `'${com.name}' কমিটিতে সদস্য (${role}) যুক্ত করেছেন`,
-    beforeData: { committeeId, assignments: current },
-    afterData: { committeeId, assignments: next },
+    beforeData: { committeeId, assignments: clientBefore },
+    afterData: { committeeId, assignments: clientNext },
   });
 
   invalidateBootstrapCache();
-  res.json({ assignments: next });
+  res.json({ assignments: clientNext });
 });
 
 app.post('/api/committees/:id/members/bulk', requireSupabase, requireStaff, async (req, res) => {
@@ -4247,17 +4402,23 @@ app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireStaf
     return;
   }
 
+  for (const remId of removeSet) {
+    binaryMediaCache.delete(`comm-member:${committeeId}:${remId}`);
+  }
+  const clientBefore = mapCommitteeAssignmentsForClient(committeeId, beforeAssignments);
+  const clientNext = mapCommitteeAssignmentsForClient(committeeId, next);
+
   await recordModeratorActivity(res, {
     action: 'bulk_remove',
     entityType: 'committee_member',
     entityId: committeeId,
     summary: `'${com.name}' কমিটি থেকে একসাথে ${removeSet.size} জন সদস্য সরিয়েছেন`,
-    beforeData: { committeeId, assignments: beforeAssignments },
-    afterData: { committeeId, assignments: next },
+    beforeData: { committeeId, assignments: clientBefore },
+    afterData: { committeeId, assignments: clientNext },
   });
 
   invalidateBootstrapCache();
-  res.json({ assignments: next });
+  res.json({ assignments: clientNext });
 });
 
 app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireStaff, async (req, res) => {
@@ -4283,17 +4444,21 @@ app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireStaf
     return;
   }
 
+  binaryMediaCache.delete(`comm-member:${committeeId}:${memberId}`);
+  const clientBefore = mapCommitteeAssignmentsForClient(committeeId, beforeAssignments);
+  const clientNext = mapCommitteeAssignmentsForClient(committeeId, next);
+
   await recordModeratorActivity(res, {
     action: 'delete',
     entityType: 'committee_member',
     entityId: committeeId,
     summary: `'${com.name}' কমিটি থেকে একজন সদস্য সরিয়েছেন`,
-    beforeData: { committeeId, assignments: beforeAssignments },
-    afterData: { committeeId, assignments: next },
+    beforeData: { committeeId, assignments: clientBefore },
+    afterData: { committeeId, assignments: clientNext },
   });
 
   invalidateBootstrapCache();
-  res.json({ assignments: next });
+  res.json({ assignments: clientNext });
 });
 
 // Notifications (Staff: Admin + Moderator)
@@ -11449,50 +11614,118 @@ app.post('/api/member-calls/:id/answer', requireSupabase, requireMember, async (
   res.json({ ok: true, call });
 });
 
+const callCandidateWriteLocks = new Map<string, Promise<void>>();
+
+async function withCallCandidateLock<T>(callId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = callCandidateWriteLocks.get(callId) || Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  callCandidateWriteLocks.set(callId, prev.then(() => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (callCandidateWriteLocks.get(callId) === next) {
+      callCandidateWriteLocks.delete(callId);
+    }
+  }
+}
+
+app.get('/api/member-calls/ice-servers', requireMember, (_req, res) => {
+  const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ];
+
+  const envTurnUrlsRaw = (process.env.TURN_URL || process.env.TURN_URLS || '').trim();
+  const envTurnUser = (process.env.TURN_USERNAME || '').trim();
+  const envTurnCred = (process.env.TURN_CREDENTIAL || process.env.TURN_PASSWORD || '').trim();
+  if (envTurnUrlsRaw) {
+    const urls = envTurnUrlsRaw
+      .split(',')
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      iceServers.push({
+        urls,
+        ...(envTurnUser ? { username: envTurnUser } : {}),
+        ...(envTurnCred ? { credential: envTurnCred } : {}),
+      });
+    }
+  }
+
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.json({ ok: true, hasCustomTurn: Boolean(envTurnUrlsRaw), iceServers });
+});
+
 app.post('/api/member-calls/:id/candidate', requireSupabase, requireMember, async (req, res) => {
   const session = res.locals.memberSession as NonNullable<
     Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
   >;
   const me = String(session.memberRow.id);
   const callId = cleanText(req.params.id, 80);
-  const candidateJson =
-    typeof req.body?.candidate === 'string' && req.body.candidate.length > 2 && req.body.candidate.length <= 2048
-      ? req.body.candidate
-      : '';
-  if (!candidateJson) {
+
+  const incomingList: string[] = [];
+  if (typeof req.body?.candidate === 'string' && req.body.candidate.length > 2 && req.body.candidate.length <= 2048) {
+    incomingList.push(req.body.candidate);
+  }
+  if (Array.isArray(req.body?.candidates)) {
+    for (const c of req.body.candidates.slice(0, 30)) {
+      if (typeof c === 'string' && c.length > 2 && c.length <= 2048) {
+        incomingList.push(c);
+      }
+    }
+  }
+  if (incomingList.length === 0) {
     res.status(400).json({ error: 'অবৈধ নেটওয়ার্ক তথ্য' });
     return;
   }
 
-  const call = await getAudioCallRecord(callId);
-  if (!call) {
-    res.status(404).json({ error: 'কল পাওয়া যায়নি' });
-    return;
-  }
-  if (call.callerId !== me && call.calleeId !== me) {
-    res.status(403).json({ error: 'অনুমতি নেই' });
-    return;
-  }
-  if (call.status === 'ended' || call.status === 'rejected') {
-    res.json({ ok: true, call });
-    return;
-  }
+  const outcome = await withCallCandidateLock(callId, async () => {
+    const call = await getAudioCallRecord(callId);
+    if (!call) {
+      return { status: 404 as const, error: 'কল পাওয়া যায়নি' };
+    }
+    if (call.callerId !== me && call.calleeId !== me) {
+      return { status: 403 as const, error: 'অনুমতি নেই' };
+    }
+    if (call.status === 'ended' || call.status === 'rejected') {
+      return { status: 200 as const, call };
+    }
 
-  const isCaller = call.callerId === me;
-  const list = isCaller ? call.callerCandidates : call.calleeCandidates;
-  if (list.length < 60 && !list.includes(candidateJson)) {
-    list.push(candidateJson);
-    call.updatedAt = new Date().toISOString();
-    await saveAudioCallRecord(call);
-    const otherId = isCaller ? call.calleeId : call.callerId;
-    pushToMemberWs(otherId, 'call:candidate', {
-      callId: call.id,
-      fromCaller: isCaller,
-      candidate: candidateJson,
-    });
-  }
+    const isCaller = call.callerId === me;
+    const list = isCaller ? call.callerCandidates : call.calleeCandidates;
+    const added: string[] = [];
+    for (const cand of incomingList) {
+      if (list.length < 80 && !list.includes(cand)) {
+        list.push(cand);
+        added.push(cand);
+      }
+    }
+    if (added.length > 0) {
+      call.updatedAt = new Date().toISOString();
+      await saveAudioCallRecord(call);
+      const otherId = isCaller ? call.calleeId : call.callerId;
+      for (const cand of added) {
+        pushToMemberWs(otherId, 'call:candidate', {
+          callId: call.id,
+          fromCaller: isCaller,
+          candidate: cand,
+        });
+      }
+    }
+    return { status: 200 as const };
+  });
 
-  res.json({ ok: true });
+  if (outcome.status !== 200) {
+    res.status(outcome.status).json({ error: outcome.error });
+    return;
+  }
+  res.json({ ok: true, ...(outcome.call ? { call: outcome.call } : {}) });
 });
 
 app.post('/api/member-calls/:id/end', requireSupabase, requireMember, async (req, res) => {
