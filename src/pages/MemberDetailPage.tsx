@@ -21,6 +21,8 @@ import { buildShareUrl } from '../utils/shareUrl';
 import {
   fetchWithAdaptiveTimeout,
   getNetworkQuality,
+  readCachedJsonFallback,
+  writeCachedJsonFallback,
 } from '../utils/networkAdaptive';
 
 interface MemberDetailPageProps {
@@ -66,8 +68,18 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
     }
     let cancelled = false;
     setLoadingFallback(true);
-    const endpoint = `/api/public/member/${encodeURIComponent(memberId)}?t=${Date.now()}`;
+    const cacheKey = `/api/public/member/${encodeURIComponent(memberId)}`;
+    const endpoint = `${cacheKey}?t=${Date.now()}`;
     const quality = getNetworkQuality();
+
+    void readCachedJsonFallback<{ ok?: boolean; member?: (typeof state.members)[number] }>(cacheKey)
+      .then((cached) => {
+        if (!cancelled && cached?.ok && cached.member) {
+          setFallbackMember(cached.member);
+          setLoadingFallback(false);
+        }
+      })
+      .catch(() => undefined);
 
     void fetchWithAdaptiveTimeout(endpoint, {
       cache: 'no-store',
@@ -78,6 +90,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
       .then((body) => {
         if (!cancelled && body?.ok && body.member) {
           setFallbackMember(body.member);
+          void writeCachedJsonFallback(cacheKey, body);
         }
       })
       .catch(() => undefined)

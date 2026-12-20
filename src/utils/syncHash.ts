@@ -46,6 +46,7 @@ export interface BootstrapDeltaResponse {
   hasAdmins?: boolean;
   schemaPending?: boolean;
   mediaPending?: boolean;
+  syncRev?: string;
   currentAdmin?: string | null;
   currentRole?: 'admin' | 'moderator' | null;
   syncHashes?: SyncMetaHashes;

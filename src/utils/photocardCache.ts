@@ -140,18 +140,55 @@ async function pruneOldMemberCardEntries(cache: Cache, freshUrl: string): Promis
 
 async function fetchImageFromCacheOrNetwork(
   url: string,
-  _cacheName: string,
-  _allowStore: boolean,
+  cacheName: string,
+  allowStore: boolean,
 ): Promise<CachedDecodedImage | null> {
   purgeLegacyMediaCache();
+  const expectedVersion = extractQueryVersion(url);
+  let cache: Cache | null = null;
+  if (allowStore && typeof caches !== 'undefined') {
+    cache = await caches.open(cacheName).catch(() => null);
+    if (cache) {
+      const hit = await cache.match(url).catch(() => null);
+      if (hit && hit.ok) {
+        const cachedHash = (hit.headers.get('x-cksb-media-hash') || '').trim();
+        const isValid =
+          !expectedVersion || !cachedHash || cachedHash === expectedVersion;
+        if (isValid) {
+          const blob = await hit.blob().catch(() => null);
+          if (blob && blob.size > 0) {
+            const objectUrl = URL.createObjectURL(blob);
+            try {
+              const img = await loadHtmlImage(objectUrl, false);
+              return { img, objectUrl };
+            } catch {
+              URL.revokeObjectURL(objectUrl);
+            }
+          }
+        } else {
+          await cache.delete(url).catch(() => false);
+        }
+      }
+    }
+  }
+
   const res = await fetch(url, {
     credentials: 'same-origin',
-    cache: 'no-store',
-    headers: { 'Cache-Control': 'no-cache' },
+    cache: allowStore && expectedVersion ? 'default' : 'no-store',
   });
   if (!res.ok) return null;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (ct && !ct.startsWith('image/')) return null;
+
+  if (cache && allowStore) {
+    const resHash = (res.headers.get('x-cksb-media-hash') || '').trim();
+    if (!expectedVersion || !resHash || resHash === expectedVersion) {
+      void cache
+        .put(url, res.clone())
+        .then(() => pruneOldMemberCardEntries(cache!, url))
+        .catch(() => undefined);
+    }
+  }
 
   const blob = await res.blob();
   if (blob.size === 0) return null;

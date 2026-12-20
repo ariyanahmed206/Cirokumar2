@@ -35,13 +35,23 @@ import {
   isValidMemberNoFormat,
   normalizeMemberNoInput,
 } from '../utils/memberDuplicate';
-import { clearAllClientDataCaches } from '../utils/cloudCache';
+import {
+  applyDeltaToStoreState,
+  buildSyncFingerprints,
+  clearJsonApiCaches,
+  loadFastMirrorSnapshot,
+  loadIndexedDbSnapshot,
+  persistCloudSnapshot,
+} from '../utils/cloudCache';
 import {
   NETWORK_FAST_EVENT,
   fetchWithAdaptiveTimeout,
   getNetworkQuality,
+  readCachedJsonFallback,
+  writeCachedJsonFallback,
 } from '../utils/networkAdaptive';
-import type { SyncMetaHashes } from '../utils/syncHash';
+import { prewarmSiteMedia } from '../utils/mediaPreloader';
+import type { BootstrapDeltaResponse, SyncMetaHashes } from '../utils/syncHash';
 
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
 
@@ -392,14 +402,32 @@ const EMPTY_BOOT_STATE: StoreState = {
 };
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<StoreState>(EMPTY_BOOT_STATE);
-  const [isBootstrapping, setIsBootstrapping] = useState(true);
+  const initialFastCacheRef = useRef<ReturnType<typeof loadFastMirrorSnapshot> | undefined>(
+    undefined,
+  );
+  if (initialFastCacheRef.current === undefined) {
+    initialFastCacheRef.current = loadFastMirrorSnapshot(
+      new Set(loadStringArray(READ_NOTIFS_KEY)),
+      loadStringArray(RSVP_EVENTS_KEY),
+      INITIAL_STORE_STATE.settings,
+      INITIAL_STORE_STATE.payments,
+    );
+  }
+  const hasCachedCloudRef = useRef<boolean>(Boolean(initialFastCacheRef.current));
+  const [state, setState] = useState<StoreState>(
+    () => initialFastCacheRef.current?.state || EMPTY_BOOT_STATE,
+  );
+  const [isBootstrapping, setIsBootstrapping] = useState(!initialFastCacheRef.current);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [isCloudSynced, setIsCloudSynced] = useState(false);
-  const [cloudHasAdmins, setCloudHasAdmins] = useState(false);
+  const [isCloudSynced, setIsCloudSynced] = useState(Boolean(initialFastCacheRef.current));
+  const [cloudHasAdmins, setCloudHasAdmins] = useState(
+    Boolean(initialFastCacheRef.current?.hasAdmins),
+  );
   const [currentAdmin, setCurrentAdmin] = useState<string | null>(null);
   const [currentRole, setCurrentRole] = useState<StaffRole | null>(null);
-  const [schemaPending, setSchemaPending] = useState(false);
+  const [schemaPending, setSchemaPending] = useState(
+    Boolean(initialFastCacheRef.current?.schemaPending),
+  );
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
   const [moderatorActivities, setModeratorActivities] = useState<ModeratorActivity[]>([]);
   const [memberEditRequests, setMemberEditRequests] = useState<MemberEditRequest[]>([]);
@@ -414,12 +442,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const authSyncSeqRef = useRef(0);
   const stateRef = useRef<StoreState>(state);
   stateRef.current = state;
-  const hasAdminsRef = useRef<boolean>(false);
+  const hasAdminsRef = useRef<boolean>(Boolean(initialFastCacheRef.current?.hasAdmins));
   hasAdminsRef.current = cloudHasAdmins;
-  const schemaPendingRef = useRef<boolean>(false);
+  const schemaPendingRef = useRef<boolean>(Boolean(initialFastCacheRef.current?.schemaPending));
   schemaPendingRef.current = schemaPending;
-  const syncHashesRef = useRef<SyncMetaHashes | undefined>(undefined);
-  const lastSyncRevRef = useRef<string>('');
+  const syncHashesRef = useRef<SyncMetaHashes | undefined>(
+    initialFastCacheRef.current?.syncHashes,
+  );
+  const lastSyncRevRef = useRef<string>(initialFastCacheRef.current?.syncRev || '');
   const mediaSyncEpochRef = useRef(0);
   const lastBgCheckAtRef = useRef(0);
   const inFlightRefreshRef = useRef(false);
@@ -485,85 +515,138 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [showToast],
   );
 
-  const hydrateDeferredMedia = useCallback(async (syncEpoch: number) => {
-    try {
-      const quality = getNetworkQuality();
-      const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
-      if (adminTokenRef.current) {
-        headers.Authorization = `Bearer ${adminTokenRef.current}`;
-      }
-      const mRes = await fetchWithAdaptiveTimeout(`/api/media-manifest?t=${Date.now()}`, {
-        headers,
-        credentials: 'include',
-        cache: 'no-store',
-        timeoutMs: quality === 'fast' ? 16_000 : 28_000,
+  const persistPublicCloudCache = useCallback(
+    (
+      snapshot: StoreState,
+      hasAdminsVal: boolean,
+      schemaPendingVal: boolean,
+      syncHashes?: SyncMetaHashes,
+      syncRev?: string,
+    ) => {
+      hasCachedCloudRef.current = true;
+      const revToStore = syncRev || lastSyncRevRef.current || undefined;
+      void persistCloudSnapshot(snapshot, {
+        hasAdmins: hasAdminsVal,
+        schemaPending: schemaPendingVal,
+        syncRev: revToStore,
+        syncHashes,
       });
-      if (!mRes.ok) return;
-      const manifest = await mRes.json();
-      if (!manifest?.configured || mediaSyncEpochRef.current !== syncEpoch) return;
-      const syncRev =
-        typeof manifest.syncRev === 'string' && manifest.syncRev.trim()
-          ? manifest.syncRev.trim()
-          : '';
-      if (syncRev) {
-        lastSyncRevRef.current = syncRev;
-      }
-      const withRev = (url: string | undefined): string | undefined => {
-        if (!url || !syncRev || !url.startsWith('/api/media/') || url.includes('v=')) return url;
-        return url.includes('?') ? `${url}&r=${encodeURIComponent(syncRev)}` : `${url}?r=${encodeURIComponent(syncRev)}`;
-      };
-
-      const curr = stateRef.current;
-      const hydrated: StoreState = {
-        ...curr,
-        members: curr.members.map((m) => ({
-          ...m,
-          photoUrl: withRev(manifest.members?.[m.id]) || undefined,
-        })),
-        events: curr.events.map((ev) => {
-          const imgs: string[] | undefined = manifest.events?.[ev.id];
-          return {
-            ...ev,
-            imageUrl: imgs?.[0],
-            images: imgs && imgs.length > 0 ? imgs : undefined,
-          };
-        }),
-        notices: curr.notices.map((nt) => {
-          const imgs: string[] | undefined = manifest.notices?.[nt.id];
-          return {
-            ...nt,
-            imageUrl: imgs?.[0],
-            images: imgs && imgs.length > 0 ? imgs : undefined,
-          };
-        }),
-        news: curr.news.map((nw) => {
-          const imgs: string[] | undefined = manifest.news?.[nw.id];
-          return {
-            ...nw,
-            imageUrl: imgs?.[0],
-            images: imgs && imgs.length > 0 ? imgs : undefined,
-          };
-        }),
-        settings: {
-          ...curr.settings,
-          logoUrl:
-            manifest.settings?.logoUrl ||
-            curr.settings.logoUrl ||
-            INITIAL_STORE_STATE.settings.logoUrl,
-          heroImages: Array.isArray(manifest.settings?.heroImages)
-            ? manifest.settings.heroImages
-            : [],
+      void writeCachedJsonFallback('/api/bootstrap', {
+        configured: true,
+        hasAdmins: hasAdminsVal,
+        schemaPending: schemaPendingVal,
+        syncRev: revToStore,
+        syncHashes,
+        data: {
+          members: snapshot.members.map((m) =>
+            m.photoVisible ? m : { ...m, photoUrl: undefined },
+          ),
+          committees: snapshot.committees,
+          events: snapshot.events,
+          notices: snapshot.notices,
+          news: snapshot.news,
+          notifications: snapshot.notifications.map((n) => ({ ...n, read: false })),
+          polls: snapshot.polls,
+          payments: snapshot.payments,
+          settings: snapshot.settings,
         },
-      };
-      stateRef.current = hydrated;
-      setState(hydrated);
-    } catch {
-      // Ignore deferred media load failure cleanly
-    }
-  }, []);
+      });
+    },
+    [],
+  );
+
+  const hydrateDeferredMedia = useCallback(
+    async (syncEpoch: number) => {
+      try {
+        const quality = getNetworkQuality();
+        const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
+        if (adminTokenRef.current) {
+          headers.Authorization = `Bearer ${adminTokenRef.current}`;
+        }
+        const mRes = await fetchWithAdaptiveTimeout(`/api/media-manifest?t=${Date.now()}`, {
+          headers,
+          credentials: 'include',
+          cache: 'no-store',
+          timeoutMs: quality === 'fast' ? 16_000 : 28_000,
+        });
+        if (!mRes.ok) return;
+        const manifest = await mRes.json();
+        if (!manifest?.configured || mediaSyncEpochRef.current !== syncEpoch) return;
+        const syncRev =
+          typeof manifest.syncRev === 'string' && manifest.syncRev.trim()
+            ? manifest.syncRev.trim()
+            : lastSyncRevRef.current;
+        if (syncRev) {
+          lastSyncRevRef.current = syncRev;
+        }
+        const withRev = (url: string | undefined): string | undefined => {
+          if (!url || !syncRev || !url.startsWith('/api/media/') || url.includes('v=')) return url;
+          return url.includes('?')
+            ? `${url}&r=${encodeURIComponent(syncRev)}`
+            : `${url}?r=${encodeURIComponent(syncRev)}`;
+        };
+
+        const curr = stateRef.current;
+        const hydrated: StoreState = {
+          ...curr,
+          members: curr.members.map((m) => ({
+            ...m,
+            photoUrl: withRev(manifest.members?.[m.id]) || undefined,
+          })),
+          events: curr.events.map((ev) => {
+            const imgs: string[] | undefined = manifest.events?.[ev.id];
+            return {
+              ...ev,
+              imageUrl: imgs?.[0],
+              images: imgs && imgs.length > 0 ? imgs : undefined,
+            };
+          }),
+          notices: curr.notices.map((nt) => {
+            const imgs: string[] | undefined = manifest.notices?.[nt.id];
+            return {
+              ...nt,
+              imageUrl: imgs?.[0],
+              images: imgs && imgs.length > 0 ? imgs : undefined,
+            };
+          }),
+          news: curr.news.map((nw) => {
+            const imgs: string[] | undefined = manifest.news?.[nw.id];
+            return {
+              ...nw,
+              imageUrl: imgs?.[0],
+              images: imgs && imgs.length > 0 ? imgs : undefined,
+            };
+          }),
+          settings: {
+            ...curr.settings,
+            logoUrl:
+              manifest.settings?.logoUrl ||
+              curr.settings.logoUrl ||
+              INITIAL_STORE_STATE.settings.logoUrl,
+            heroImages: Array.isArray(manifest.settings?.heroImages)
+              ? manifest.settings.heroImages
+              : [],
+          },
+        };
+        stateRef.current = hydrated;
+        setState(hydrated);
+        persistPublicCloudCache(
+          hydrated,
+          hasAdminsRef.current,
+          schemaPendingRef.current,
+          syncHashesRef.current,
+          syncRev,
+        );
+        prewarmSiteMedia(hydrated);
+      } catch {
+        // Ignore deferred media load failure cleanly
+      }
+    },
+    [persistPublicCloudCache],
+  );
 
   const refreshFromServer = useCallback(
-    async (opts?: { background?: boolean; notifyTabs?: boolean }) => {
+    async (opts?: { background?: boolean; notifyTabs?: boolean; forceFull?: boolean }) => {
       if (inFlightRefreshRef.current) {
         pendingRefreshRef.current = true;
         return;
@@ -603,12 +686,86 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         };
 
-        // Always fetch live data directly from network (caching disabled)
         const bootQuality = getNetworkQuality();
         const bootHeaders: Record<string, string> = { 'Cache-Control': 'no-cache' };
         if (sentToken) {
           bootHeaders.Authorization = `Bearer ${sentToken}`;
         }
+
+        // Fast incremental delta path when device already holds cached cloud data
+        const canUseDelta =
+          !opts?.forceFull && hasCachedCloudRef.current && stateRef.current.members.length > 0;
+        if (canUseDelta) {
+          try {
+            const fingerprints = buildSyncFingerprints(stateRef.current, {
+              hasAdmins: hasAdminsRef.current,
+              schemaPending: schemaPendingRef.current,
+              syncHashes: syncHashesRef.current,
+              isStaff: Boolean(sentToken || currentAdminRef.current),
+            });
+            const dRes = await fetchWithAdaptiveTimeout('/api/bootstrap-delta', {
+              method: 'POST',
+              headers: { ...bootHeaders, 'Content-Type': 'application/json' },
+              credentials: 'include',
+              cache: 'no-store',
+              body: JSON.stringify(fingerprints),
+              timeoutMs: bootQuality === 'fast' ? 12_000 : 22_000,
+            });
+            if (dRes.ok) {
+              const deltaBody = (await dRes.json()) as BootstrapDeltaResponse;
+              if (deltaBody.configured) {
+                const isStaffUser = Boolean(deltaBody.currentAdmin);
+                const remoteRev =
+                  typeof deltaBody.syncRev === 'string' && deltaBody.syncRev.trim()
+                    ? deltaBody.syncRev.trim()
+                    : '';
+                if (remoteRev) {
+                  lastSyncRevRef.current = remoteRev;
+                }
+                applyAuthMeta(
+                  deltaBody.currentAdmin,
+                  deltaBody.currentRole,
+                  Boolean(deltaBody.hasAdmins),
+                  Boolean(deltaBody.schemaPending),
+                );
+                if (deltaBody.syncHashes) {
+                  syncHashesRef.current = deltaBody.syncHashes;
+                }
+                if (!deltaBody.unchanged) {
+                  const merged = applyDeltaToStoreState(stateRef.current, deltaBody, {
+                    readIds,
+                    rsvpIds,
+                    isStaffUser,
+                    defaultSettings: INITIAL_STORE_STATE.settings,
+                    defaultPayments: INITIAL_STORE_STATE.payments,
+                  });
+                  stateRef.current = merged;
+                  setState(merged);
+                  persistPublicCloudCache(
+                    merged,
+                    Boolean(deltaBody.hasAdmins),
+                    Boolean(deltaBody.schemaPending),
+                    deltaBody.syncHashes || syncHashesRef.current,
+                    remoteRev || undefined,
+                  );
+                  if (opts?.notifyTabs !== false) notifyOtherTabs();
+                  if (deltaBody.mediaPending) {
+                    void hydrateDeferredMedia(syncEpoch);
+                  } else {
+                    prewarmSiteMedia(merged);
+                  }
+                } else if (deltaBody.mediaPending) {
+                  void hydrateDeferredMedia(syncEpoch);
+                }
+                setIsBootstrapping(false);
+                return;
+              }
+            }
+          } catch {
+            // Fall through to full bootstrap fetch below
+          }
+        }
+
         const res = await fetchWithAdaptiveTimeout(`/api/bootstrap?t=${Date.now()}`, {
           headers: bootHeaders,
           credentials: 'include',
@@ -628,6 +785,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         const isStaffUser = Boolean(body.currentAdmin);
         const mediaPending = Boolean(body.mediaPending);
+        const remoteRev =
+          typeof body.syncRev === 'string' && body.syncRev.trim() ? body.syncRev.trim() : '';
+        if (remoteRev) {
+          lastSyncRevRef.current = remoteRev;
+        }
         applyAuthMeta(
           body.currentAdmin,
           body.currentRole,
@@ -708,13 +870,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         stateRef.current = nextState;
         setState(nextState);
         setIsBootstrapping(false);
+        persistPublicCloudCache(
+          nextState,
+          Boolean(body.hasAdmins),
+          Boolean(body.schemaPending),
+          body.syncHashes || syncHashesRef.current,
+          remoteRev || undefined,
+        );
 
         if (opts?.notifyTabs !== false) notifyOtherTabs();
         if (mediaPending) {
           void hydrateDeferredMedia(syncEpoch);
+        } else {
+          prewarmSiteMedia(nextState);
         }
       } catch {
-        // Backend unavailable; remain in local state gracefully
+        // Backend unavailable; remain in cached/local state gracefully
         setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
       } finally {
         inFlightRefreshRef.current = false;
@@ -728,12 +899,159 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [hydrateDeferredMedia, notifyOtherTabs],
+    [hydrateDeferredMedia, notifyOtherTabs, persistPublicCloudCache],
   );
 
+  // Instant cache-first startup + revision-gated background sync (offline & online devices always stay up-to-date)
   useEffect(() => {
-    void clearAllClientDataCaches();
-    void refreshFromServer();
+    let cancelled = false;
+    void (async () => {
+      let cachedRev = lastSyncRevRef.current;
+
+      if (!hasCachedCloudRef.current) {
+        const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
+        const rsvpIds = loadStringArray(RSVP_EVENTS_KEY);
+        const idbSnap = await loadIndexedDbSnapshot(
+          readIds,
+          rsvpIds,
+          INITIAL_STORE_STATE.settings,
+          INITIAL_STORE_STATE.payments,
+        );
+        if (!cancelled && idbSnap) {
+          hasCachedCloudRef.current = true;
+          hasAdminsRef.current = idbSnap.hasAdmins;
+          schemaPendingRef.current = idbSnap.schemaPending;
+          syncHashesRef.current = idbSnap.syncHashes;
+          if (idbSnap.syncRev) {
+            lastSyncRevRef.current = idbSnap.syncRev;
+            cachedRev = idbSnap.syncRev;
+          }
+          stateRef.current = idbSnap.state;
+          setState(idbSnap.state);
+          setCloudHasAdmins(idbSnap.hasAdmins);
+          setSchemaPending(idbSnap.schemaPending);
+          setIsCloudSynced(true);
+          setIsBootstrapping(false);
+          prewarmSiteMedia(idbSnap.state);
+        } else if (!cancelled) {
+          const cachedApi = await readCachedJsonFallback<{
+            configured?: boolean;
+            hasAdmins?: boolean;
+            schemaPending?: boolean;
+            syncRev?: string;
+            syncHashes?: SyncMetaHashes;
+            data?: Record<string, any>;
+          }>('/api/bootstrap');
+          if (!cancelled && cachedApi?.configured && cachedApi.data) {
+            const nextFromCache: StoreState = {
+              members: cachedApi.data.members || [],
+              committees: cachedApi.data.committees || [],
+              events: cachedApi.data.events || [],
+              notices: cachedApi.data.notices || [],
+              news: cachedApi.data.news || [],
+              notifications: (cachedApi.data.notifications || []).map((n: NotificationItem) => ({
+                ...n,
+                read: readIds.has(n.id),
+              })),
+              polls: Array.isArray(cachedApi.data.polls) ? cachedApi.data.polls : [],
+              payments:
+                cachedApi.data.payments?.length > 0
+                  ? cachedApi.data.payments
+                  : INITIAL_STORE_STATE.payments,
+              contactMessages: [],
+              admins: [],
+              settings: {
+                ...INITIAL_STORE_STATE.settings,
+                ...(cachedApi.data.settings || {}),
+              },
+              rsvpEventIds: rsvpIds,
+            };
+            hasCachedCloudRef.current = true;
+            syncHashesRef.current = cachedApi.syncHashes;
+            if (cachedApi.syncRev) {
+              lastSyncRevRef.current = cachedApi.syncRev;
+              cachedRev = cachedApi.syncRev;
+            }
+            stateRef.current = nextFromCache;
+            setState(nextFromCache);
+            setCloudHasAdmins(Boolean(cachedApi.hasAdmins));
+            setSchemaPending(Boolean(cachedApi.schemaPending));
+            setIsCloudSynced(true);
+            setIsBootstrapping(false);
+            prewarmSiteMedia(nextFromCache);
+          }
+        }
+      } else {
+        prewarmSiteMedia(stateRef.current);
+      }
+
+      if (cancelled) return;
+
+      // Offline? Stay cleanly on cached data until 'online' fires
+      if (getNetworkQuality() === 'offline') {
+        setIsBootstrapping(false);
+        setIsCheckingAuth(false);
+        return;
+      }
+
+      // Check shared server revision first (tiny ~100 byte JSON): skip heavy bootstrap if already exact match!
+      let remoteRev = '';
+      let verAdmin: string | null | undefined = undefined;
+      let verRole: StaffRole | null | undefined = undefined;
+      try {
+        const verRes = await fetchWithAdaptiveTimeout(`/api/sync-version?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: {
+            'Cache-Control': 'no-cache',
+            ...(adminTokenRef.current ? { Authorization: `Bearer ${adminTokenRef.current}` } : {}),
+          },
+          credentials: 'include',
+          timeoutMs: 6_000,
+        });
+        if (verRes.ok) {
+          const verBody = (await verRes.json().catch(() => null)) as {
+            rev?: string;
+            currentAdmin?: string | null;
+            currentRole?: StaffRole | null;
+          } | null;
+          remoteRev = typeof verBody?.rev === 'string' ? verBody.rev.trim() : '';
+          verAdmin = verBody?.currentAdmin ?? null;
+          verRole = verBody?.currentRole ?? null;
+        }
+      } catch {
+        remoteRev = '';
+      }
+
+      if (cancelled) return;
+
+      if (verAdmin !== undefined) {
+        currentAdminRef.current = verAdmin;
+        setCurrentAdmin(verAdmin);
+        setCurrentRole(verAdmin ? (verRole === 'moderator' ? 'moderator' : 'admin') : null);
+      }
+
+      const cacheIsFreshAndMatches =
+        hasCachedCloudRef.current &&
+        !verAdmin &&
+        Boolean(cachedRev) &&
+        Boolean(remoteRev) &&
+        cachedRev === remoteRev;
+
+      if (cacheIsFreshAndMatches) {
+        setIsBootstrapping(false);
+        setIsCheckingAuth(false);
+        return;
+      }
+
+      if (remoteRev && cachedRev && remoteRev !== cachedRev) {
+        await clearJsonApiCaches();
+        lastSyncRevRef.current = remoteRev;
+      }
+      await refreshFromServer({ background: hasCachedCloudRef.current, forceFull: !hasCachedCloudRef.current });
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [refreshFromServer]);
 
   // Auto-sync latest updates whenever connection turns fast or reconnects
@@ -902,6 +1220,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         if (remoteRev !== lastSyncRevRef.current) {
           lastSyncRevRef.current = remoteRev;
+          void clearJsonApiCaches();
+          try {
+            window.dispatchEvent(
+              new CustomEvent('cksb:sync-rev-changed', { detail: { rev: remoteRev } }),
+            );
+          } catch {
+            // ignore legacy webview dispatch errors
+          }
           triggerLiveRefresh(true, false);
         }
       } catch {
@@ -914,7 +1240,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       const quality = getNetworkQuality();
       // Always run ultra-lightweight /api/sync-version check even across serverless instances
-      const delayMs = quality === 'fast' ? (sseConnected ? 5_000 : 3_000) : 7_000;
+      const delayMs = quality === 'fast' ? (sseConnected ? 4_000 : 3_000) : 6_000;
       pollTimer = window.setTimeout(() => {
         if (document.visibilityState === 'visible') {
           void checkSyncVersionAndRefresh();
@@ -931,7 +1257,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           sseConnected = true;
           schedulePoll();
         });
-        es.addEventListener('update', () => {
+        es.addEventListener('update', (ev) => {
+          try {
+            const parsed = JSON.parse((ev as MessageEvent).data || '{}') as { rev?: string };
+            if (parsed.rev) {
+              lastSyncRevRef.current = parsed.rev;
+              window.dispatchEvent(
+                new CustomEvent('cksb:sync-rev-changed', { detail: { rev: parsed.rev } }),
+              );
+            }
+          } catch {
+            // ignore malformed payload
+          }
+          void clearJsonApiCaches();
           triggerLiveRefresh(true, false);
         });
         es.onerror = () => {
@@ -960,6 +1298,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         channel = new BroadcastChannel('cksb-live-sync');
         liveSyncChannelRef.current = channel;
         channel.onmessage = () => {
+          void clearJsonApiCaches();
           triggerLiveRefresh(true, false);
         };
       } catch {
@@ -969,15 +1308,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'cksb_live_sync_ping' && e.newValue) {
+        void clearJsonApiCaches();
         triggerLiveRefresh(true, false);
       }
     };
-    const onFocusOrVisible = () => triggerLiveRefresh(false, false);
-    const onOnline = () => triggerLiveRefresh(true, false);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkSyncVersionAndRefresh();
+      }
+    };
+    const onPageShow = () => {
+      void checkSyncVersionAndRefresh();
+    };
+    const onOnline = () => {
+      void checkSyncVersionAndRefresh();
+      triggerLiveRefresh(true, false);
+    };
 
     connectSse();
     schedulePoll();
     window.addEventListener('storage', onStorage);
+    window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('focus', onFocusOrVisible);
     window.addEventListener('online', onOnline);
@@ -994,6 +1345,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('online', onOnline);

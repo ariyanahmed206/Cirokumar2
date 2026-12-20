@@ -397,7 +397,17 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       void loadGroupsSummary(true);
       void loadLettersSummary(true);
     }, 15_000);
-    return () => window.clearInterval(timer);
+    const onSyncRevChanged = () => {
+      if (getNetworkQuality() === 'offline') return;
+      void loadInboxSummary(true);
+      void loadGroupsSummary(true);
+      void loadLettersSummary(true);
+    };
+    window.addEventListener('cksb:sync-rev-changed', onSyncRevChanged);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('cksb:sync-rev-changed', onSyncRevChanged);
+    };
   }, [currentMemberAuth, loadInboxSummary, loadGroupsSummary, loadLettersSummary]);
 
   const openPartnerConversation = useCallback(

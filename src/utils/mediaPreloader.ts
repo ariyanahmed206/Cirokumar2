@@ -6,6 +6,7 @@ import {
   preloadPhotocardAssets,
 } from './photocardCache';
 import { getNetworkQuality } from './networkAdaptive';
+import { toMediaPreviewUrl } from './bengali';
 
 const WARMED_STORAGE_KEY = 'cksb_warmed_urls_v4';
 
@@ -52,30 +53,30 @@ function collectMediaUrls(state: StoreState): string[] {
     }
   };
 
-  // Tier 1: Photocard template, font, branding, hero banner & recent 10 editorial media
+  // Tier 1: Photocard template, font, branding, hero banner (hero WebP) & recent 10 editorial media (card WebP)
   push(BLANK_TEMPLATE_URL);
   push(CARD_FONT_URL);
-  push(state.settings.logoUrl);
-  for (const h of state.settings.heroImages || []) push(h);
+  push(toMediaPreviewUrl(state.settings.logoUrl, 'thumb'));
+  for (const h of state.settings.heroImages || []) push(toMediaPreviewUrl(h, 'hero'));
   for (const item of (state.news || []).slice(0, 10)) {
-    push(item.imageUrl);
-    for (const img of (item.images || []).slice(0, 3)) push(img);
+    push(toMediaPreviewUrl(item.imageUrl, 'card'));
+    for (const img of (item.images || []).slice(0, 2)) push(toMediaPreviewUrl(img, 'thumb'));
   }
   for (const item of (state.events || []).slice(0, 10)) {
-    push(item.imageUrl);
-    for (const img of (item.images || []).slice(0, 3)) push(img);
+    push(toMediaPreviewUrl(item.imageUrl, 'card'));
+    for (const img of (item.images || []).slice(0, 2)) push(toMediaPreviewUrl(img, 'thumb'));
   }
   for (const item of (state.notices || []).slice(0, 10)) {
-    push(item.imageUrl);
-    for (const img of (item.images || []).slice(0, 3)) push(img);
+    push(toMediaPreviewUrl(item.imageUrl, 'card'));
+    for (const img of (item.images || []).slice(0, 2)) push(toMediaPreviewUrl(img, 'thumb'));
   }
 
-  // Tier 2: First 32 visible member avatars when fast (rest load on demand & cache automatically)
+  // Tier 2: Visible member avatar thumbnails (small ~10KB WebP previews)
   let avatarCount = 0;
   for (const m of state.members || []) {
-    if (avatarCount >= 32) break;
+    if (avatarCount >= 40) break;
     if (m.photoVisible && m.photoUrl) {
-      push(m.photoUrl);
+      push(toMediaPreviewUrl(m.photoUrl, 'thumb'));
       avatarCount += 1;
     }
   }
@@ -164,6 +165,38 @@ function scheduleIdle(cb: () => void, delayMs = 1000): number {
  * photocard images into CacheStorage & HTTP disk cache during background idle time so
  * every page and photocard opens instantaneously without slowing initial paint.
  */
-export function prewarmSiteMedia(_state: StoreState): void {
-  // Caching disabled: always load latest media directly from the network
+export function prewarmSiteMedia(state: StoreState): void {
+  if (typeof window === 'undefined') return;
+  const quality = getNetworkQuality();
+  if (quality === 'offline') return;
+
+  const runId = ++activeRunId;
+  scheduleIdle(() => {
+    if (runId !== activeRunId) return;
+    const currentQuality = getNetworkQuality();
+    if (currentQuality === 'offline') return;
+    preloadPhotocardAssets();
+
+    const warmed = loadWarmedUrls();
+    const allUrls = collectMediaUrls(state);
+    const limit = currentQuality === 'slow' ? 14 : allUrls.length;
+    const queue = allUrls.filter((u) => !warmed.has(u)).slice(0, limit);
+    if (queue.length === 0) return;
+
+    const cachesByName = new Map<string, Cache | null>();
+    const concurrency = currentQuality === 'slow' ? 2 : 4;
+    let idx = 0;
+
+    const worker = async () => {
+      while (idx < queue.length && runId === activeRunId) {
+        const url = queue[idx++];
+        if (!url) continue;
+        await warmSingleUrl(url, cachesByName);
+      }
+    };
+
+    for (let i = 0; i < concurrency; i += 1) {
+      void worker();
+    }
+  }, quality === 'slow' ? 1800 : 800);
 }

@@ -38,6 +38,7 @@ export interface PersistedCloudSnapshot {
   hasAdmins: boolean;
   schemaPending: boolean;
   savedAt: number;
+  syncRev?: string;
   syncHashes?: SyncMetaHashes;
   data: {
     members: Member[];
@@ -89,6 +90,41 @@ function hydrateSnapshotToState(
   };
 }
 
+function openSnapshotDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function clearJsonApiCaches(): Promise<void> {
+  if (typeof window === 'undefined' || typeof caches === 'undefined') return;
+  try {
+    const keys = await caches.keys().catch(() => []);
+    await Promise.all(
+      keys
+        .filter((k) => k.startsWith('cksb-public-api'))
+        .map((k) => caches.delete(k).catch(() => false)),
+    );
+  } catch {
+    // ignore cache errors
+  }
+}
+
 export async function clearAllClientDataCaches(): Promise<void> {
   if (typeof window === 'undefined') return;
   try {
@@ -132,42 +168,145 @@ export async function clearAllClientDataCaches(): Promise<void> {
 }
 
 export function loadFastMirrorSnapshot(
-  _readIds: Set<string>,
-  _rsvpIds: string[],
-  _defaultSettings: SiteSettings,
-  _defaultPayments: StoreState['payments'],
+  readIds: Set<string>,
+  rsvpIds: string[],
+  defaultSettings: SiteSettings,
+  defaultPayments: StoreState['payments'],
 ): {
   state: StoreState;
   hasAdmins: boolean;
   schemaPending: boolean;
+  syncRev?: string;
   syncHashes?: SyncMetaHashes;
 } | null {
-  return null;
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(FAST_MIRROR_KEY);
+    if (!raw) return null;
+    const snap = JSON.parse(raw) as PersistedCloudSnapshot;
+    if (!snap || snap.version !== 2 || !snap.data) return null;
+    return {
+      state: hydrateSnapshotToState(snap, readIds, rsvpIds, defaultSettings, defaultPayments),
+      hasAdmins: Boolean(snap.hasAdmins),
+      schemaPending: Boolean(snap.schemaPending),
+      syncRev: typeof snap.syncRev === 'string' && snap.syncRev.trim() ? snap.syncRev.trim() : undefined,
+      syncHashes: snap.syncHashes,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function loadIndexedDbSnapshot(
-  _readIds: Set<string>,
-  _rsvpIds: string[],
-  _defaultSettings: SiteSettings,
-  _defaultPayments: StoreState['payments'],
+  readIds: Set<string>,
+  rsvpIds: string[],
+  defaultSettings: SiteSettings,
+  defaultPayments: StoreState['payments'],
 ): Promise<{
   state: StoreState;
   hasAdmins: boolean;
   schemaPending: boolean;
+  syncRev?: string;
   syncHashes?: SyncMetaHashes;
 } | null> {
-  return null;
+  const db = await openSnapshotDb();
+  if (!db) return null;
+  try {
+    const snap = await new Promise<PersistedCloudSnapshot | null>((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.get(IDB_KEY);
+        req.onsuccess = () => resolve((req.result as PersistedCloudSnapshot) || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (!snap || snap.version !== 2 || !snap.data) return null;
+    return {
+      state: hydrateSnapshotToState(snap, readIds, rsvpIds, defaultSettings, defaultPayments),
+      hasAdmins: Boolean(snap.hasAdmins),
+      schemaPending: Boolean(snap.schemaPending),
+      syncRev: typeof snap.syncRev === 'string' && snap.syncRev.trim() ? snap.syncRev.trim() : undefined,
+      syncHashes: snap.syncHashes,
+    };
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export async function persistCloudSnapshot(
-  _snapshot: StoreState,
-  _meta: {
+  snapshot: StoreState,
+  meta: {
     hasAdmins: boolean;
     schemaPending: boolean;
+    syncRev?: string;
     syncHashes?: SyncMetaHashes;
   },
 ): Promise<void> {
-  // Data caching disabled: always fetch fresh data from the network
+  if (typeof window === 'undefined') return;
+  const payload: PersistedCloudSnapshot = {
+    version: 2,
+    hasAdmins: Boolean(meta.hasAdmins),
+    schemaPending: Boolean(meta.schemaPending),
+    savedAt: Date.now(),
+    ...(meta.syncRev ? { syncRev: meta.syncRev } : {}),
+    ...(meta.syncHashes ? { syncHashes: meta.syncHashes } : {}),
+    data: {
+      // Strip private admin contact messages & hidden member photos before persisting publicly
+      members: (snapshot.members || []).map((m) =>
+        m.photoVisible ? m : { ...m, photoUrl: undefined },
+      ),
+      committees: snapshot.committees || [],
+      events: snapshot.events || [],
+      notices: snapshot.notices || [],
+      news: snapshot.news || [],
+      notifications: (snapshot.notifications || []).map((n) => ({ ...n, read: false })),
+      polls: snapshot.polls || [],
+      payments: snapshot.payments || [],
+      settings: snapshot.settings,
+    },
+  };
+
+  try {
+    const serialized = JSON.stringify(payload);
+    if (serialized.length <= MAX_LOCAL_MIRROR_BYTES) {
+      localStorage.setItem(FAST_MIRROR_KEY, serialized);
+    } else {
+      localStorage.removeItem(FAST_MIRROR_KEY);
+    }
+    localStorage.removeItem(LEGACY_CACHE_KEY);
+    localStorage.removeItem(LEGACY_ETAG_KEY);
+  } catch {
+    // ignore quota errors; IndexedDB below handles larger snapshots
+  }
+
+  const db = await openSnapshotDb();
+  if (!db) return;
+  try {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(payload, IDB_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function toRecordHashMap<T extends { id: string }>(

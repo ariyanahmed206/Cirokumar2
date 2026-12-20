@@ -28,15 +28,15 @@ import { enhancePortraitImage, PhotoEnhancePreset } from '../utils/photoEnhance'
 
 const CARD_SIZE = 960;
 
-// Exact measured rounded-square photo box on the 960x960 blank photocard template
+// Raised rounded-square photo box aligned horizontally with the 960x960 blank photocard template
 const PHOTO_X = 258;
-const PHOTO_Y = 305;
+const PHOTO_Y = 282;
 const PHOTO_W = 444;
 const PHOTO_H = 444;
 const PHOTO_R = 24;
 
-// Dark navy name pill matching the filled reference photocard
-const PILL_Y = 776;
+// Dark navy name pill positioned closer under the raised photo box
+const PILL_Y = 748;
 const PILL_H = 84;
 const PILL_R = 14;
 const MOTTO_TEXT = 'সিঙ্গেল আছি, থাকবো, পুঁজিবাদী প্রেমের বিরুদ্ধে লড়বো।';
@@ -337,12 +337,27 @@ export function DigitalIdCardModal({
       ctx.clearRect(0, 0, CARD_SIZE, CARD_SIZE);
       ctx.drawImage(templateImg, 0, 0, CARD_SIZE, CARD_SIZE);
 
+      // Seamlessly cover the exposed bottom strip of the template's baked-in white photo box (original bottom ~751)
+      ctx.save();
+      ctx.drawImage(
+        templateImg,
+        PHOTO_X - 8,
+        762,
+        PHOTO_W + 16,
+        52,
+        PHOTO_X - 8,
+        PHOTO_Y + PHOTO_H - 12,
+        PHOTO_W + 16,
+        52,
+      );
+      ctx.restore();
+
       // 2. Draw Top Header Subtitle above photo ("সদস্য" OR Committee Name)
       const abovePhotoLabel = activeCommittee
         ? activeCommittee.committeeName.trim()
         : 'সদস্য';
 
-      let topFontSize = 36;
+      let topFontSize = 34;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       while (topFontSize > 22) {
@@ -357,7 +372,7 @@ export function DigitalIdCardModal({
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 2;
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(abovePhotoLabel, CARD_SIZE / 2, 260);
+      ctx.fillText(abovePhotoLabel, CARD_SIZE / 2, 248);
       ctx.restore();
 
       // 3. Draw Photo inside the rounded-square frame
@@ -453,24 +468,24 @@ export function DigitalIdCardModal({
       ctx.fillText(memberName, CARD_SIZE / 2, PILL_Y + PILL_H / 2 + 3);
       ctx.restore();
 
-      // 5. Designation / Role Line under Name Banner
+      // 5. Designation / Role Line under Name Banner (larger & clearer)
       let roleLineText = 'সাধারণ সদস্য';
       if (activeCommittee) {
         const rawRole = activeCommittee.role.trim() || 'সদস্য';
         const commName = activeCommittee.committeeName.trim();
         const combinedRole = rawRole.includes(commName) ? rawRole : `${rawRole}, ${commName}`;
-        ctx.font = `400 28px ${fontStack}`;
+        ctx.font = `400 38px ${fontStack}`;
         const isLongDesignation =
           rawRole.length > 18 ||
-          combinedRole.length > 36 ||
-          ctx.measureText(combinedRole).width > 740;
+          combinedRole.length > 34 ||
+          ctx.measureText(combinedRole).width > 820;
         roleLineText = isLongDesignation ? rawRole : combinedRole;
       }
 
-      let roleFontSize = 28;
-      while (roleFontSize > 18) {
+      let roleFontSize = 38;
+      while (roleFontSize > 22) {
         ctx.font = `400 ${roleFontSize}px ${fontStack}`;
-        if (ctx.measureText(roleLineText).width <= 840) break;
+        if (ctx.measureText(roleLineText).width <= 860) break;
         roleFontSize -= 1;
       }
 
@@ -482,7 +497,7 @@ export function DigitalIdCardModal({
       ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(roleLineText, CARD_SIZE / 2, 892);
+      ctx.fillText(roleLineText, CARD_SIZE / 2, 880);
       ctx.restore();
 
       // 6. Bottom Organization Slogan Line
@@ -495,7 +510,7 @@ export function DigitalIdCardModal({
       ctx.font = `400 22px ${fontStack}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 930);
+      ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 932);
       ctx.restore();
       ctx.restore();
     },

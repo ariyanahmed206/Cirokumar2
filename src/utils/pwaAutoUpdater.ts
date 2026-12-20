@@ -29,15 +29,25 @@ function canTriggerReload(targetKey: string): boolean {
   return true;
 }
 
-async function clearStalePwaCaches(): Promise<void> {
+async function clearStalePwaCaches(includeRuntimeData = false): Promise<void> {
   if (typeof caches === 'undefined') return;
   try {
     const keys = await caches.keys();
     await Promise.all(
       keys
         .filter((k) => {
-          // Keep static font caches only; purge all data, API, media, asset & SW runtime caches
+          // Always preserve font caches
           if (k === 'cksb-fonts-v1' || k.startsWith('google-fonts-')) return false;
+          // Preserve active media/API caches during normal startup for instant repeat visits
+          if (
+            !includeRuntimeData &&
+            (k === 'cksb-media-cache-v3' ||
+              k === 'cksb-public-api-v1' ||
+              k === 'cksb-static-media-v1' ||
+              k === 'cksb-ext-images-v1')
+          ) {
+            return false;
+          }
           return (
             k.startsWith('workbox-') ||
             k.startsWith('vite-') ||
@@ -59,7 +69,7 @@ async function clearStalePwaCaches(): Promise<void> {
 async function triggerSafeReload(reasonKey: string): Promise<void> {
   if (!canTriggerReload(reasonKey)) return;
   reloadInProgress = true;
-  await clearStalePwaCaches();
+  await clearStalePwaCaches(true);
   try {
     window.location.reload();
   } catch {
@@ -134,7 +144,7 @@ export function initPwaAutoUpdater(): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
   if (import.meta.env.DEV) {
-    void clearStalePwaCaches();
+    void clearStalePwaCaches(false);
     navigator.serviceWorker.getRegistrations().then((regs) => {
       regs.forEach((reg) => {
         void reg.unregister();
@@ -143,7 +153,8 @@ export function initPwaAutoUpdater(): void {
     return;
   }
 
-  void clearStalePwaCaches();
+  // Only remove legacy/obsolete cache buckets on startup; keep active v3 media/API caches for instant speed
+  void clearStalePwaCaches(false);
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'prod';

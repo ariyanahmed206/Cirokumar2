@@ -929,16 +929,16 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = 0;
-const BOOTSTRAP_STALE_TTL_MS = 0;
-const MEDIA_MANIFEST_TTL_MS = 0;
-const MEDIA_MANIFEST_STALE_TTL_MS = 0;
-const SITE_EXTRAS_CACHE_TTL_MS = 0;
-const SITE_EXTRAS_STALE_TTL_MS = 0;
-const CONTENT_VIEWS_CACHE_TTL_MS = 0;
-const CONTENT_VIEWS_STALE_TTL_MS = 0;
-const POLLS_CACHE_TTL_MS = 0;
-const POLLS_STALE_TTL_MS = 0;
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 5_000 : 30_000;
+const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 60_000 : 300_000;
+const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 15_000 : 60_000;
+const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 20_000 : 120_000;
+const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
+const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 120_000;
+const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
+const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 180_000;
+const POLLS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
 const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
@@ -1209,6 +1209,27 @@ function persistSyncRevision(rev: string): void {
   })();
 }
 
+function clearLocalRamCachesOnly() {
+  cacheEpoch += 1;
+  publicBootstrapCache = null;
+  publicBootstrapInFlight = null;
+  publicBootstrapBgRefreshing = false;
+  mediaManifestCache = null;
+  mediaWarmupPromise = null;
+  mediaBgRefreshing = false;
+  siteExtrasCache = null;
+  siteExtrasInFlight = null;
+  siteExtrasBgRefreshing = false;
+  pollsCache = null;
+  pollsInFlight = null;
+  pollsBgRefreshing = false;
+  publicMemberCache.clear();
+  binaryMediaCache.clear();
+  binaryCacheBytes = 0;
+  mediaVariantCache.clear();
+  mediaVariantCacheBytes = 0;
+}
+
 async function readSharedSyncRevision(): Promise<string> {
   if (!supabase) return currentSyncRev;
   const now = Date.now();
@@ -1224,7 +1245,11 @@ async function readSharedSyncRevision(): Promise<string> {
       .maybeSingle();
     const dbRev = (data?.after_data as { rev?: unknown } | null)?.rev;
     if (typeof dbRev === 'string' && dbRev.trim()) {
-      currentSyncRev = dbRev.trim();
+      const normalized = dbRev.trim();
+      if (normalized !== currentSyncRev) {
+        currentSyncRev = normalized;
+        clearLocalRamCachesOnly();
+      }
       lastSyncRevFetchAt = now;
     }
   } catch {
@@ -1247,27 +1272,18 @@ function broadcastLiveUpdate() {
   }
 }
 
-function invalidateBootstrapCache() {
+function bumpSyncRevisionOnly() {
   cacheEpoch += 1;
   currentSyncRev = `${Date.now().toString(36)}-${cacheEpoch}`;
   lastSyncRevFetchAt = Date.now();
-  publicBootstrapCache = null;
-  publicBootstrapInFlight = null;
-  publicBootstrapBgRefreshing = false;
-  mediaManifestCache = null;
-  mediaWarmupPromise = null;
-  mediaBgRefreshing = false;
-  siteExtrasCache = null;
-  siteExtrasInFlight = null;
-  siteExtrasBgRefreshing = false;
-  pollsCache = null;
-  pollsInFlight = null;
-  pollsBgRefreshing = false;
-  publicMemberCache.clear();
-  binaryMediaCache.clear();
-  binaryCacheBytes = 0;
-  mediaVariantCache.clear();
-  mediaVariantCacheBytes = 0;
+  persistSyncRevision(currentSyncRev);
+  broadcastLiveUpdate();
+}
+
+function invalidateBootstrapCache() {
+  currentSyncRev = `${Date.now().toString(36)}-${cacheEpoch + 1}`;
+  lastSyncRevFetchAt = Date.now();
+  clearLocalRamCachesOnly();
   persistSyncRevision(currentSyncRev);
   broadcastLiveUpdate();
 }
@@ -1951,6 +1967,7 @@ type BootstrapPayloadBody = {
   hasAdmins: boolean;
   schemaPending: boolean;
   mediaPending: boolean;
+  syncRev?: string;
   currentAdmin: string | null;
   currentRole: 'admin' | 'moderator' | null;
   syncHashes: {
@@ -2213,6 +2230,7 @@ async function fetchFreshBootstrapPayload(options: {
       hasAdmins,
       schemaPending,
       mediaPending,
+      syncRev: currentSyncRev,
       currentAdmin: staffSession?.username || null,
       currentRole: staffSession?.role || null,
       syncHashes: {
@@ -2368,6 +2386,10 @@ async function resolveBootstrapState(
   const hasAuthAttempt =
     Boolean(req.headers.authorization) ||
     Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
+
+  if (IS_SERVERLESS) {
+    await readSharedSyncRevision();
+  }
 
   const now = Date.now();
   if (
@@ -2611,6 +2633,7 @@ app.post('/api/bootstrap-delta', async (req, res) => {
       hasAdmins: payload.hasAdmins,
       schemaPending: payload.schemaPending,
       mediaPending: payload.mediaPending,
+      syncRev: currentSyncRev,
       currentAdmin: payload.currentAdmin,
       currentRole: payload.currentRole,
     };
@@ -2631,6 +2654,7 @@ app.post('/api/bootstrap-delta', async (req, res) => {
     hasAdmins: payload.hasAdmins,
     schemaPending: payload.schemaPending,
     mediaPending: payload.mediaPending,
+    syncRev: currentSyncRev,
     currentAdmin: payload.currentAdmin,
     currentRole: payload.currentRole,
     syncHashes: payload.syncHashes,
@@ -2647,10 +2671,20 @@ app.post('/api/bootstrap-delta', async (req, res) => {
 });
 
 // Lightweight cross-instance sync revision endpoint (powers fast live updates on all devices & browsers)
-app.get('/api/sync-version', async (_req, res) => {
+app.get('/api/sync-version', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  const rev = await readSharedSyncRevision();
-  res.json({ ok: true, rev, epoch: cacheEpoch, ts: Date.now() });
+  const [rev, staffSession] = await Promise.all([
+    readSharedSyncRevision(),
+    resolveStaffSession(req),
+  ]);
+  res.json({
+    ok: true,
+    rev,
+    epoch: cacheEpoch,
+    ts: Date.now(),
+    currentAdmin: staffSession?.username || null,
+    currentRole: staffSession?.role || null,
+  });
 });
 
 // Real-time Server-Sent Events stream for instant live updates across open browsers
@@ -2780,11 +2814,13 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
   const id = cleanText(req.params.id, 80);
   const cacheKey = `member:${id}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const rParam = typeof req.query.r === 'string' ? req.query.r.trim() : '';
   const hasV = Boolean(vParam);
+  const hasR = Boolean(rParam);
   const size = parseMediaSizeVariant(req.query.size);
   const download = parseDownloadFlag(req.query.download);
-  const cached = hasV ? getBinaryCache(cacheKey) : null;
-  if (cached && cached.hash && cached.hash === vParam) {
+  const cached = hasV || hasR ? getBinaryCache(cacheKey) : null;
+  if (cached && ((hasV && cached.hash && cached.hash === vParam) || (!hasV && hasR))) {
     if (cached.isHiddenMember) {
       const staff = await resolveStaffSession(req);
       if (!staff) {
@@ -2827,8 +2863,8 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
     (await serveBinaryEntry(
       res,
       freshEntry,
-      hasV,
-      Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam),
+      hasV || hasR,
+      Boolean((vParam && freshEntry.hash && freshEntry.hash === vParam) || (!hasV && hasR)),
       { size, download, cacheKey, downloadName: `member_${id}` },
     ))
   ) {
@@ -12246,6 +12282,7 @@ app.post(
       viewUrl: `${OFFICIAL_WEBSITE_URL}/member/dashboard`,
     });
 
+    bumpSyncRevisionOnly();
     res.json({ ok: true, letterId: id });
   },
 );
@@ -12359,6 +12396,7 @@ app.post(
       return;
     }
 
+    bumpSyncRevisionOnly();
     res.json({
       ok: true,
       letter: {
@@ -12465,6 +12503,7 @@ app.post('/api/member-letters/:id/read', requireSupabase, requireMember, async (
       .from('moderator_activities')
       .update({ after_data: { ...current, readByRecipient: true } })
       .eq('id', letterId);
+    bumpSyncRevisionOnly();
   }
   res.json({ ok: true });
 });
@@ -12498,6 +12537,7 @@ app.delete('/api/member-letters/:id', requireSupabase, requireMember, async (req
     res.status(500).json({ error: 'চিঠি মুছে ফেলা যায়নি' });
     return;
   }
+  bumpSyncRevisionOnly();
   res.json({ ok: true });
 });
 
