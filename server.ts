@@ -486,6 +486,85 @@ function isMissingSchemaError(err: { code?: string; message?: string } | null | 
   );
 }
 
+function isTransientUpstreamError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === 'TIMEOUT' ||
+    code === '57014' ||
+    code === 'PGRST002' ||
+    code === 'PGRST003' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNREFUSED' ||
+    code === '502' ||
+    code === '503' ||
+    code === '504' ||
+    code === '520' ||
+    code === '521' ||
+    code === '522' ||
+    code === '523' ||
+    code === '524' ||
+    msg.includes('upstream request timeout') ||
+    msg.includes('statement timeout') ||
+    msg.includes('gateway timeout') ||
+    msg.includes('error code 522') ||
+    msg.includes('error code 524') ||
+    msg.includes('error code 521') ||
+    msg.includes('error code 520') ||
+    msg.includes('error code 502') ||
+    msg.includes('error code 503') ||
+    msg.includes('error code 504') ||
+    msg.includes('connection timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('fetch failed') ||
+    msg.includes('networkerror') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('too many connections') ||
+    msg.includes('connection terminated') ||
+    msg.includes('service unavailable') ||
+    msg.includes('bad gateway')
+  );
+}
+
+function summarizeUpstreamError(err: { code?: string; message?: string } | null | undefined): string {
+  if (!err) return 'unknown error';
+  const code = err.code ? String(err.code) : '';
+  const raw = String(err.message || '').trim();
+  const cfMatch = raw.match(/error\s+code\s+(\d{3})/i);
+  if (cfMatch) {
+    return `Cloudflare HTTP ${cfMatch[1]} (upstream timeout)`;
+  }
+  if (raw.toLowerCase().startsWith('<!doctype html') || raw.toLowerCase().startsWith('<html')) {
+    return code ? `${code}: HTML upstream error` : 'HTML upstream error';
+  }
+  const compact = raw.replace(/\s+/g, ' ').slice(0, 140);
+  return code ? `${code}: ${compact}` : compact || 'unknown error';
+}
+
+async function withQueryTimeout<T>(
+  promiseLike: PromiseLike<T>,
+  timeoutMs: number,
+  fallback: T,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      Promise.resolve(promiseLike),
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), timeoutMs);
+      }),
+    ]);
+  } catch {
+    return fallback;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function recordModeratorActivity(
   res: Response,
   entry: {
@@ -1001,12 +1080,17 @@ const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
 let cacheEpoch = 0;
+type BootstrapFetchResult =
+  | { kind: 'ok'; payload: BootstrapPayloadBody; cacheEntry?: BootstrapCacheEntry }
+  | { kind: 'error'; status: number; body: Record<string, unknown> };
+
 let publicBootstrapCache: BootstrapCacheEntry | null = null;
-let publicBootstrapInFlight: Promise<BootstrapCacheEntry | null> | null = null;
+let publicBootstrapInFlight: Promise<BootstrapFetchResult> | null = null;
 let publicBootstrapBgRefreshing = false;
 let mediaManifestCache: MediaManifestCacheEntry | null = null;
 let mediaWarmupPromise: Promise<MediaManifestCacheEntry | null> | null = null;
 let mediaBgRefreshing = false;
+let mediaManifestErrorCooldownUntil = 0;
 let siteExtrasCache: { data: StoredSiteExtras; freshUntil: number; staleUntil: number } | null = null;
 let siteExtrasInFlight: Promise<StoredSiteExtras> | null = null;
 let siteExtrasBgRefreshing = false;
@@ -1478,18 +1562,32 @@ async function fetchCollectionMediaRowsSafely(
   cols: string,
   limit: number,
 ): Promise<{ rows: Record<string, any>[]; error: any | null }> {
-  const primary = await supabase!.from(table).select(cols).limit(limit);
+  const timeoutErr = { data: null, error: { code: 'TIMEOUT', message: 'upstream request timeout' } };
+  const primary = await withQueryTimeout(
+    supabase!.from(table).select(cols).limit(limit),
+    IS_SERVERLESS ? 5_000 : 7_000,
+    timeoutErr as any,
+  );
   if (!primary.error) {
     return { rows: primary.data || [], error: null };
   }
   if (isMissingSchemaError(primary.error)) {
     return { rows: [], error: primary.error };
   }
+  // Never trigger a fallback batch storm when Supabase/Cloudflare returns 522/504/timeout!
+  if (isTransientUpstreamError(primary.error)) {
+    console.warn(`Media manifest transient error for ${table}:`, summarizeUpstreamError(primary.error));
+    return { rows: [], error: primary.error };
+  }
 
-  console.warn(`Media manifest bulk query failed for ${table}, falling back to batches:`, primary.error.code, primary.error.message);
-  const idRes = await supabase!.from(table).select('id').limit(limit);
+  console.warn(`Media manifest bulk query failed for ${table}, falling back to batches:`, summarizeUpstreamError(primary.error));
+  const idRes = await withQueryTimeout(
+    supabase!.from(table).select('id').limit(limit),
+    IS_SERVERLESS ? 4_000 : 6_000,
+    timeoutErr as any,
+  );
   if (idRes.error || !Array.isArray(idRes.data)) {
-    console.error(`Media manifest ID query failed for ${table}:`, idRes.error?.code, idRes.error?.message);
+    console.warn(`Media manifest ID query failed for ${table}:`, summarizeUpstreamError(idRes.error || primary.error));
     return { rows: [], error: idRes.error || primary.error };
   }
 
@@ -1498,18 +1596,33 @@ async function fetchCollectionMediaRowsSafely(
   const BATCH_SIZE = 3;
   for (let i = 0; i < ids.length; i += BATCH_SIZE) {
     const slice = ids.slice(i, i + BATCH_SIZE);
-    const batchRes = await supabase!.from(table).select(cols).in('id', slice);
+    const batchRes = await withQueryTimeout(
+      supabase!.from(table).select(cols).in('id', slice),
+      IS_SERVERLESS ? 4_000 : 6_000,
+      timeoutErr as any,
+    );
     if (!batchRes.error && Array.isArray(batchRes.data)) {
       collected.push(...batchRes.data);
       continue;
     }
-    // Retry rows individually if a single combined batch still exceeds timeout
+    if (isTransientUpstreamError(batchRes.error)) {
+      console.warn(`Media manifest batch aborted for ${table} (upstream timeout):`, summarizeUpstreamError(batchRes.error));
+      return { rows: collected, error: batchRes.error };
+    }
+    // Retry rows individually only for non-transient errors (e.g. single oversized row)
     for (const rowId of slice) {
-      const singleRes = await supabase!.from(table).select(cols).eq('id', rowId).maybeSingle();
+      const singleRes = await withQueryTimeout(
+        supabase!.from(table).select(cols).eq('id', rowId).maybeSingle(),
+        IS_SERVERLESS ? 3_500 : 5_000,
+        timeoutErr as any,
+      );
       if (!singleRes.error && singleRes.data) {
         collected.push(singleRes.data);
       } else if (singleRes.error) {
-        console.warn(`Media manifest row query failed for ${table}/${rowId}:`, singleRes.error.code, singleRes.error.message);
+        if (isTransientUpstreamError(singleRes.error)) {
+          return { rows: collected, error: singleRes.error };
+        }
+        console.warn(`Media manifest row query failed for ${table}/${rowId}:`, summarizeUpstreamError(singleRes.error));
       }
     }
   }
@@ -1523,16 +1636,21 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
       const evCols = eventsMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
       const ntCols = noticesMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
       const nwCols = newsMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
+      const timeoutErr = { data: null, error: { code: 'TIMEOUT', message: 'upstream request timeout' } };
 
       // Fast metadata-only query for members (avoids downloading 10–40MB of base64 photos and hitting Postgres 8s statement_timeout)
       const [membersRes, eventsPrimaryRes, noticesPrimaryRes, newsPrimaryRes, settingsRes] =
         await Promise.all([
-          supabase!
-            .from('members')
-            .select('id, photo_visible')
-            .not('photo_url', 'is', null)
-            .neq('photo_url', '')
-            .limit(2000),
+          withQueryTimeout(
+            supabase!
+              .from('members')
+              .select('id, photo_visible')
+              .not('photo_url', 'is', null)
+              .neq('photo_url', '')
+              .limit(2000),
+            IS_SERVERLESS ? 5_000 : 7_000,
+            timeoutErr as any,
+          ),
           fetchCollectionMediaRowsSafely('events', evCols, 200),
           noticesMediaMode === 'minimal'
             ? Promise.resolve({ rows: [], error: null })
@@ -1540,19 +1658,45 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
           newsMediaMode === 'none'
             ? Promise.resolve({ rows: [], error: null })
             : fetchCollectionMediaRowsSafely('news', nwCols, 200),
-          supabase!.from('site_settings').select('logo_url, hero_images').eq('id', 1).maybeSingle(),
+          withQueryTimeout(
+            supabase!.from('site_settings').select('logo_url, hero_images').eq('id', 1).maybeSingle(),
+            IS_SERVERLESS ? 5_000 : 7_000,
+            timeoutErr as any,
+          ),
         ]);
+
+      // Never poison cache or fire fallback storms when Supabase/Cloudflare is returning 522/timeout!
+      const manifestTransientErr = [
+        membersRes.error,
+        eventsPrimaryRes.error,
+        noticesPrimaryRes.error,
+        newsPrimaryRes.error,
+        settingsRes.error,
+      ].find((e) => e && isTransientUpstreamError(e));
+      if (manifestTransientErr) {
+        mediaManifestErrorCooldownUntil = Date.now() + 30_000;
+        console.warn('Media manifest deferred due to upstream timeout:', summarizeUpstreamError(manifestTransientErr));
+        return mediaManifestCache;
+      }
 
       let memberMetaRows: Record<string, any>[] = [];
       if (membersRes.error) {
-        console.warn('Media manifest member metadata query failed, trying id+photo_visible fallback:', membersRes.error.code, membersRes.error.message);
-        const fbMembers = await supabase!
-          .from('members')
-          .select('id, photo_visible')
-          .not('photo_url', 'is', null)
-          .limit(2000);
+        console.warn('Media manifest member metadata query failed, trying id+photo_visible fallback:', summarizeUpstreamError(membersRes.error));
+        const fbMembers = await withQueryTimeout(
+          supabase!
+            .from('members')
+            .select('id, photo_visible')
+            .not('photo_url', 'is', null)
+            .limit(2000),
+          IS_SERVERLESS ? 4_000 : 6_000,
+          timeoutErr as any,
+        );
         if (fbMembers.error) {
-          console.error('Media manifest member fallback failed:', fbMembers.error.code, fbMembers.error.message);
+          console.warn('Media manifest member fallback failed:', summarizeUpstreamError(fbMembers.error));
+          if (isTransientUpstreamError(fbMembers.error)) {
+            mediaManifestErrorCooldownUntil = Date.now() + 30_000;
+            return mediaManifestCache;
+          }
         } else {
           memberMetaRows = fbMembers.data || [];
         }
@@ -1640,17 +1784,17 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
       const noticesMap = buildCollectionRefs('notice', noticesRows);
       const newsMap = buildCollectionRefs('news', newsRows);
 
-      const rawHeroList = Array.isArray(settingsRes.data?.hero_images)
+      const rawHeroList: string[] = Array.isArray(settingsRes.data?.hero_images)
         ? settingsRes.data.hero_images.filter(
-            (item): item is string => typeof item === 'string' && item.trim().length > 0,
+            (item: unknown): item is string => typeof item === 'string' && item.trim().length > 0,
           )
         : [];
       const heroImages = rawHeroList
-        .map((img, idx) => {
+        .map((img: string, idx: number) => {
           parseAndCacheRawMedia(`hero:${idx}`, img);
           return toMediaRef(img, `/api/media/hero/${idx}`);
         })
-        .filter((img): img is string => Boolean(img));
+        .filter((img: string | undefined): img is string => Boolean(img));
 
       const rawLogo = settingsRes.data?.logo_url;
       if (typeof rawLogo === 'string' && rawLogo.trim()) {
@@ -1744,6 +1888,9 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
 async function warmMediaManifestCache(forceFresh = false): Promise<MediaManifestCacheEntry | null> {
   if (!supabase) return null;
   const now = Date.now();
+  if (!forceFresh && mediaManifestErrorCooldownUntil > now) {
+    return mediaManifestCache;
+  }
   if (!forceFresh && MEDIA_MANIFEST_TTL_MS > 0 && mediaManifestCache && mediaManifestCache.staleUntil > now) {
     if (mediaManifestCache.freshUntil <= now && !mediaBgRefreshing && !mediaWarmupPromise) {
       mediaBgRefreshing = true;
@@ -2100,17 +2247,40 @@ async function fetchFreshBootstrapPayload(options: {
   isStaff: boolean;
   staffSession: StaffSession | null;
   startEpoch: number;
-}): Promise<
-  | { kind: 'ok'; payload: BootstrapPayloadBody; cacheEntry?: BootstrapCacheEntry }
-  | { kind: 'error'; status: number; body: Record<string, unknown> }
-> {
+}): Promise<BootstrapFetchResult> {
   if (!supabase) {
     return { kind: 'error', status: 200, body: { configured: false } };
   }
   const { isStaff, staffSession, startEpoch } = options;
 
+  const returnStaleOrTransient = (errLike?: { code?: string; message?: string } | null): BootstrapFetchResult => {
+    if (!isStaff && publicBootstrapCache) {
+      return {
+        kind: 'ok',
+        payload: publicBootstrapCache.body as BootstrapPayloadBody,
+        cacheEntry: publicBootstrapCache,
+      };
+    }
+    if (errLike) {
+      console.warn('Supabase bootstrap transient issue:', errLike.code || 'TIMEOUT', errLike.message);
+    }
+    return {
+      kind: 'error',
+      status: 503,
+      body: {
+        configured: true,
+        transient: true,
+        error: 'সার্ভার সাময়িকভাবে ব্যস্ত, কিছুক্ষণ পর আবার চেষ্টা করুন',
+      },
+    };
+  };
+
   try {
     let schemaPending = false;
+    const QUERY_TIMEOUT_MS = IS_SERVERLESS ? 5_000 : 7_000;
+    const SECONDARY_TIMEOUT_MS = IS_SERVERLESS ? 3_500 : 5_000;
+    const timeoutErr = { data: null, error: { code: 'TIMEOUT', message: 'upstream request timeout' } };
+
     const memberTextFields =
       'id, member_no, name, age, profession, area, education, phone, email, hobbies, about, photo_visible, joined_at';
     const eventTextFields =
@@ -2122,100 +2292,176 @@ async function fetchFreshBootstrapPayload(options: {
         ? 'id, title, description, date, time, location'
         : 'id, title, description, date, time, location, pdf_name';
 
+    // Wave 1: essential text & structure only (NO logo_url / hero_images blobs in bootstrap)
     const [
       membersPrimaryRes,
       committeesRes,
       eventsPrimaryRes,
       noticesPrimaryRes,
+      settingsRes,
+    ] = await Promise.all([
+      withQueryTimeout(
+        supabase
+          .from('members')
+          .select(`${memberTextFields}, blood_group`)
+          .order('created_at', { ascending: false })
+          .limit(2000),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+      withQueryTimeout(
+        supabase
+          .from('committees')
+          .select('id, name, description, term, assignments')
+          .order('created_at', { ascending: true })
+          .limit(200),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+      withQueryTimeout(
+        supabase
+          .from('events')
+          .select(eventTextFields)
+          .order('created_at', { ascending: false })
+          .limit(200),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+      withQueryTimeout(
+        supabase
+          .from('notices')
+          .select(noticeTextFields)
+          .order('created_at', { ascending: false })
+          .limit(300),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+      withQueryTimeout(
+        supabase
+          .from('site_settings')
+          .select('id, app_download_url, facebook_url, designer_credit')
+          .eq('id', 1)
+          .maybeSingle(),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+    ]);
+
+    // Fail fast if Wave 1 hit a transient upstream timeout (avoid wasting another wave)
+    const wave1Err =
+      membersPrimaryRes.error ||
+      committeesRes.error ||
+      eventsPrimaryRes.error ||
+      noticesPrimaryRes.error ||
+      settingsRes.error;
+    if (wave1Err && isTransientUpstreamError(wave1Err)) {
+      return returnStaleOrTransient(wave1Err);
+    }
+
+    // Wave 2: secondary & optional data (keeps peak simultaneous DB connections low)
+    const cachedExtrasFallback: StoredSiteExtras = siteExtrasCache?.data || {};
+    const cachedPollsFallback: { polls: any[]; schemaPending: boolean } = pollsCache?.data || {
+      polls: [],
+      schemaPending: false,
+    };
+    const cachedViewsFallback: ContentViewsStore = contentViewsCache?.data || createEmptyContentViewsStore();
+
+    const [
       newsPrimaryRes,
       notifsRes,
       paymentsRes,
-      settingsRes,
-      siteExtras,
-      adminsCountRes,
+      adminsSampleRes,
       contactRes,
+      siteExtras,
       pollsBundle,
       contentViews,
     ] = await Promise.all([
-      supabase
-        .from('members')
-        .select(`${memberTextFields}, blood_group`)
-        .order('created_at', { ascending: false })
-        .limit(2000),
-      supabase
-        .from('committees')
-        .select('id, name, description, term, assignments')
-        .order('created_at', { ascending: true })
-        .limit(200),
-      supabase
-        .from('events')
-        .select(eventTextFields)
-        .order('created_at', { ascending: false })
-        .limit(200),
-      supabase
-        .from('notices')
-        .select(noticeTextFields)
-        .order('created_at', { ascending: false })
-        .limit(300),
-      supabase
-        .from('news')
-        .select('id, title, summary, content, category, author, published_at')
-        .order('published_at', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(200),
-      supabase
-        .from('notifications')
-        .select('id, title, message, created_at, link')
-        .order('inserted_at', { ascending: false })
-        .limit(200),
-      supabase.from('payments').select('id, label, number, type, accent_hex'),
-      supabase
-        .from('site_settings')
-        .select('id, app_download_url, facebook_url, designer_credit, logo_url, hero_images')
-        .eq('id', 1)
-        .maybeSingle(),
-      loadSiteExtras(),
-      supabase.from('admins').select('id', { count: 'exact', head: true }),
+      withQueryTimeout(
+        supabase
+          .from('news')
+          .select('id, title, summary, content, category, author, published_at')
+          .order('published_at', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(200),
+        SECONDARY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+      withQueryTimeout(
+        supabase
+          .from('notifications')
+          .select('id, title, message, created_at, link')
+          .order('inserted_at', { ascending: false })
+          .limit(200),
+        SECONDARY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+      withQueryTimeout(
+        supabase.from('payments').select('id, label, number, type, accent_hex'),
+        SECONDARY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
+      withQueryTimeout(
+        supabase.from('admins').select('id').limit(1),
+        SECONDARY_TIMEOUT_MS,
+        timeoutErr as any,
+      ),
       isStaff
-        ? supabase
-            .from('contact_messages')
-            .select('id, name, email, message, created_at')
-            .order('inserted_at', { ascending: false })
-            .limit(300)
+        ? withQueryTimeout(
+            supabase
+              .from('contact_messages')
+              .select('id, name, email, message, created_at')
+              .order('inserted_at', { ascending: false })
+              .limit(300),
+            SECONDARY_TIMEOUT_MS,
+            timeoutErr as any,
+          )
         : Promise.resolve({ data: [], error: null }),
-      loadAllPollsWithVotes(),
-      loadContentViews(),
+      withQueryTimeout(loadSiteExtras(), SECONDARY_TIMEOUT_MS, cachedExtrasFallback),
+      withQueryTimeout(loadAllPollsWithVotes(), SECONDARY_TIMEOUT_MS, cachedPollsFallback),
+      withQueryTimeout(loadContentViews(), SECONDARY_TIMEOUT_MS, cachedViewsFallback),
     ]);
 
     let membersRes: { data: Record<string, any>[] | null; error: any } = membersPrimaryRes as any;
     if (membersRes.error && isMissingSchemaError(membersRes.error)) {
-      membersRes = await supabase
-        .from('members')
-        .select(memberTextFields)
-        .order('created_at', { ascending: false })
-        .limit(2000);
+      membersRes = await withQueryTimeout(
+        supabase
+          .from('members')
+          .select(memberTextFields)
+          .order('created_at', { ascending: false })
+          .limit(2000),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      );
     }
 
     let eventsRes: { data: Record<string, any>[] | null; error: any } = eventsPrimaryRes as any;
     if (eventsRes.error && isMissingSchemaError(eventsRes.error)) {
       eventsSelectMode = 'minimal';
       schemaPending = true;
-      eventsRes = await supabase
-        .from('events')
-        .select('id, title, description, date, time, location, rsvp_count')
-        .order('created_at', { ascending: false })
-        .limit(200);
+      eventsRes = await withQueryTimeout(
+        supabase
+          .from('events')
+          .select('id, title, description, date, time, location, rsvp_count')
+          .order('created_at', { ascending: false })
+          .limit(200),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      );
     }
 
     let noticesRes: { data: Record<string, any>[] | null; error: any } = noticesPrimaryRes as any;
     if (noticesRes.error && isMissingSchemaError(noticesRes.error)) {
       noticesSelectMode = 'minimal';
       schemaPending = true;
-      noticesRes = await supabase
-        .from('notices')
-        .select('id, title, description, date, time, location')
-        .order('created_at', { ascending: false })
-        .limit(300);
+      noticesRes = await withQueryTimeout(
+        supabase
+          .from('notices')
+          .select('id, title, description, date, time, location')
+          .order('created_at', { ascending: false })
+          .limit(300),
+        QUERY_TIMEOUT_MS,
+        timeoutErr as any,
+      );
     }
 
     let newsRows: Record<string, any>[] = [];
@@ -2227,7 +2473,7 @@ async function fetchFreshBootstrapPayload(options: {
       newsRows = newsPrimaryRes.data || [];
     }
 
-    const firstError =
+    const firstCoreError =
       membersRes.error ||
       committeesRes.error ||
       eventsRes.error ||
@@ -2235,11 +2481,14 @@ async function fetchFreshBootstrapPayload(options: {
       notifsRes.error ||
       paymentsRes.error ||
       settingsRes.error ||
-      adminsCountRes.error ||
+      adminsSampleRes.error ||
       contactRes.error;
 
-    if (firstError) {
-      console.error('Supabase bootstrap error:', firstError.code, firstError.message);
+    if (firstCoreError) {
+      if (isTransientUpstreamError(firstCoreError)) {
+        return returnStaleOrTransient(firstCoreError);
+      }
+      console.error('Supabase bootstrap error:', firstCoreError.code, firstCoreError.message);
       return { kind: 'error', status: 200, body: { configured: false, schemaPending: true } };
     }
 
@@ -2265,27 +2514,12 @@ async function fetchFreshBootstrapPayload(options: {
     const noticeImgMap = warmManifest ? warmManifest.publicManifest.notices : {};
     const newsImgMap = warmManifest ? warmManifest.publicManifest.news : {};
 
-    const rawBootHeroList = Array.isArray((settingsRes.data as Record<string, any> | null)?.hero_images)
-      ? ((settingsRes.data as Record<string, any>).hero_images as unknown[]).filter(
-          (item): item is string => typeof item === 'string' && item.trim().length > 0,
-        )
-      : [];
-    const directHeroImages = rawBootHeroList
-      .map((img, idx) => {
-        parseAndCacheRawMedia(`hero:${idx}`, img);
-        return toMediaRef(img, `/api/media/hero/${idx}`);
-      })
-      .filter((img): img is string => Boolean(img));
-    const rawBootLogo = (settingsRes.data as Record<string, any> | null)?.logo_url;
-    if (typeof rawBootLogo === 'string' && rawBootLogo.trim()) {
-      parseAndCacheRawMedia('logo', rawBootLogo);
-    }
-    const directLogoUrl = toMediaRef(rawBootLogo, '/api/media/logo');
+    const heroImages = warmManifest?.publicManifest.settings.heroImages || [];
+    const logoUrl = warmManifest?.publicManifest.settings.logoUrl;
 
-    const heroImages = warmManifest?.publicManifest.settings.heroImages || directHeroImages;
-    const logoUrl = warmManifest?.publicManifest.settings.logoUrl || directLogoUrl;
-
-    const hasAdmins = Boolean(ENV_ADMIN_PASSWORD) || (adminsCountRes.count ?? 0) > 0;
+    const hasAdmins =
+      Boolean(ENV_ADMIN_PASSWORD) ||
+      (Array.isArray(adminsSampleRes.data) && adminsSampleRes.data.length > 0);
 
     const mappedPayments = (paymentsRes.data || []).map((p: Record<string, any>) => ({
       id: p.id,
@@ -2445,7 +2679,10 @@ async function fetchFreshBootstrapPayload(options: {
     }
 
     return { kind: 'ok', payload };
-  } catch (err) {
+  } catch (err: any) {
+    if (isTransientUpstreamError(err)) {
+      return returnStaleOrTransient(err);
+    }
     console.error('Bootstrap unexpected error:', err);
     return { kind: 'error', status: 500, body: { error: 'ডেটা লোড করতে সমস্যা হয়েছে' } };
   }
@@ -2495,7 +2732,7 @@ async function resolveBootstrapState(
     Boolean(req.headers.authorization) ||
     Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
 
-  if (IS_SERVERLESS) {
+  if (IS_SERVERLESS && publicBootstrapCache) {
     await readSharedSyncRevision();
   }
 
@@ -2521,15 +2758,16 @@ async function resolveBootstrapState(
 
   if (!isStaff && !hasAuthAttempt && publicBootstrapInFlight) {
     const awaited = await publicBootstrapInFlight;
-    if (awaited) {
-      return {
-        kind: 'ok',
-        payload: awaited.body as BootstrapPayloadBody,
-        isStaff,
-        hasAuthAttempt,
-        cacheEntry: awaited,
-      };
+    if (awaited.kind === 'error') {
+      return awaited;
     }
+    return {
+      kind: 'ok',
+      payload: awaited.payload,
+      isStaff,
+      hasAuthAttempt,
+      cacheEntry: awaited.cacheEntry,
+    };
   }
 
   const startEpoch = cacheEpoch;
@@ -2538,24 +2776,23 @@ async function resolveBootstrapState(
       isStaff: false,
       staffSession: null,
       startEpoch,
-    })
-      .then((r) => (r.kind === 'ok' ? r.cacheEntry || null : null))
-      .finally(() => {
-        if (publicBootstrapInFlight === pendingPromise) {
-          publicBootstrapInFlight = null;
-        }
-      });
+    }).finally(() => {
+      if (publicBootstrapInFlight === pendingPromise) {
+        publicBootstrapInFlight = null;
+      }
+    });
     publicBootstrapInFlight = pendingPromise;
-    const entry = await pendingPromise;
-    if (entry) {
-      return {
-        kind: 'ok',
-        payload: entry.body as BootstrapPayloadBody,
-        isStaff,
-        hasAuthAttempt,
-        cacheEntry: entry,
-      };
+    const result = await pendingPromise;
+    if (result.kind === 'error') {
+      return result;
     }
+    return {
+      kind: 'ok',
+      payload: result.payload,
+      isStaff,
+      hasAuthAttempt,
+      cacheEntry: result.cacheEntry,
+    };
   }
 
   const direct = await fetchFreshBootstrapPayload({
@@ -2579,18 +2816,19 @@ async function resolveBootstrapState(
 app.get('/api/bootstrap', async (req, res) => {
   const result = await resolveBootstrapState(req, res);
   if (result.kind === 'error') {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(result.status).json(result.body);
     return;
   }
   if (!result.isStaff && !result.hasAuthAttempt) {
-    // Public bootstrap response: cache on Vercel Edge CDN for 15s (SWR 60s) so 10,000 visitors hit DB ~1x/15s
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
+    // Public bootstrap response: Edge CDN caches 30s with 10m SWR so 10,000 visitors stay fast even during DB spikes
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=600');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=600');
     sendCompressedJson(
       req,
       res,
       result.payload,
-      'public, max-age=0, s-maxage=15, stale-while-revalidate=60',
+      'public, max-age=0, s-maxage=30, stale-while-revalidate=600',
       result.cacheEntry,
       'Accept-Encoding',
     );
@@ -2804,10 +3042,10 @@ app.get('/api/sync-version', async (req, res) => {
     hasAuthAttempt ? resolveStaffSession(req) : Promise.resolve(null),
   ]);
   if (!hasAuthAttempt) {
-    // Pure public version probe: Edge CDN caches for 15s (SWR 60s) so 10,000 visitors never hammer Supabase
-    res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=15, stale-while-revalidate=60');
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
+    // Pure public version probe: Edge CDN caches 20s (SWR 3m) so 10,000 visitors never hammer Supabase
+    res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=20, stale-while-revalidate=180');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
     res.setHeader('Vary', 'Accept-Encoding');
     res.json({
       ok: true,
@@ -3511,7 +3749,18 @@ app.get('/api/media/thumb-bundle', requireSupabase, async (req, res) => {
       Boolean(thumbBundleState.mediaRev) &&
       requestedRev !== thumbBundleState.mediaRev);
 
-  await loadThumbBundleFromDb(shouldForceReload);
+  await withQueryTimeout(
+    loadThumbBundleFromDb(shouldForceReload),
+    IS_SERVERLESS ? 5_500 : 8_000,
+    undefined,
+  );
+
+  // If DB timed out before loading any bundle at all, return transient 503 (never cache empty bundle on CDN)
+  if (!thumbBundleState.loadedFromDb && Object.keys(thumbBundleState.members).length === 0) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(503).json({ ok: false, transient: true, error: 'থাম্বনেইল বান্ডেল সাময়িকভাবে ব্যস্ত' });
+    return;
+  }
 
   // If bundle is still incomplete, kick off one small incremental background batch (with 60s cooldown)
   if (!thumbBundleState.complete && !thumbBundleBuildPromise && now - lastThumbBuildAttemptAt > 60_000) {
@@ -3581,20 +3830,25 @@ app.get('/api/media-manifest', async (req, res) => {
   ]);
   const isStaff = Boolean(staffSession);
 
-  const entry = await warmMediaManifestCache();
+  const entry = await withQueryTimeout(
+    warmMediaManifestCache(),
+    IS_SERVERLESS ? 6_500 : 9_000,
+    mediaManifestCache,
+  );
   if (!entry) {
-    res.status(500).json({ error: 'মিডিয়া তালিকা লোড করতে সমস্যা হয়েছে' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(503).json({ transient: true, error: 'মিডিয়া তালিকা সাময়িকভাবে ব্যস্ত' });
     return;
   }
 
   if (!isStaff && !hasAuthAttempt) {
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
     sendCompressedJson(
       req,
       res,
       { ...entry.publicManifest, syncRev, mediaRev: currentMediaRev },
-      'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
+      'public, max-age=0, s-maxage=60, stale-while-revalidate=600',
       undefined,
       'Accept-Encoding',
     );
@@ -7985,7 +8239,14 @@ async function loadAllPollsWithVotes(bypassCache = false): Promise<{ polls: any[
 }
 
 app.get('/api/polls', requireSupabase, async (_req, res) => {
-  const result = await loadAllPollsWithVotes();
+  const result = await withQueryTimeout(
+    loadAllPollsWithVotes(),
+    IS_SERVERLESS ? 5_500 : 8_000,
+    pollsCache?.data || { polls: [], schemaPending: false },
+  );
+  res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=300');
+  res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
   res.json(result);
 });
 

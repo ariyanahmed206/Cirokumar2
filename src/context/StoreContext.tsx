@@ -812,13 +812,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         );
         if (!res.ok) {
-          setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+          // Keep existing cached cloud state (or clean empty state on brand-new browser) instead of fake 8 seed members
+          setState((prev) => (hasCachedCloudRef.current ? prev : prev === EMPTY_BOOT_STATE ? EMPTY_BOOT_STATE : prev));
           return;
         }
         const body = await res.json();
         if (!body.configured || !body.data) {
-          setIsCloudSynced(false);
-          setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+          if (body.configured === false && !body.schemaPending && !body.transient) {
+            setIsCloudSynced(false);
+            setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+          } else {
+            // Transient timeout or schema hiccup: keep cached/empty state instead of showing 8 fake default members
+            setState((prev) => (hasCachedCloudRef.current ? prev : EMPTY_BOOT_STATE));
+          }
           return;
         }
 
@@ -930,8 +936,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           prewarmSiteMedia(nextState);
         }
       } catch {
-        // Backend unavailable; remain in cached/local state gracefully
-        setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
+        // Backend temporarily unavailable/timed out: keep cached cloud data (or clean empty state, never fake 8 members)
+        setState((prev) => (hasCachedCloudRef.current ? prev : EMPTY_BOOT_STATE));
       } finally {
         inFlightRefreshRef.current = false;
         setIsBootstrapping(false);
@@ -1126,6 +1132,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     })();
     return () => {
       cancelled = true;
+    };
+  }, [refreshFromServer]);
+
+  // Auto-retry quickly on a brand-new browser if the first bootstrap hit a transient DB timeout
+  useEffect(() => {
+    if (hasCachedCloudRef.current) return;
+    let cancelled = false;
+    let attempt = 0;
+    let timer: number | null = null;
+    const schedule = () => {
+      if (cancelled || hasCachedCloudRef.current || attempt >= 5) return;
+      const baseMs = [6_000, 10_000, 16_000, 24_000][attempt] || 24_000;
+      const delayMs = baseMs + Math.floor(Math.random() * 4_000);
+      attempt += 1;
+      timer = window.setTimeout(() => {
+        if (cancelled || hasCachedCloudRef.current || getNetworkQuality() === 'offline') return;
+        if (attempt > 4) return;
+        void refreshFromServer({ background: false, forceFull: true, notifyTabs: false }).finally(
+          schedule,
+        );
+      }, delayMs);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
     };
   }, [refreshFromServer]);
 
