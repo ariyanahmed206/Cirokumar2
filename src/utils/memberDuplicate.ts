@@ -229,3 +229,167 @@ export function findDuplicateMemberInList(
 
   return best;
 }
+
+export interface DuplicateMemberGroup {
+  id: string;
+  matchedFields: string[];
+  members: Member[];
+}
+
+/**
+ * Groups potentially duplicate members for admin review (does not block registration).
+ * Uses Union-Find so transitive matches (A~B, B~C) appear in one clean group.
+ */
+export function findDuplicateMemberGroups(members: Member[]): DuplicateMemberGroup[] {
+  const n = members.length;
+  if (n < 2) return [];
+
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    let root = x;
+    while (parent[root] !== root) root = parent[root];
+    let cur = x;
+    while (parent[cur] !== root) {
+      const next = parent[cur];
+      parent[cur] = root;
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  // Pre-normalize each member once for O(n^2) fast comparison
+  const norm = members.map((m) => ({
+    phone: normalizePhoneForMatch(m.phone),
+    email: normalizeEmailForMatch(m.email),
+    name: normalizeNameForMatch(m.name),
+    area: normalizeTextForMatch(m.area),
+    prof: normalizeTextForMatch(m.profession),
+    edu: normalizeTextForMatch(m.education),
+    hobbies: normalizeTextForMatch(m.hobbies),
+    blood: typeof m.bloodGroup === 'string' ? m.bloodGroup.trim().toUpperCase() : '',
+    age: Number(toAsciiDigits(m.age ?? '')),
+  }));
+
+  const pairReasons = new Map<string, Set<string>>();
+  const recordReason = (ra: number, rb: number, field: string) => {
+    const root = find(ra);
+    if (root !== find(rb)) {
+      union(ra, rb);
+    }
+    const mergedRoot = find(ra);
+    const key = `${Math.min(ra, rb)}:${Math.max(ra, rb)}`;
+    let set = pairReasons.get(key);
+    if (!set) {
+      set = new Set<string>();
+      pairReasons.set(key, set);
+    }
+    set.add(field);
+    void mergedRoot;
+  };
+
+  for (let i = 0; i < n; i += 1) {
+    const a = norm[i];
+    for (let j = i + 1; j < n; j += 1) {
+      const b = norm[j];
+      const fields: string[] = [];
+      let strong = false;
+
+      const phoneMatch =
+        a.phone.length >= 7 &&
+        b.phone.length >= 7 &&
+        (a.phone === b.phone ||
+          (a.phone.length >= 10 && b.phone.length >= 10 && a.phone.slice(-10) === b.phone.slice(-10)));
+      if (phoneMatch) {
+        fields.push('ফোন নম্বর');
+        strong = true;
+      }
+
+      if (a.email && b.email && a.email === b.email) {
+        fields.push('ইমেইল');
+        strong = true;
+      }
+
+      if (a.name && b.name && a.name === b.name) {
+        fields.push('নাম');
+        strong = true;
+      }
+
+      const areaMatch = Boolean(a.area && b.area && a.area === b.area);
+      const profMatch = Boolean(a.prof && b.prof && a.prof === b.prof);
+      const ageMatch =
+        Number.isInteger(a.age) && a.age >= 16 && a.age <= 100 && a.age === b.age;
+      const eduMatch = Boolean(a.edu && b.edu && a.edu === b.edu);
+      const hobbyMatch = Boolean(a.hobbies && b.hobbies && a.hobbies === b.hobbies);
+      const bloodMatch = Boolean(a.blood && b.blood && a.blood === b.blood);
+
+      if (!strong && areaMatch && profMatch && ageMatch && (eduMatch || hobbyMatch || bloodMatch)) {
+        strong = true;
+      }
+
+      if (!strong) continue;
+
+      if (areaMatch) fields.push('এলাকা');
+      if (ageMatch) fields.push('বয়স');
+      if (profMatch) fields.push('পেশা');
+      if (eduMatch) fields.push('শিক্ষাগত যোগ্যতা');
+      if (bloodMatch) fields.push('রক্তের গ্রুপ');
+      if (hobbyMatch) fields.push('শখ');
+
+      for (const f of fields) {
+        recordReason(i, j, f);
+      }
+    }
+  }
+
+  const components = new Map<number, number[]>();
+  for (let i = 0; i < n; i += 1) {
+    const r = find(i);
+    const list = components.get(r) || [];
+    list.push(i);
+    components.set(r, list);
+  }
+
+  const groups: DuplicateMemberGroup[] = [];
+  for (const [root, indices] of components.entries()) {
+    if (indices.length < 2) continue;
+    const fieldSet = new Set<string>();
+    for (const [key, set] of pairReasons.entries()) {
+      const [is] = key.split(':');
+      if (find(Number(is)) === root) {
+        for (const f of set) fieldSet.add(f);
+      }
+    }
+    const groupMembers = indices
+      .map((idx) => members[idx])
+      .sort((x, y) => {
+        const dx = x.joinedAt || '';
+        const dy = y.joinedAt || '';
+        if (dx !== dy) return dx.localeCompare(dy);
+        return x.memberNo.localeCompare(y.memberNo);
+      });
+    const id = groupMembers
+      .map((m) => m.id)
+      .sort()
+      .join('__');
+    groups.push({
+      id,
+      matchedFields: Array.from(fieldSet),
+      members: groupMembers,
+    });
+  }
+
+  groups.sort((a, b) => {
+    if (b.members.length !== a.members.length) return b.members.length - a.members.length;
+    const newestA = a.members[a.members.length - 1]?.joinedAt || '';
+    const newestB = b.members[b.members.length - 1]?.joinedAt || '';
+    return newestB.localeCompare(newestA);
+  });
+
+  return groups;
+}
+

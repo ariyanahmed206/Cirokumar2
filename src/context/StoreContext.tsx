@@ -31,7 +31,6 @@ import {
 import { INITIAL_STORE_STATE } from '../data/seed';
 import { generateId, getTodayIso, hashPassword } from '../utils/bengali';
 import {
-  findDuplicateMemberInList,
   isValidMemberNoFormat,
   normalizeMemberNoInput,
 } from '../utils/memberDuplicate';
@@ -50,7 +49,7 @@ import {
   readCachedJsonFallback,
   writeCachedJsonFallback,
 } from '../utils/networkAdaptive';
-import { prewarmSiteMedia } from '../utils/mediaPreloader';
+import { prewarmSiteMedia, pruneStaleWarmedMedia } from '../utils/mediaPreloader';
 import type { BootstrapDeltaResponse, SyncMetaHashes } from '../utils/syncHash';
 
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
@@ -450,6 +449,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     initialFastCacheRef.current?.syncHashes,
   );
   const lastSyncRevRef = useRef<string>(initialFastCacheRef.current?.syncRev || '');
+  const lastMediaRevRef = useRef<string>(initialFastCacheRef.current?.mediaRev || '');
   const mediaSyncEpochRef = useRef(0);
   const lastBgCheckAtRef = useRef(0);
   const inFlightRefreshRef = useRef(false);
@@ -522,13 +522,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       schemaPendingVal: boolean,
       syncHashes?: SyncMetaHashes,
       syncRev?: string,
+      mediaRev?: string,
     ) => {
       hasCachedCloudRef.current = true;
       const revToStore = syncRev || lastSyncRevRef.current || undefined;
+      const mediaRevToStore = mediaRev || lastMediaRevRef.current || undefined;
       void persistCloudSnapshot(snapshot, {
         hasAdmins: hasAdminsVal,
         schemaPending: schemaPendingVal,
         syncRev: revToStore,
+        mediaRev: mediaRevToStore,
         syncHashes,
       });
       void writeCachedJsonFallback('/api/bootstrap', {
@@ -536,6 +539,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         hasAdmins: hasAdminsVal,
         schemaPending: schemaPendingVal,
         syncRev: revToStore,
+        mediaRev: mediaRevToStore,
         syncHashes,
         data: {
           members: snapshot.members.map((m) =>
@@ -579,11 +583,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (syncRev) {
           lastSyncRevRef.current = syncRev;
         }
+        const prevMediaRev = lastMediaRevRef.current;
+        const mediaRev =
+          typeof manifest.mediaRev === 'string' && manifest.mediaRev.trim()
+            ? manifest.mediaRev.trim()
+            : prevMediaRev;
+        if (mediaRev) {
+          lastMediaRevRef.current = mediaRev;
+          if (prevMediaRev && mediaRev !== prevMediaRev) {
+            pruneStaleWarmedMedia(mediaRev);
+          }
+        }
+        const effectiveMediaRev = mediaRev || syncRev;
         const withRev = (url: string | undefined): string | undefined => {
-          if (!url || !syncRev || !url.startsWith('/api/media/') || url.includes('v=')) return url;
+          if (!url || !effectiveMediaRev || !url.startsWith('/api/media/') || url.includes('v=')) {
+            return url;
+          }
           return url.includes('?')
-            ? `${url}&r=${encodeURIComponent(syncRev)}`
-            : `${url}?r=${encodeURIComponent(syncRev)}`;
+            ? `${url}&r=${encodeURIComponent(effectiveMediaRev)}`
+            : `${url}?r=${encodeURIComponent(effectiveMediaRev)}`;
         };
 
         const curr = stateRef.current;
@@ -636,6 +654,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           schemaPendingRef.current,
           syncHashesRef.current,
           syncRev,
+          mediaRev,
         );
         prewarmSiteMedia(hydrated);
       } catch {
@@ -709,7 +728,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               credentials: 'include',
               cache: 'no-store',
               body: JSON.stringify(fingerprints),
-              timeoutMs: bootQuality === 'fast' ? 12_000 : 22_000,
+              timeoutMs: bootQuality === 'fast' ? 14_000 : 28_000,
             });
             if (dRes.ok) {
               const deltaBody = (await dRes.json()) as BootstrapDeltaResponse;
@@ -721,6 +740,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                     : '';
                 if (remoteRev) {
                   lastSyncRevRef.current = remoteRev;
+                }
+                const remoteMediaRev =
+                  typeof deltaBody.mediaRev === 'string' && deltaBody.mediaRev.trim()
+                    ? deltaBody.mediaRev.trim()
+                    : '';
+                if (remoteMediaRev) {
+                  lastMediaRevRef.current = remoteMediaRev;
                 }
                 applyAuthMeta(
                   deltaBody.currentAdmin,
@@ -747,6 +773,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                     Boolean(deltaBody.schemaPending),
                     deltaBody.syncHashes || syncHashesRef.current,
                     remoteRev || undefined,
+                    remoteMediaRev || undefined,
                   );
                   if (opts?.notifyTabs !== false) notifyOtherTabs();
                   if (deltaBody.mediaPending) {
@@ -789,6 +816,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           typeof body.syncRev === 'string' && body.syncRev.trim() ? body.syncRev.trim() : '';
         if (remoteRev) {
           lastSyncRevRef.current = remoteRev;
+        }
+        const remoteMediaRev =
+          typeof body.mediaRev === 'string' && body.mediaRev.trim() ? body.mediaRev.trim() : '';
+        if (remoteMediaRev) {
+          lastMediaRevRef.current = remoteMediaRev;
         }
         applyAuthMeta(
           body.currentAdmin,
@@ -876,6 +908,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           Boolean(body.schemaPending),
           body.syncHashes || syncHashesRef.current,
           remoteRev || undefined,
+          remoteMediaRev || undefined,
         );
 
         if (opts?.notifyTabs !== false) notifyOtherTabs();
@@ -907,6 +940,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     void (async () => {
       let cachedRev = lastSyncRevRef.current;
+      let cachedMediaRev = lastMediaRevRef.current;
 
       if (!hasCachedCloudRef.current) {
         const readIds = new Set(loadStringArray(READ_NOTIFS_KEY));
@@ -926,6 +960,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             lastSyncRevRef.current = idbSnap.syncRev;
             cachedRev = idbSnap.syncRev;
           }
+          if (idbSnap.mediaRev) {
+            lastMediaRevRef.current = idbSnap.mediaRev;
+            cachedMediaRev = idbSnap.mediaRev;
+          }
           stateRef.current = idbSnap.state;
           setState(idbSnap.state);
           setCloudHasAdmins(idbSnap.hasAdmins);
@@ -939,6 +977,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             hasAdmins?: boolean;
             schemaPending?: boolean;
             syncRev?: string;
+            mediaRev?: string;
             syncHashes?: SyncMetaHashes;
             data?: Record<string, any>;
           }>('/api/bootstrap');
@@ -972,6 +1011,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               lastSyncRevRef.current = cachedApi.syncRev;
               cachedRev = cachedApi.syncRev;
             }
+            if (cachedApi.mediaRev) {
+              lastMediaRevRef.current = cachedApi.mediaRev;
+              cachedMediaRev = cachedApi.mediaRev;
+            }
             stateRef.current = nextFromCache;
             setState(nextFromCache);
             setCloudHasAdmins(Boolean(cachedApi.hasAdmins));
@@ -996,6 +1039,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       // Check shared server revision first (tiny ~100 byte JSON): skip heavy bootstrap if already exact match!
       let remoteRev = '';
+      let remoteMediaRev = '';
       let verAdmin: string | null | undefined = undefined;
       let verRole: StaffRole | null | undefined = undefined;
       try {
@@ -1006,15 +1050,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ...(adminTokenRef.current ? { Authorization: `Bearer ${adminTokenRef.current}` } : {}),
           },
           credentials: 'include',
-          timeoutMs: 6_000,
+          timeoutMs: getNetworkQuality() === 'fast' ? 6_000 : 12_000,
         });
         if (verRes.ok) {
           const verBody = (await verRes.json().catch(() => null)) as {
             rev?: string;
+            mediaRev?: string;
             currentAdmin?: string | null;
             currentRole?: StaffRole | null;
           } | null;
           remoteRev = typeof verBody?.rev === 'string' ? verBody.rev.trim() : '';
+          remoteMediaRev = typeof verBody?.mediaRev === 'string' ? verBody.mediaRev.trim() : '';
+          if (remoteMediaRev) {
+            if (cachedMediaRev && remoteMediaRev !== cachedMediaRev) {
+              pruneStaleWarmedMedia(remoteMediaRev);
+            }
+            lastMediaRevRef.current = remoteMediaRev;
+          }
           verAdmin = verBody?.currentAdmin ?? null;
           verRole = verBody?.currentRole ?? null;
         }
@@ -1030,12 +1082,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setCurrentRole(verAdmin ? (verRole === 'moderator' ? 'moderator' : 'admin') : null);
       }
 
+      const mediaMatches = !remoteMediaRev || !cachedMediaRev || cachedMediaRev === remoteMediaRev;
       const cacheIsFreshAndMatches =
         hasCachedCloudRef.current &&
         !verAdmin &&
         Boolean(cachedRev) &&
         Boolean(remoteRev) &&
-        cachedRev === remoteRev;
+        cachedRev === remoteRev &&
+        mediaMatches;
 
       if (cacheIsFreshAndMatches) {
         setIsBootstrapping(false);
@@ -1181,53 +1235,84 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.notifications, isBootstrapping]);
 
-  // Real-time live sync: instant SSE push + cross-tab BroadcastChannel + fast adaptive delta polling fallback
+  // Real-time live sync: ALWAYS active (even if PWA cold-started offline) via SSE + SW push + BroadcastChannel + resume/visibility polling
   useEffect(() => {
-    if (!isCloudSynced) return;
     let disposed = false;
     let sseConnected = false;
     let es: EventSource | null = null;
     let retryTimer: number | null = null;
     let pollTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
+    let lastVersionProbeAt = 0;
 
     const triggerLiveRefresh = (force = false, notifyTabs = true) => {
       if (disposed) return;
       const quality = getNetworkQuality();
-      if (quality === 'offline') return;
+      if (!force && quality === 'offline') return;
       if (!force && document.visibilityState !== 'visible') return;
-      const minGap = quality === 'fast' ? 800 : 4_000;
+      const minGap = quality === 'fast' ? 800 : 3_500;
       if (!force && Date.now() - lastBgCheckAtRef.current < minGap) return;
       void refreshFromServer({ background: true, notifyTabs });
     };
 
-    const checkSyncVersionAndRefresh = async () => {
+    const checkSyncVersionAndRefresh = async (opts?: {
+      bypassVisibility?: boolean;
+      bypassOfflineCheck?: boolean;
+      forceRefreshIfUnsynced?: boolean;
+    }) => {
       if (disposed) return;
       const quality = getNetworkQuality();
-      if (quality === 'offline' || document.visibilityState !== 'visible') return;
+      if (!opts?.bypassOfflineCheck && quality === 'offline') return;
+      if (!opts?.bypassVisibility && document.visibilityState !== 'visible') return;
+      lastVersionProbeAt = Date.now();
       try {
         const res = await fetchWithAdaptiveTimeout(`/api/sync-version?t=${Date.now()}`, {
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-cache' },
-          timeoutMs: quality === 'fast' ? 5_000 : 10_000,
+          timeoutMs: quality === 'fast' ? 5_000 : 12_000,
         });
         if (!res.ok) return;
-        const data = (await res.json().catch(() => null)) as { rev?: string } | null;
+        const data = (await res.json().catch(() => null)) as { rev?: string; mediaRev?: string } | null;
         const remoteRev = typeof data?.rev === 'string' ? data.rev.trim() : '';
+        const remoteMediaRev = typeof data?.mediaRev === 'string' ? data.mediaRev.trim() : '';
+        const prevMediaRev = lastMediaRevRef.current;
+        const mediaChanged = Boolean(remoteMediaRev && prevMediaRev && remoteMediaRev !== prevMediaRev);
+        if (remoteMediaRev) {
+          lastMediaRevRef.current = remoteMediaRev;
+          if (mediaChanged) {
+            pruneStaleWarmedMedia(remoteMediaRev);
+          }
+        }
         if (!remoteRev) return;
+
+        // If device opened offline or from legacy cache without syncRev, pull latest immediately
         if (!lastSyncRevRef.current) {
           lastSyncRevRef.current = remoteRev;
+          if (hasCachedCloudRef.current || opts?.forceRefreshIfUnsynced || !stateRef.current.members.length) {
+            triggerLiveRefresh(true, false);
+          }
           return;
         }
-        if (remoteRev !== lastSyncRevRef.current) {
+
+        const revChanged = remoteRev !== lastSyncRevRef.current;
+        if (revChanged || mediaChanged) {
           lastSyncRevRef.current = remoteRev;
           void clearJsonApiCaches();
           try {
             window.dispatchEvent(
-              new CustomEvent('cksb:sync-rev-changed', { detail: { rev: remoteRev } }),
+              new CustomEvent('cksb:sync-rev-changed', {
+                detail: { rev: remoteRev, mediaRev: remoteMediaRev || lastMediaRevRef.current },
+              }),
             );
           } catch {
             // ignore legacy webview dispatch errors
           }
+          triggerLiveRefresh(true, false);
+          if (mediaChanged && !revChanged) {
+            void hydrateDeferredMedia(++mediaSyncEpochRef.current);
+          }
+        } else if (!stateRef.current.members.length && !inFlightRefreshRef.current) {
+          // Cold offline start finally came online — load full data now!
           triggerLiveRefresh(true, false);
         }
       } catch {
@@ -1239,8 +1324,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (disposed) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       const quality = getNetworkQuality();
-      // Always run ultra-lightweight /api/sync-version check even across serverless instances
-      const delayMs = quality === 'fast' ? (sseConnected ? 4_000 : 3_000) : 6_000;
+      // Always run ultra-lightweight /api/sync-version check even in standalone PWA & serverless instances
+      const delayMs = quality === 'fast' ? (sseConnected ? 4_000 : 3_000) : 5_000;
       pollTimer = window.setTimeout(() => {
         if (document.visibilityState === 'visible') {
           void checkSyncVersionAndRefresh();
@@ -1251,6 +1336,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     const connectSse = () => {
       if (disposed || typeof EventSource === 'undefined') return;
+      if (es) return;
       try {
         es = new EventSource('/api/live-events');
         es.addEventListener('ready', () => {
@@ -1259,11 +1345,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
         es.addEventListener('update', (ev) => {
           try {
-            const parsed = JSON.parse((ev as MessageEvent).data || '{}') as { rev?: string };
+            const parsed = JSON.parse((ev as MessageEvent).data || '{}') as {
+              rev?: string;
+              mediaRev?: string;
+            };
+            if (parsed.mediaRev && parsed.mediaRev !== lastMediaRevRef.current) {
+              pruneStaleWarmedMedia(parsed.mediaRev);
+              lastMediaRevRef.current = parsed.mediaRev;
+            }
             if (parsed.rev) {
               lastSyncRevRef.current = parsed.rev;
               window.dispatchEvent(
-                new CustomEvent('cksb:sync-rev-changed', { detail: { rev: parsed.rev } }),
+                new CustomEvent('cksb:sync-rev-changed', {
+                  detail: { rev: parsed.rev, mediaRev: parsed.mediaRev || lastMediaRevRef.current },
+                }),
               );
             }
           } catch {
@@ -1283,7 +1378,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             retryTimer = window.setTimeout(() => {
               retryTimer = null;
               connectSse();
-            }, 30_000);
+            }, 15_000);
           }
         };
       } catch {
@@ -1291,7 +1386,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    // Cross-tab instant sync within the same browser
+    // Self-healing heartbeat in case mobile/PWA backgrounding freezes a single setTimeout chain
+    heartbeatTimer = window.setInterval(() => {
+      if (disposed) return;
+      if (document.visibilityState === 'visible' && Date.now() - lastVersionProbeAt >= 8_000) {
+        void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true });
+        if (!es) connectSse();
+      }
+    }, 6_000);
+
+    // Cross-tab instant sync within the same browser / PWA
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
       try {
@@ -1312,32 +1416,52 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         triggerLiveRefresh(true, false);
       }
     };
-    const onFocusOrVisible = () => {
+    const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void checkSyncVersionAndRefresh();
+        void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true, forceRefreshIfUnsynced: true });
+        if (!es) connectSse();
+        schedulePoll();
       }
     };
-    const onPageShow = () => {
-      void checkSyncVersionAndRefresh();
+    const onResumeOrFocus = () => {
+      // Android/iOS PWAs often fire focus/pageshow/resume before visibilityState updates to 'visible'
+      void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true, forceRefreshIfUnsynced: true });
+      if (!es) connectSse();
+      schedulePoll();
     };
     const onOnline = () => {
-      void checkSyncVersionAndRefresh();
+      void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true, forceRefreshIfUnsynced: true });
       triggerLiveRefresh(true, false);
+      if (!es) connectSse();
+      schedulePoll();
+    };
+    const onSwMessage = (ev: MessageEvent) => {
+      const msg = ev.data as { type?: string } | null;
+      if (msg?.type === 'CKSB_SYNC_NOW') {
+        void clearJsonApiCaches();
+        void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true, forceRefreshIfUnsynced: true });
+        triggerLiveRefresh(true, false);
+      }
     };
 
     connectSse();
     schedulePoll();
     window.addEventListener('storage', onStorage);
-    window.addEventListener('pageshow', onPageShow);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('pageshow', onResumeOrFocus);
+    document.addEventListener('resume', onResumeOrFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onResumeOrFocus);
     window.addEventListener('online', onOnline);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
 
     return () => {
       disposed = true;
       if (es) es.close();
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
       if (channel) {
         channel.close();
         if (liveSyncChannelRef.current === channel) {
@@ -1345,12 +1469,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
       window.removeEventListener('storage', onStorage);
-      window.removeEventListener('pageshow', onPageShow);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('pageshow', onResumeOrFocus);
+      document.removeEventListener('resume', onResumeOrFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onResumeOrFocus);
       window.removeEventListener('online', onOnline);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
     };
-  }, [isCloudSynced, refreshFromServer]);
+  }, [hydrateDeferredMedia, refreshFromServer]);
 
   // Disable persistent localStorage caching of site data (keep only in-memory live server data)
 
@@ -1430,13 +1558,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (!data.allowDuplicateConfirmed) {
-        const localDup = findDuplicateMemberInList(state.members, data);
-        if (localDup) {
-          const errMsg = `এই তথ্যে (${localDup.matchedFields.join(', ')}) ইতিমধ্যে একজন সদস্য (${localDup.name} - ${localDup.memberNo}) নিবন্ধিত আছেন।`;
-          return { ok: false, error: errMsg, duplicate: localDup };
-        }
-      }
+      // Local fallback also allows duplicate biodata submissions (admin reviews duplicates in dashboard)
 
       let explicitNo = '';
       if (data.memberNo && data.memberNo.trim()) {

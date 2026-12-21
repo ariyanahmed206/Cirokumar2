@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bell,
   BellRing,
@@ -52,6 +53,7 @@ import {
 } from '../utils/bengali';
 import {
   findAvailableGapMemberNos,
+  findDuplicateMemberGroups,
   isValidMemberNoFormat,
   normalizeMemberNoInput,
 } from '../utils/memberDuplicate';
@@ -198,6 +200,24 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [adminMemberCommitteeFilter, setAdminMemberCommitteeFilter] = useState<
     'all' | 'in_committee' | 'no_committee'
   >('all');
+  const [showDuplicateChecker, setShowDuplicateChecker] = useState(false);
+  const [dismissedDupGroups, setDismissedDupGroups] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('cksb_dismissed_dup_groups_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const persistDismissedDupGroups = (next: string[]) => {
+    setDismissedDupGroups(next);
+    try {
+      localStorage.setItem('cksb_dismissed_dup_groups_v1', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [mMemberNo, setMMemberNo] = useState('');
@@ -1393,6 +1413,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                     );
                   });
 
+                  const allDuplicateGroups = findDuplicateMemberGroups(state.members);
+                  const dismissedSet = new Set(dismissedDupGroups);
+                  const activeDuplicateGroups = allDuplicateGroups.filter(
+                    (g) => !dismissedSet.has(g.id),
+                  );
+                  const dismissedCount = allDuplicateGroups.length - activeDuplicateGroups.length;
+
                   return (
                     <>
                       <div className="space-y-3">
@@ -1443,11 +1470,199 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                               </button>
                             ))}
                           </div>
-                          <span className="inline-flex items-center gap-1.5 text-xs text-amber-700">
-                            <span className="w-2 h-2 rounded-full bg-amber-500" />
-                            <span>কমিটিতে যুক্ত সদস্য</span>
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowDuplicateChecker((prev) => !prev)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+                                showDuplicateChecker
+                                  ? 'bg-amber-600 text-white border-amber-600'
+                                  : activeDuplicateGroups.length > 0
+                                    ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <span>ডুপ্লিকেট চেক করুন</span>
+                              {activeDuplicateGroups.length > 0 ? (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none tabular-nums ${
+                                    showDuplicateChecker
+                                      ? 'bg-white/25 text-white'
+                                      : 'bg-amber-600 text-white'
+                                  }`}
+                                >
+                                  {toBnDigits(activeDuplicateGroups.length)}
+                                </span>
+                              ) : null}
+                            </button>
+                            <span className="inline-flex items-center gap-1.5 text-xs text-amber-700">
+                              <span className="w-2 h-2 rounded-full bg-amber-500" />
+                              <span>কমিটিতে যুক্ত সদস্য</span>
+                            </span>
+                          </div>
                         </div>
+
+                        {showDuplicateChecker ? (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="space-y-0.5">
+                                <h3 className="text-sm font-bold text-slate-900">
+                                  ডুপ্লিকেট সদস্য যাচাই ({toBnDigits(activeDuplicateGroups.length)}টি গ্রুপ)
+                                </h3>
+                                <p className="text-xs text-slate-600">
+                                  সদস্যরা এখন ডুপ্লিকেট হলেও বায়োডাটা জমা দিতে পারেন। আপনি এখানে দেখে যে কোনোটি ডিলিট অথবা সবগুলো রাখতে পারেন।
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {dismissedCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => persistDismissedDupGroups([])}
+                                    className="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50 cursor-pointer"
+                                  >
+                                    উপেক্ষিত গ্রুপ পুনরায় দেখুন ({toBnDigits(dismissedCount)})
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => setShowDuplicateChecker(false)}
+                                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-white rounded-md cursor-pointer"
+                                  aria-label="বন্ধ করুন"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {activeDuplicateGroups.length === 0 ? (
+                              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-800">
+                                কোনো ডুপ্লিকেট সদস্য পাওয়া যায়নি।
+                              </div>
+                            ) : (
+                              <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                                {activeDuplicateGroups.map((group) => (
+                                  <div
+                                    key={group.id}
+                                    className="rounded-lg border border-amber-200 bg-white overflow-hidden"
+                                  >
+                                    <div className="px-3.5 py-2.5 bg-amber-50/70 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2">
+                                      <div className="text-xs text-slate-700">
+                                        <span className="font-bold text-amber-900 tabular-nums">
+                                          {toBnDigits(group.members.length)}টি মিল
+                                        </span>
+                                        {group.matchedFields.length > 0 ? (
+                                          <>
+                                            <span className="mx-1.5 text-slate-400">•</span>
+                                            <span>মিলে যাওয়া তথ্য: </span>
+                                            <span className="font-semibold text-slate-900">
+                                              {group.matchedFields.join(', ')}
+                                            </span>
+                                          </>
+                                        ) : null}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          persistDismissedDupGroups(
+                                            Array.from(new Set([...dismissedDupGroups, group.id])),
+                                          );
+                                          showToast('এই গ্রুপের সবগুলো সদস্য রাখা হয়েছে', 'info');
+                                        }}
+                                        className="px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer"
+                                      >
+                                        সবগুলো রাখুন
+                                      </button>
+                                    </div>
+                                    <div className="divide-y divide-slate-100">
+                                      {group.members.map((dm) => {
+                                        const dmComms = committeesByMemberId.get(dm.id) || [];
+                                        return (
+                                          <div
+                                            key={dm.id}
+                                            className="px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+                                          >
+                                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                                              <MemberAvatar
+                                                src={dm.photoUrl}
+                                                photoVisible={Boolean(dm.photoUrl)}
+                                                alt={dm.name}
+                                                className="w-10 h-10 rounded-full border border-slate-200 bg-white shrink-0"
+                                              />
+                                              <div className="min-w-0 space-y-0.5">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                  <span className="text-sm font-bold text-slate-900 break-words">
+                                                    {dm.name}
+                                                  </span>
+                                                  <span className="text-xs font-semibold text-blue-700 tabular-nums">
+                                                    ({dm.memberNo})
+                                                  </span>
+                                                  {dmComms.length > 0 ? (
+                                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800 border border-amber-200">
+                                                      {dmComms[0].committeeName} ({dmComms[0].role})
+                                                    </span>
+                                                  ) : null}
+                                                </div>
+                                                <p className="text-[11px] text-slate-600 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                                                  {dm.area ? <span>{dm.area}</span> : null}
+                                                  {dm.age ? (
+                                                    <span>বয়স: {toBnDigits(dm.age)}</span>
+                                                  ) : null}
+                                                  {dm.profession ? <span>{dm.profession}</span> : null}
+                                                  {dm.phone ? (
+                                                    <span className="tabular-nums">{dm.phone}</span>
+                                                  ) : null}
+                                                  {dm.email ? (
+                                                    <span className="break-all">{dm.email}</span>
+                                                  ) : null}
+                                                  {dm.joinedAt ? (
+                                                    <span className="tabular-nums">
+                                                      যুক্ত: {formatBnDate(dm.joinedAt)}
+                                                    </span>
+                                                  ) : null}
+                                                </p>
+                                              </div>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              <button
+                                                type="button"
+                                                onClick={() => openEditMember(dm)}
+                                                className="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+                                              >
+                                                সম্পাদন
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setPendingConfirm({
+                                                    title: 'ডুপ্লিকেট সদস্য ডিলিট করুন',
+                                                    message: `আপনি কি '${dm.name}' (${dm.memberNo})-কে তালিকা থেকে স্থায়ীভাবে ডিলিট করতে চান?`,
+                                                    confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                                    tone: 'danger',
+                                                    busyLabel: 'ডিলিট হচ্ছে...',
+                                                    action: async () => {
+                                                      const ok = await deleteMember(dm.id);
+                                                      if (!ok) return;
+                                                      showToast('ডুপ্লিকেট সদস্য মুছে ফেলা হয়েছে', 'info');
+                                                    },
+                                                  });
+                                                }}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                                <span>ডিলিট</span>
+                                              </button>
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="overflow-x-auto">

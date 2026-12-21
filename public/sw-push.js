@@ -37,7 +37,27 @@ self.addEventListener('push', (event) => {
     data: { url: payload.url || '/notifications' },
   };
 
-  event.waitUntil(self.registration.showNotification(payload.title, options));
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(payload.title, options),
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((clientList) => {
+          for (const client of clientList) {
+            try {
+              client.postMessage({
+                type: 'CKSB_SYNC_NOW',
+                url: payload.url || '/notifications',
+                tag: payload.tag,
+              });
+            } catch {
+              // ignore closed client
+            }
+          }
+        })
+        .catch(() => undefined),
+    ]),
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -51,6 +71,14 @@ self.addEventListener('notificationclick', (event) => {
       .then((clientList) => {
         for (const client of clientList) {
           if (client.url && 'focus' in client) {
+            try {
+              client.postMessage({
+                type: 'CKSB_SYNC_NOW',
+                url: targetUrl,
+              });
+            } catch {
+              // ignore closed client
+            }
             if ('navigate' in client) {
               client.navigate(targetUrl).catch(() => undefined);
             }

@@ -1053,9 +1053,9 @@ function parseDownloadFlag(raw: unknown): boolean {
 }
 
 const VARIANT_SPEC: Record<Exclude<MediaSizeVariant, 'full'>, { maxDim: number; quality: number }> = {
-  thumb: { maxDim: 360, quality: 72 },
-  card: { maxDim: 720, quality: 78 },
-  hero: { maxDim: 1280, quality: 78 },
+  thumb: { maxDim: 240, quality: 70 },
+  card: { maxDim: 680, quality: 76 },
+  hero: { maxDim: 1200, quality: 76 },
 };
 
 const MAX_VARIANT_CACHE_BYTES = 24 * 1024 * 1024;
@@ -1110,7 +1110,7 @@ async function generateMediaVariantBuffer(
         fit: 'inside',
         withoutEnlargement: true,
       })
-      .webp({ quality: spec.quality, effort: 3 })
+      .webp({ quality: spec.quality, effort: 2 })
       .toBuffer();
     if (resized.length > 0 && resized.length < entry.buf.length) {
       putVariantCache(vKey, { buf: resized, contentType: 'image/webp', bytes: resized.length });
@@ -1188,9 +1188,10 @@ async function serveBinaryEntry(
 }
 
 let currentSyncRev = `${Date.now().toString(36)}-0`;
+let currentMediaRev = `${Date.now().toString(36)}-m0`;
 let lastSyncRevFetchAt = 0;
 
-function persistSyncRevision(rev: string): void {
+function persistSyncRevision(rev: string, mediaRev: string): void {
   if (!supabase) return;
   void (async () => {
     try {
@@ -1201,7 +1202,7 @@ function persistSyncRevision(rev: string): void {
         entity_type: 'site_config_extra',
         entity_id: 'sync_rev',
         summary: 'Sync Revision',
-        after_data: { rev, updatedAt: Date.now() },
+        after_data: { rev, mediaRev, updatedAt: Date.now() },
       });
     } catch {
       // Ignore background revision write failures
@@ -1209,7 +1210,7 @@ function persistSyncRevision(rev: string): void {
   })();
 }
 
-function clearLocalRamCachesOnly() {
+function clearLocalRamCachesOnly(keepMedia = false) {
   cacheEpoch += 1;
   publicBootstrapCache = null;
   publicBootstrapInFlight = null;
@@ -1224,10 +1225,12 @@ function clearLocalRamCachesOnly() {
   pollsInFlight = null;
   pollsBgRefreshing = false;
   publicMemberCache.clear();
-  binaryMediaCache.clear();
-  binaryCacheBytes = 0;
-  mediaVariantCache.clear();
-  mediaVariantCacheBytes = 0;
+  if (!keepMedia) {
+    binaryMediaCache.clear();
+    binaryCacheBytes = 0;
+    mediaVariantCache.clear();
+    mediaVariantCacheBytes = 0;
+  }
 }
 
 async function readSharedSyncRevision(): Promise<string> {
@@ -1243,12 +1246,22 @@ async function readSharedSyncRevision(): Promise<string> {
       .select('after_data')
       .eq('id', 'sys_sync_rev_v1')
       .maybeSingle();
-    const dbRev = (data?.after_data as { rev?: unknown } | null)?.rev;
+    const afterData = data?.after_data as { rev?: unknown; mediaRev?: unknown } | null;
+    const dbRev = afterData?.rev;
+    const dbMediaRev =
+      typeof afterData?.mediaRev === 'string' && afterData.mediaRev.trim()
+        ? afterData.mediaRev.trim()
+        : '';
     if (typeof dbRev === 'string' && dbRev.trim()) {
       const normalized = dbRev.trim();
+      const mediaChanged = Boolean(dbMediaRev) && dbMediaRev !== currentMediaRev;
+      if (mediaChanged) {
+        currentMediaRev = dbMediaRev;
+      }
       if (normalized !== currentSyncRev) {
         currentSyncRev = normalized;
-        clearLocalRamCachesOnly();
+        // Preserve hot binary/variant RAM caches when only text/data changed
+        clearLocalRamCachesOnly(!mediaChanged);
       }
       lastSyncRevFetchAt = now;
     }
@@ -1262,7 +1275,7 @@ const liveEventClients = new Set<Response>();
 
 function broadcastLiveUpdate() {
   if (liveEventClients.size === 0) return;
-  const payload = `event: update\ndata: ${JSON.stringify({ epoch: cacheEpoch, rev: currentSyncRev, ts: Date.now() })}\n\n`;
+  const payload = `event: update\ndata: ${JSON.stringify({ epoch: cacheEpoch, rev: currentSyncRev, mediaRev: currentMediaRev, ts: Date.now() })}\n\n`;
   for (const client of Array.from(liveEventClients)) {
     try {
       client.write(payload);
@@ -1276,15 +1289,20 @@ function bumpSyncRevisionOnly() {
   cacheEpoch += 1;
   currentSyncRev = `${Date.now().toString(36)}-${cacheEpoch}`;
   lastSyncRevFetchAt = Date.now();
-  persistSyncRevision(currentSyncRev);
+  persistSyncRevision(currentSyncRev, currentMediaRev);
   broadcastLiveUpdate();
 }
 
-function invalidateBootstrapCache() {
-  currentSyncRev = `${Date.now().toString(36)}-${cacheEpoch + 1}`;
+function invalidateBootstrapCache(opts?: { mediaChanged?: boolean }) {
+  const nextEpoch = cacheEpoch + 1;
+  currentSyncRev = `${Date.now().toString(36)}-${nextEpoch}`;
+  const mediaChanged = opts?.mediaChanged !== false;
+  if (mediaChanged) {
+    currentMediaRev = `${Date.now().toString(36)}-m${nextEpoch}`;
+  }
   lastSyncRevFetchAt = Date.now();
-  clearLocalRamCachesOnly();
-  persistSyncRevision(currentSyncRev);
+  clearLocalRamCachesOnly(!mediaChanged);
+  persistSyncRevision(currentSyncRev, currentMediaRev);
   broadcastLiveUpdate();
 }
 
@@ -1968,6 +1986,7 @@ type BootstrapPayloadBody = {
   schemaPending: boolean;
   mediaPending: boolean;
   syncRev?: string;
+  mediaRev?: string;
   currentAdmin: string | null;
   currentRole: 'admin' | 'moderator' | null;
   syncHashes: {
@@ -2231,6 +2250,7 @@ async function fetchFreshBootstrapPayload(options: {
       schemaPending,
       mediaPending,
       syncRev: currentSyncRev,
+      mediaRev: currentMediaRev,
       currentAdmin: staffSession?.username || null,
       currentRole: staffSession?.role || null,
       syncHashes: {
@@ -2634,6 +2654,7 @@ app.post('/api/bootstrap-delta', async (req, res) => {
       schemaPending: payload.schemaPending,
       mediaPending: payload.mediaPending,
       syncRev: currentSyncRev,
+      mediaRev: currentMediaRev,
       currentAdmin: payload.currentAdmin,
       currentRole: payload.currentRole,
     };
@@ -2655,6 +2676,7 @@ app.post('/api/bootstrap-delta', async (req, res) => {
     schemaPending: payload.schemaPending,
     mediaPending: payload.mediaPending,
     syncRev: currentSyncRev,
+    mediaRev: currentMediaRev,
     currentAdmin: payload.currentAdmin,
     currentRole: payload.currentRole,
     syncHashes: payload.syncHashes,
@@ -2680,6 +2702,7 @@ app.get('/api/sync-version', async (req, res) => {
   res.json({
     ok: true,
     rev,
+    mediaRev: currentMediaRev,
     epoch: cacheEpoch,
     ts: Date.now(),
     currentAdmin: staffSession?.username || null,
@@ -2738,7 +2761,7 @@ app.get('/api/media-manifest', async (req, res) => {
     sendCompressedJson(
       req,
       res,
-      { ...entry.publicManifest, syncRev },
+      { ...entry.publicManifest, syncRev, mediaRev: currentMediaRev },
       'no-store, no-cache, must-revalidate, proxy-revalidate',
       undefined,
       'Cookie, Authorization, Accept-Encoding',
@@ -2746,9 +2769,10 @@ app.get('/api/media-manifest', async (req, res) => {
     return;
   }
 
-  const staffManifest: MediaManifestPayload & { syncRev: string } = {
+  const staffManifest: MediaManifestPayload & { syncRev: string; mediaRev: string } = {
     ...entry.publicManifest,
     syncRev,
+    mediaRev: currentMediaRev,
     members: {
       ...entry.publicManifest.members,
       ...entry.staffMembers,
@@ -2913,11 +2937,13 @@ app.get('/api/media/committee-member/:committeeId/:memberId', requireSupabase, a
   }
   const cacheKey = `comm-member:${committeeId}:${memberId}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const rParam = typeof req.query.r === 'string' ? req.query.r.trim() : '';
   const hasV = Boolean(vParam);
+  const hasR = Boolean(rParam);
   const size = parseMediaSizeVariant(req.query.size);
   const download = parseDownloadFlag(req.query.download);
-  const cached = hasV ? getBinaryCache(cacheKey) : null;
-  if (cached && cached.hash && cached.hash === vParam) {
+  const cached = hasV || hasR ? getBinaryCache(cacheKey) : null;
+  if (cached && ((hasV && cached.hash && cached.hash === vParam) || (!hasV && hasR))) {
     if (
       await serveBinaryEntry(res, cached, true, true, {
         size,
@@ -2951,8 +2977,8 @@ app.get('/api/media/committee-member/:committeeId/:memberId', requireSupabase, a
     (await serveBinaryEntry(
       res,
       freshEntry,
-      hasV,
-      Boolean(vParam && freshEntry.hash && freshEntry.hash === vParam),
+      hasV || hasR,
+      Boolean((vParam && freshEntry.hash && freshEntry.hash === vParam) || (!hasV && hasR)),
       { size, download, cacheKey, downloadName: `committee_${memberId}` },
     ))
   ) {
@@ -2969,11 +2995,13 @@ app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
   }
   const cacheKey = `hero:${idx}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const rParam = typeof req.query.r === 'string' ? req.query.r.trim() : '';
   const hasV = Boolean(vParam);
+  const hasR = Boolean(rParam);
   const size = parseMediaSizeVariant(req.query.size);
   const download = parseDownloadFlag(req.query.download);
-  const cached = hasV ? getBinaryCache(cacheKey) : null;
-  if (cached && cached.hash && cached.hash === vParam) {
+  const cached = hasV || hasR ? getBinaryCache(cacheKey) : null;
+  if (cached && ((hasV && cached.hash && cached.hash === vParam) || (!hasV && hasR))) {
     if (
       await serveBinaryEntry(res, cached, true, true, {
         size,
@@ -2992,7 +3020,7 @@ app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
     .eq('id', 1)
     .maybeSingle();
   const list = Array.isArray(data?.hero_images) ? data.hero_images : [];
-  await sendBinaryMedia(res, list[idx], hasV, cacheKey, false, {
+  await sendBinaryMedia(res, list[idx], hasV || hasR, cacheKey, false, {
     size,
     download,
     downloadName: `hero_${idx + 1}`,
@@ -3002,11 +3030,13 @@ app.get('/api/media/hero/:idx', requireSupabase, async (req, res) => {
 app.get('/api/media/logo', requireSupabase, async (req, res) => {
   const cacheKey = 'logo';
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const rParam = typeof req.query.r === 'string' ? req.query.r.trim() : '';
   const hasV = Boolean(vParam);
+  const hasR = Boolean(rParam);
   const size = parseMediaSizeVariant(req.query.size);
   const download = parseDownloadFlag(req.query.download);
-  const cached = hasV ? getBinaryCache(cacheKey) : null;
-  if (cached && cached.hash && cached.hash === vParam) {
+  const cached = hasV || hasR ? getBinaryCache(cacheKey) : null;
+  if (cached && ((hasV && cached.hash && cached.hash === vParam) || (!hasV && hasR))) {
     if (
       await serveBinaryEntry(res, cached, true, true, {
         size,
@@ -3024,7 +3054,7 @@ app.get('/api/media/logo', requireSupabase, async (req, res) => {
     .select('logo_url')
     .eq('id', 1)
     .maybeSingle();
-  await sendBinaryMedia(res, data?.logo_url, hasV, cacheKey, false, {
+  await sendBinaryMedia(res, data?.logo_url, hasV || hasR, cacheKey, false, {
     size,
     download,
     downloadName: 'logo',
@@ -3043,11 +3073,13 @@ app.get('/api/media/:type/:id/:idx', requireSupabase, async (req, res) => {
   }
   const cacheKey = `${type}:${id}:${idx}`;
   const vParam = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const rParam = typeof req.query.r === 'string' ? req.query.r.trim() : '';
   const hasV = Boolean(vParam);
+  const hasR = Boolean(rParam);
   const size = parseMediaSizeVariant(req.query.size);
   const download = parseDownloadFlag(req.query.download);
-  const cached = hasV ? getBinaryCache(cacheKey) : null;
-  if (cached && cached.hash && cached.hash === vParam) {
+  const cached = hasV || hasR ? getBinaryCache(cacheKey) : null;
+  if (cached && ((hasV && cached.hash && cached.hash === vParam) || (!hasV && hasR))) {
     if (
       await serveBinaryEntry(res, cached, true, true, {
         size,
@@ -3073,7 +3105,7 @@ app.get('/api/media/:type/:id/:idx', requireSupabase, async (req, res) => {
     return;
   }
   const media = decodeRowImages(data);
-  await sendBinaryMedia(res, media.images?.[idx], hasV, cacheKey, false, {
+  await sendBinaryMedia(res, media.images?.[idx], hasV || hasR, cacheKey, false, {
     size,
     download,
     downloadName: `${type}_${id}_${idx + 1}`,
@@ -3154,165 +3186,8 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
   const joinedAt = todayIso();
 
   try {
-    const allowDuplicateConfirmed = b.allowDuplicateConfirmed === true;
-
-    // Detect duplicate member registrations by name, phone, email, or matching profile info
-    const { data: existingRows, error: existingErr } = await supabase!
-      .from('members')
-      .select('id, member_no, name, age, profession, area, education, phone, email, hobbies, photo_url, photo_visible, joined_at');
-
-    if (existingErr) {
-      console.error('Duplicate member check query failed:', existingErr.message);
-      res.status(500).json({ error: 'সদস্য যাচাই করতে সমস্যা হয়েছে' });
-      return;
-    }
-
-    const candPhone = normalizePhoneForMatch(phone);
-    const candEmail = email.trim().toLowerCase();
-    const candName = normalizeNameForMatch(name);
-    const candArea = normalizeTextForMatch(area);
-    const candProf = normalizeTextForMatch(profession);
-    const candEdu = normalizeTextForMatch(education);
-    const candHobbies = normalizeTextForMatch(hobbies);
-    const extrasForDup = await loadSiteExtras();
-    const extraBloodMap = extrasForDup.memberBloodGroups || {};
-
-    let bestMatch: {
-      id: string;
-      memberNo: string;
-      name: string;
-      area?: string;
-      age?: number;
-      profession?: string;
-      phone?: string;
-      email?: string;
-      photoUrl?: string;
-      photoVisible?: boolean;
-      joinedAt?: string;
-      matchedFields: string[];
-      score: number;
-    } | null = null;
-
-    for (const row of existingRows || []) {
-      const mPhone = normalizePhoneForMatch(row.phone);
-      const mEmail = typeof row.email === 'string' ? row.email.trim().toLowerCase() : '';
-      const mName = normalizeNameForMatch(row.name);
-      const mArea = normalizeTextForMatch(row.area);
-      const mProf = normalizeTextForMatch(row.profession);
-      const mEdu = normalizeTextForMatch(row.education);
-      const mHobbies = normalizeTextForMatch(row.hobbies);
-      const mBlood = cleanBloodGroup(extraBloodMap[row.id]);
-
-      const matchedFields: string[] = [];
-      let strongMatch = false;
-      let score = 0;
-
-      const phoneMatches =
-        candPhone.length >= 7 &&
-        mPhone.length >= 7 &&
-        (candPhone === mPhone ||
-          (candPhone.length >= 10 && mPhone.length >= 10 && candPhone.slice(-10) === mPhone.slice(-10)));
-      if (phoneMatches) {
-        matchedFields.push('ফোন নম্বর');
-        strongMatch = true;
-        score += 10;
-      }
-
-      if (candEmail && mEmail && candEmail === mEmail) {
-        matchedFields.push('ইমেইল');
-        strongMatch = true;
-        score += 10;
-      }
-
-      if (candName && mName && candName === mName) {
-        matchedFields.push('নাম');
-        strongMatch = true;
-        score += 8;
-      }
-
-      const areaMatches = Boolean(candArea && mArea && candArea === mArea);
-      const profMatches = Boolean(candProf && mProf && candProf === mProf);
-      const ageMatches = row.age === age;
-      const eduMatches = Boolean(candEdu && mEdu && candEdu === mEdu);
-      const hobbyMatches = Boolean(candHobbies && mHobbies && candHobbies === mHobbies);
-      const bloodMatches = Boolean(bloodGroup && mBlood && bloodGroup === mBlood);
-
-      if (!strongMatch && areaMatches && profMatches && ageMatches && (eduMatches || hobbyMatches || bloodMatches)) {
-        strongMatch = true;
-        score += 6;
-      }
-
-      if (!strongMatch) continue;
-
-      if (areaMatches) {
-        matchedFields.push('এলাকা');
-        score += 2;
-      }
-      if (ageMatches) {
-        matchedFields.push('বয়স');
-        score += 1;
-      }
-      if (profMatches) {
-        matchedFields.push('পেশা');
-        score += 1;
-      }
-      if (eduMatches) {
-        matchedFields.push('শিক্ষাগত যোগ্যতা');
-        score += 1;
-      }
-      if (bloodMatches) {
-        matchedFields.push('রক্তের গ্রুপ');
-        score += 1;
-      }
-      if (hobbyMatches) {
-        matchedFields.push('শখ');
-        score += 1;
-      }
-
-      if (!bestMatch || score > bestMatch.score) {
-        const isPhotoVisible = row.photo_visible !== false;
-        bestMatch = {
-          id: row.id,
-          memberNo: row.member_no,
-          name: row.name,
-          area: row.area || undefined,
-          age: typeof row.age === 'number' ? row.age : undefined,
-          profession: row.profession || undefined,
-          phone: typeof row.phone === 'string' && row.phone.trim() ? row.phone.trim() : undefined,
-          email: typeof row.email === 'string' && row.email.trim() ? row.email.trim() : undefined,
-          photoUrl:
-            isPhotoVisible && row.photo_url
-              ? toMediaRef(String(row.photo_url), `/api/media/member/${encodeURIComponent(row.id)}`)
-              : undefined,
-          photoVisible: isPhotoVisible,
-          joinedAt: row.joined_at || undefined,
-          matchedFields,
-          score,
-        };
-      }
-    }
-
-    if (bestMatch && !allowDuplicateConfirmed) {
-      res.status(409).json({
-        error: `এই তথ্যে (${bestMatch.matchedFields.join(', ')}) ইতিমধ্যে একজন সদস্য (${bestMatch.name} - ${bestMatch.memberNo}) নিবন্ধিত আছেন।`,
-        duplicate: true,
-        matchedMember: {
-          id: bestMatch.id,
-          memberNo: bestMatch.memberNo,
-          name: bestMatch.name,
-          area: bestMatch.area,
-          age: bestMatch.age,
-          profession: bestMatch.profession,
-          phone: bestMatch.phone,
-          email: bestMatch.email,
-          photoUrl: bestMatch.photoUrl,
-          photoVisible: bestMatch.photoVisible,
-          joinedAt: bestMatch.joinedAt,
-          matchedFields: bestMatch.matchedFields,
-        },
-      });
-      return;
-    }
+    // Public biodata duplicate checking is intentionally disabled so submissions never fail.
+    // Admins can review and manage duplicate members from Admin Dashboard.
 
     const staffCaller = await resolveStaffSession(req);
     let memberNo = '';
@@ -3386,11 +3261,16 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     if (referralInput) {
       const normalizedRefNo = normalizeMemberNoInput(referralInput);
       const refLower = referralInput.trim().replace(/^@+/, '').toLowerCase();
+      // Lightweight metadata-only referral lookup (never pulls photo_url blobs)
+      const [{ data: refRows }, extrasForRef] = await Promise.all([
+        supabase!.from('members').select('id, member_no, name').limit(2000),
+        loadSiteExtras(),
+      ]);
       let matchedRefRow: Record<string, any> | undefined;
-      for (const row of existingRows || []) {
+      for (const row of refRows || []) {
         const rNo = String(row.member_no || '').toUpperCase();
         const rId = String(row.id || '');
-        const rUser = String(extrasForDup.memberUsernames?.[rId] || '').toLowerCase();
+        const rUser = String(extrasForRef.memberUsernames?.[rId] || '').toLowerCase();
         if (
           rId === referralInput ||
           (normalizedRefNo && rNo === normalizedRefNo.toUpperCase()) ||
@@ -3459,7 +3339,7 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
       );
     }
 
-    invalidateBootstrapCache();
+    invalidateBootstrapCache({ mediaChanged: Boolean(photoUrl) });
     res.status(201).json({
       member: mapMemberRow(
         data,
@@ -3513,7 +3393,7 @@ app.post(
       return;
     }
 
-    invalidateBootstrapCache();
+    invalidateBootstrapCache({ mediaChanged: false });
     res.json({ ok: true, memberId, bloodGroup });
   },
 );
@@ -3654,7 +3534,9 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   }
 
   const extras = await loadSiteExtras();
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({
+    mediaChanged: 'photo_url' in updates || 'photo_visible' in updates,
+  });
   res.json({
     member: mapMemberRow(
       data,
@@ -4193,7 +4075,7 @@ app.post('/api/events/:id/rsvp', requireSupabase, rateLimit('rsvp', 40, 60_000),
     res.status(500).json({ error: 'আপডেট ব্যর্থ হয়েছে' });
     return;
   }
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ rsvpCount: nextCount });
 });
 
@@ -4505,7 +4387,7 @@ app.post('/api/committees', requireSupabase, requireStaff, async (req, res) => {
     afterData: data,
   });
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.status(201).json({
     committee: {
       id: data.id,
@@ -4539,7 +4421,7 @@ app.delete('/api/committees/:id', requireSupabase, requireStaff, async (req, res
       beforeData: beforeRow,
     });
   }
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ ok: true });
 });
 
@@ -4726,7 +4608,7 @@ app.post('/api/committees/:id/members/bulk', requireSupabase, requireStaff, asyn
     afterData: { committeeId, assignments: current },
   });
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ assignments: current });
 });
 
@@ -4775,7 +4657,7 @@ app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireStaf
     afterData: { committeeId, assignments: clientNext },
   });
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ assignments: clientNext });
 });
 
@@ -4815,7 +4697,7 @@ app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireStaf
     afterData: { committeeId, assignments: clientNext },
   });
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ assignments: clientNext });
 });
 
@@ -4851,7 +4733,7 @@ app.post('/api/notifications', requireSupabase, requireStaff, async (req, res) =
     afterData: row,
   });
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   if (req.body?.sendPush !== false) {
     await sendPushToAllSubscribers({
       title,
@@ -4897,7 +4779,7 @@ app.put('/api/notifications/:id', requireSupabase, requireStaff, async (req, res
       afterData: data,
     });
   }
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ ok: true });
 });
 
@@ -4923,7 +4805,7 @@ app.delete('/api/notifications/:id', requireSupabase, requireStaff, async (req, 
       beforeData: beforeRow,
     });
   }
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ ok: true });
 });
 
@@ -4948,7 +4830,7 @@ app.put('/api/payments/:id', requireSupabase, requireSuperAdmin, async (req, res
     res.status(500).json({ error: 'পেমেন্ট তথ্য সংরক্ষণ ব্যর্থ' });
     return;
   }
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ ok: true });
 });
 
@@ -5076,7 +4958,9 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
     }
   }
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({
+    mediaChanged: 'logo_url' in updates || 'hero_images' in updates,
+  });
   const finalHeroes = Array.isArray(updates.hero_images)
     ? updates.hero_images
     : existingHeroes;
@@ -7297,7 +7181,7 @@ app.post('/api/polls', requireSupabase, requireStaff, async (req, res) => {
     link: '/polls',
   });
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   await sendPushToAllSubscribers({
     title: 'নতুন ভোট ও মতামত',
     body: question,
@@ -7350,7 +7234,7 @@ app.put('/api/polls/:id', requireSupabase, requireStaff, async (req, res) => {
     return;
   }
 
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ ok: true, status });
 });
 
@@ -7369,7 +7253,7 @@ app.delete('/api/polls/:id', requireSupabase, requireStaff, async (req, res) => 
     res.status(500).json({ error: 'পোল মুছে ফেলা যায়নি' });
     return;
   }
-  invalidateBootstrapCache();
+  invalidateBootstrapCache({ mediaChanged: false });
   res.json({ ok: true });
 });
 
@@ -7485,7 +7369,7 @@ app.post(
       }
     }
 
-    invalidateBootstrapCache();
+    invalidateBootstrapCache({ mediaChanged: false });
     const updated = await loadAllPollsWithVotes();
     const updatedPoll = updated.polls.find((p) => p.id === pollId);
     res.status(201).json({
@@ -7578,7 +7462,7 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
         })),
       );
     }
-    invalidateBootstrapCache();
+    invalidateBootstrapCache({ mediaChanged: false });
     res.json({ ok: true });
   } catch (err) {
     console.error('Import error:', err);

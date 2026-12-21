@@ -2,8 +2,8 @@ import { registerSW } from 'virtual:pwa-register';
 
 declare const __APP_BUILD_ID__: string;
 
-const VERSION_CHECK_THROTTLE_MS = 10_000;
-const VERSION_POLL_INTERVAL_MS = 45_000;
+const VERSION_CHECK_THROTTLE_MS = 8_000;
+const VERSION_POLL_INTERVAL_MS = 25_000;
 const RELOAD_GUARD_KEY = 'cksb_pwa_reload_guard';
 
 let lastVersionCheckAt = 0;
@@ -69,7 +69,8 @@ async function clearStalePwaCaches(includeRuntimeData = false): Promise<void> {
 async function triggerSafeReload(reasonKey: string): Promise<void> {
   if (!canTriggerReload(reasonKey)) return;
   reloadInProgress = true;
-  await clearStalePwaCaches(true);
+  // Clear stale JS/HTML/API precache buckets while keeping revisioned media & fonts fast
+  await clearStalePwaCaches(false);
   try {
     window.location.reload();
   } catch {
@@ -179,6 +180,9 @@ export function initPwaAutoUpdater(): void {
     if (document.visibilityState !== 'visible') return;
     void checkServerBuildVersion(false);
   };
+  const runForcedResumeCheck = () => {
+    void checkServerBuildVersion(true);
+  };
 
   window.setTimeout(() => {
     void checkServerBuildVersion(true);
@@ -191,6 +195,8 @@ export function initPwaAutoUpdater(): void {
   }, VERSION_POLL_INTERVAL_MS);
 
   document.addEventListener('visibilitychange', runUpdateCheck);
+  document.addEventListener('resume', runForcedResumeCheck);
+  window.addEventListener('pageshow', runForcedResumeCheck);
   window.addEventListener('focus', () => {
     void checkServerBuildVersion(false);
   });

@@ -71,13 +71,10 @@ function collectMediaUrls(state: StoreState): string[] {
     for (const img of (item.images || []).slice(0, 2)) push(toMediaPreviewUrl(img, 'thumb'));
   }
 
-  // Tier 2: Visible member avatar thumbnails (small ~10KB WebP previews)
-  let avatarCount = 0;
+  // Tier 2: All visible member avatar thumbnails (small ~5KB WebP previews)
   for (const m of state.members || []) {
-    if (avatarCount >= 40) break;
     if (m.photoVisible && m.photoUrl) {
       push(toMediaPreviewUrl(m.photoUrl, 'thumb'));
-      avatarCount += 1;
     }
   }
 
@@ -179,12 +176,12 @@ export function prewarmSiteMedia(state: StoreState): void {
 
     const warmed = loadWarmedUrls();
     const allUrls = collectMediaUrls(state);
-    const limit = currentQuality === 'slow' ? 14 : allUrls.length;
+    const limit = currentQuality === 'slow' ? 24 : allUrls.length;
     const queue = allUrls.filter((u) => !warmed.has(u)).slice(0, limit);
     if (queue.length === 0) return;
 
     const cachesByName = new Map<string, Cache | null>();
-    const concurrency = currentQuality === 'slow' ? 2 : 4;
+    const concurrency = currentQuality === 'slow' ? 2 : 6;
     let idx = 0;
 
     const worker = async () => {
@@ -199,4 +196,59 @@ export function prewarmSiteMedia(state: StoreState): void {
       void worker();
     }
   }, quality === 'slow' ? 1800 : 800);
+}
+
+/**
+ * Removes obsolete `?r=<oldMediaRev>` URLs from the warmed list and CacheStorage
+ * whenever an admin actually updates images, keeping storage lean and ensuring
+ * updated photos always replace stale ones for offline/repeat visits.
+ */
+export function pruneStaleWarmedMedia(activeMediaRev: string): void {
+  const rev = activeMediaRev.trim();
+  if (!rev || typeof window === 'undefined') return;
+  const warmed = loadWarmedUrls();
+  let changed = false;
+  for (const url of Array.from(warmed)) {
+    if (!url.startsWith('/api/media/') || !url.includes('r=')) continue;
+    try {
+      const parsed = new URL(url, window.location.origin);
+      const urlRev = parsed.searchParams.get('r');
+      if (urlRev && urlRev !== rev) {
+        warmed.delete(url);
+        changed = true;
+      }
+    } catch {
+      // ignore malformed URL
+    }
+  }
+  if (changed) {
+    try {
+      localStorage.setItem(WARMED_STORAGE_KEY, JSON.stringify(Array.from(warmed).slice(-500)));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (typeof caches !== 'undefined') {
+    void caches
+      .open(MEDIA_CACHE_NAME)
+      .then(async (cache) => {
+        const requests = await cache.keys();
+        await Promise.all(
+          requests.map((req) => {
+            try {
+              const parsed = new URL(req.url);
+              if (!parsed.pathname.startsWith('/api/media/')) return false;
+              const urlRev = parsed.searchParams.get('r');
+              if (urlRev && urlRev !== rev) {
+                return cache.delete(req);
+              }
+            } catch {
+              return false;
+            }
+            return false;
+          }),
+        );
+      })
+      .catch(() => undefined);
+  }
 }

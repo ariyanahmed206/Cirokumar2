@@ -114,7 +114,8 @@ export default defineConfig(({ command }) => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
-              urlPattern: /^\/assets\/.*\.(js|css)$/i,
+              urlPattern: ({ url, sameOrigin }) =>
+                sameOrigin && /^\/assets\/.*\.(js|css)$/i.test(url.pathname),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-hashed-assets-v1',
@@ -123,24 +124,43 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^\/api\/(?:bootstrap|bootstrap-delta|media-manifest|sync-version|live-events)(?:\?.*)?$/i,
+              urlPattern: ({ url, sameOrigin }) =>
+                sameOrigin &&
+                /^\/api\/(?:bootstrap|bootstrap-delta|media-manifest|sync-version|live-events|app-version)$/i.test(
+                  url.pathname,
+                ),
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/api\/public\/.*/i,
+              urlPattern: ({ url, sameOrigin }) =>
+                sameOrigin && url.pathname.startsWith('/api/public/'),
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/api\/(?:media|id-card\/photo)\/(?!.*priv=1)(?!.*download=1).*[?&](?:v|r)=/i,
+              urlPattern: ({ url, sameOrigin }) => {
+                if (!sameOrigin) return false;
+                if (!/^\/api\/(?:media|id-card\/photo)\//i.test(url.pathname)) return false;
+                if (url.searchParams.get('priv') === '1' || url.searchParams.get('download') === '1') {
+                  return false;
+                }
+                return url.searchParams.has('v') || url.searchParams.has('r');
+              },
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-media-cache-v3',
-                expiration: {maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30},
+                expiration: {maxEntries: 800, maxAgeSeconds: 60 * 60 * 24 * 30},
                 cacheableResponse: {statuses: [0, 200]},
               },
             },
             {
-              urlPattern: /^\/api\/media\/(?!.*priv=1)(?!.*download=1).*/i,
+              urlPattern: ({ url, sameOrigin }) => {
+                if (!sameOrigin) return false;
+                if (!url.pathname.startsWith('/api/media/')) return false;
+                if (url.searchParams.get('priv') === '1' || url.searchParams.get('download') === '1') {
+                  return false;
+                }
+                return true;
+              },
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'cksb-media-cache-v3',
@@ -149,7 +169,9 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^\/(src\/assets|assets)\/.*\.(png|jpe?g|webp|gif|svg)$/i,
+              urlPattern: ({ url, sameOrigin }) =>
+                sameOrigin &&
+                /^\/(?:src\/assets|assets)\/.*\.(png|jpe?g|webp|gif|svg)$/i.test(url.pathname),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-static-media-v1',
@@ -158,7 +180,8 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^\/fonts\/.*\.(ttf|woff2?)$/i,
+              urlPattern: ({ url, sameOrigin }) =>
+                sameOrigin && /^\/fonts\/.*\.(ttf|woff2?)$/i.test(url.pathname),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-fonts-v1',
@@ -167,7 +190,10 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^https:\/\/.*\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i,
+              urlPattern: ({ url, sameOrigin }) =>
+                !sameOrigin &&
+                url.protocol === 'https:' &&
+                /\.(png|jpe?g|webp|gif|svg)$/i.test(url.pathname),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'cksb-ext-images-v1',
@@ -176,7 +202,7 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              urlPattern: ({ url }) => url.origin === 'https://fonts.googleapis.com',
               handler: 'CacheFirst',
               options: {
                 cacheName: 'google-fonts-stylesheets',
@@ -185,7 +211,7 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              urlPattern: ({ url }) => url.origin === 'https://fonts.gstatic.com',
               handler: 'CacheFirst',
               options: {
                 cacheName: 'google-fonts-webfonts',

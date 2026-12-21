@@ -39,6 +39,7 @@ export interface PersistedCloudSnapshot {
   schemaPending: boolean;
   savedAt: number;
   syncRev?: string;
+  mediaRev?: string;
   syncHashes?: SyncMetaHashes;
   data: {
     members: Member[];
@@ -177,6 +178,7 @@ export function loadFastMirrorSnapshot(
   hasAdmins: boolean;
   schemaPending: boolean;
   syncRev?: string;
+  mediaRev?: string;
   syncHashes?: SyncMetaHashes;
 } | null {
   if (typeof window === 'undefined') return null;
@@ -190,6 +192,7 @@ export function loadFastMirrorSnapshot(
       hasAdmins: Boolean(snap.hasAdmins),
       schemaPending: Boolean(snap.schemaPending),
       syncRev: typeof snap.syncRev === 'string' && snap.syncRev.trim() ? snap.syncRev.trim() : undefined,
+      mediaRev: typeof snap.mediaRev === 'string' && snap.mediaRev.trim() ? snap.mediaRev.trim() : undefined,
       syncHashes: snap.syncHashes,
     };
   } catch {
@@ -207,6 +210,7 @@ export async function loadIndexedDbSnapshot(
   hasAdmins: boolean;
   schemaPending: boolean;
   syncRev?: string;
+  mediaRev?: string;
   syncHashes?: SyncMetaHashes;
 } | null> {
   const db = await openSnapshotDb();
@@ -229,6 +233,7 @@ export async function loadIndexedDbSnapshot(
       hasAdmins: Boolean(snap.hasAdmins),
       schemaPending: Boolean(snap.schemaPending),
       syncRev: typeof snap.syncRev === 'string' && snap.syncRev.trim() ? snap.syncRev.trim() : undefined,
+      mediaRev: typeof snap.mediaRev === 'string' && snap.mediaRev.trim() ? snap.mediaRev.trim() : undefined,
       syncHashes: snap.syncHashes,
     };
   } finally {
@@ -246,6 +251,7 @@ export async function persistCloudSnapshot(
     hasAdmins: boolean;
     schemaPending: boolean;
     syncRev?: string;
+    mediaRev?: string;
     syncHashes?: SyncMetaHashes;
   },
 ): Promise<void> {
@@ -256,6 +262,7 @@ export async function persistCloudSnapshot(
     schemaPending: Boolean(meta.schemaPending),
     savedAt: Date.now(),
     ...(meta.syncRev ? { syncRev: meta.syncRev } : {}),
+    ...(meta.mediaRev ? { mediaRev: meta.mediaRev } : {}),
     ...(meta.syncHashes ? { syncHashes: meta.syncHashes } : {}),
     data: {
       // Strip private admin contact messages & hidden member photos before persisting publicly
