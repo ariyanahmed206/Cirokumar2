@@ -202,6 +202,8 @@ function isSameOriginAllowed(req: Request): boolean {
   }
 }
 
+const staffRoleCache = new Map<string, { username: string; role: StaffRole; exp: number }>();
+
 async function resolveStaffSessionWithMeta(
   req: Request,
 ): Promise<{ session: StaffSession; viaCookie: boolean; exp: number } | null> {
@@ -216,6 +218,15 @@ async function resolveStaffSessionWithMeta(
     return null;
   }
   if (!supabase) return extracted;
+  const cacheKey = extracted.session.username.toLowerCase();
+  const cachedRole = staffRoleCache.get(cacheKey);
+  if (cachedRole && cachedRole.exp > Date.now()) {
+    return {
+      session: { username: cachedRole.username, role: cachedRole.role },
+      viaCookie: extracted.viaCookie,
+      exp: extracted.exp,
+    };
+  }
   const { data: rows, error } = await supabase
     .from('admins')
     .select('username, role')
@@ -229,8 +240,14 @@ async function resolveStaffSessionWithMeta(
     );
   if (matched) {
     const role: StaffRole = matched.role === 'moderator' ? 'moderator' : 'admin';
+    const resolvedUsername = String(matched.username);
+    staffRoleCache.set(cacheKey, {
+      username: resolvedUsername,
+      role,
+      exp: Date.now() + 30_000,
+    });
     return {
-      session: { username: String(matched.username), role },
+      session: { username: resolvedUsername, role },
       viaCookie: extracted.viaCookie,
       exp: extracted.exp,
     };
@@ -591,7 +608,7 @@ function isSafeImageDataOrUrl(val: unknown): string | null {
       trimmed,
     )
   ) {
-    if (trimmed.length > 4_200_000) return null; // ~3.0MB max original image (fits inside serverless payload limit)
+    if (trimmed.length > 8_000_000) return null; // ~6MB ceiling; server sharp resizes down to crisp ~120KB WebP
     return trimmed;
   }
   if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) return trimmed;
@@ -760,6 +777,47 @@ function resolveIncomingSingleImage(val: unknown, existingRaw?: string | null): 
     return existingRaw && typeof existingRaw === 'string' ? existingRaw.trim() : null;
   }
   return isSafeImageDataOrUrl(trimmed);
+}
+
+/**
+ * Server-side HD resize & compression safety net.
+ * Shrinks oversized uploaded data URIs to crisp WebP (preserving sharp visual resolution)
+ * so DB writes stay fast, tiny, and reliable even under heavy visitor traffic or old PWA clients.
+ */
+async function normalizeUploadedImageForStorage(
+  raw: string | null,
+  options?: { maxDim?: number; quality?: number; skipBelowChars?: number },
+): Promise<string | null> {
+  if (!raw || !raw.startsWith('data:image/')) return raw;
+  const maxDim = options?.maxDim ?? 1280;
+  const quality = options?.quality ?? 82;
+  const skipBelowChars = options?.skipBelowChars ?? 260_000;
+  const dataMatch = raw.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!dataMatch) return raw;
+  const mime = dataMatch[1].toLowerCase();
+  // Preserve animated GIFs and tiny already-optimized images
+  if (mime === 'image/gif' && raw.length <= 550_000) return raw;
+  if (raw.length <= skipBelowChars && (mime === 'image/webp' || mime === 'image/jpeg')) return raw;
+  try {
+    const inputBuf = Buffer.from(dataMatch[2], 'base64');
+    if (inputBuf.length === 0) return raw;
+    const outBuf = await sharp(inputBuf)
+      .rotate()
+      .resize({
+        width: maxDim,
+        height: maxDim,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .webp({ quality, effort: 2 })
+      .toBuffer();
+    if (outBuf.length > 0 && outBuf.length < inputBuf.length) {
+      return `data:image/webp;base64,${outBuf.toString('base64')}`;
+    }
+  } catch (err) {
+    console.warn('Server image resize failed, storing validated original:', (err as Error)?.message);
+  }
+  return raw;
 }
 
 function resolveIncomingImageList(
@@ -1245,42 +1303,60 @@ function clearLocalRamCachesOnly(keepMedia = false) {
   }
 }
 
+let syncRevFetchInFlight: Promise<string> | null = null;
+
 async function readSharedSyncRevision(): Promise<string> {
   if (!supabase) return currentSyncRev;
   const now = Date.now();
-  // On non-serverless single server, local revision is authoritative; on serverless always check DB
-  if (!IS_SERVERLESS && now - lastSyncRevFetchAt < 10_000) {
+  const ttlMs = IS_SERVERLESS ? 8_000 : 15_000;
+  if (lastSyncRevFetchAt > 0 && now - lastSyncRevFetchAt < ttlMs) {
     return currentSyncRev;
   }
-  try {
-    const { data } = await supabase
-      .from('moderator_activities')
-      .select('after_data')
-      .eq('id', 'sys_sync_rev_v1')
-      .maybeSingle();
-    const afterData = data?.after_data as { rev?: unknown; mediaRev?: unknown } | null;
-    const dbRev = afterData?.rev;
-    const dbMediaRev =
-      typeof afterData?.mediaRev === 'string' && afterData.mediaRev.trim()
-        ? afterData.mediaRev.trim()
-        : '';
-    if (typeof dbRev === 'string' && dbRev.trim()) {
-      const normalized = dbRev.trim();
-      const mediaChanged = Boolean(dbMediaRev) && dbMediaRev !== currentMediaRev;
-      if (mediaChanged) {
-        currentMediaRev = dbMediaRev;
-      }
-      if (normalized !== currentSyncRev) {
-        currentSyncRev = normalized;
-        // Preserve hot binary/variant RAM caches when only text/data changed
-        clearLocalRamCachesOnly(!mediaChanged);
-      }
-      lastSyncRevFetchAt = now;
-    }
-  } catch {
-    // fallback to current memory revision
+  if (syncRevFetchInFlight) {
+    return syncRevFetchInFlight;
   }
-  return currentSyncRev;
+  syncRevFetchInFlight = (async () => {
+    try {
+      const queryPromise = supabase!
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('id', 'sys_sync_rev_v1')
+        .maybeSingle();
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null }>((resolve) => {
+        timeoutId = setTimeout(() => resolve({ data: null }), 3_500);
+      });
+      const result = await Promise.race([queryPromise, timeoutPromise]);
+      if (timeoutId) clearTimeout(timeoutId);
+      const afterData = (result as { data?: { after_data?: unknown } | null })?.data?.after_data as
+        | { rev?: unknown; mediaRev?: unknown }
+        | null;
+      const dbRev = afterData?.rev;
+      const dbMediaRev =
+        typeof afterData?.mediaRev === 'string' && afterData.mediaRev.trim()
+          ? afterData.mediaRev.trim()
+          : '';
+      if (typeof dbRev === 'string' && dbRev.trim()) {
+        const normalized = dbRev.trim();
+        const mediaChanged = Boolean(dbMediaRev) && dbMediaRev !== currentMediaRev;
+        if (mediaChanged) {
+          currentMediaRev = dbMediaRev;
+        }
+        if (normalized !== currentSyncRev) {
+          currentSyncRev = normalized;
+          // Preserve hot binary/variant RAM caches when only text/data changed
+          clearLocalRamCachesOnly(!mediaChanged);
+        }
+      }
+      lastSyncRevFetchAt = Date.now();
+    } catch {
+      lastSyncRevFetchAt = Date.now();
+    } finally {
+      syncRevFetchInFlight = null;
+    }
+    return currentSyncRev;
+  })();
+  return syncRevFetchInFlight;
 }
 
 const liveEventClients = new Set<Response>();
@@ -2506,11 +2582,25 @@ app.get('/api/bootstrap', async (req, res) => {
     res.status(result.status).json(result.body);
     return;
   }
+  if (!result.isStaff && !result.hasAuthAttempt) {
+    // Public bootstrap response: cache on Vercel Edge CDN for 15s (SWR 60s) so 10,000 visitors hit DB ~1x/15s
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
+    sendCompressedJson(
+      req,
+      res,
+      result.payload,
+      'public, max-age=0, s-maxage=15, stale-while-revalidate=60',
+      result.cacheEntry,
+      'Accept-Encoding',
+    );
+    return;
+  }
   sendCompressedJson(
     req,
     res,
     result.payload,
-    'no-store, no-cache, must-revalidate, proxy-revalidate',
+    'private, no-store',
     undefined,
     'Cookie, Authorization, Accept-Encoding',
   );
@@ -2706,11 +2796,31 @@ app.post('/api/bootstrap-delta', async (req, res) => {
 
 // Lightweight cross-instance sync revision endpoint (powers fast live updates on all devices & browsers)
 app.get('/api/sync-version', async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const hasAuthAttempt =
+    Boolean(req.headers.authorization) ||
+    Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
   const [rev, staffSession] = await Promise.all([
     readSharedSyncRevision(),
-    resolveStaffSession(req),
+    hasAuthAttempt ? resolveStaffSession(req) : Promise.resolve(null),
   ]);
+  if (!hasAuthAttempt) {
+    // Pure public version probe: Edge CDN caches for 15s (SWR 60s) so 10,000 visitors never hammer Supabase
+    res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=15, stale-while-revalidate=60');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.json({
+      ok: true,
+      rev,
+      mediaRev: currentMediaRev,
+      epoch: cacheEpoch,
+      ts: Date.now(),
+      currentAdmin: null,
+      currentRole: null,
+    });
+    return;
+  }
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
   res.json({
     ok: true,
     rev,
@@ -3387,17 +3497,25 @@ async function updateThumbBundleForLogo(rawLogoUrl: unknown): Promise<void> {
   }
 }
 
+let lastThumbBuildAttemptAt = 0;
+
 // Single CDN-cached thumbnail bundle endpoint — returns ALL public member avatars + logo in ONE request
 app.get('/api/media/thumb-bundle', requireSupabase, async (req, res) => {
   const requestedRev = typeof req.query.r === 'string' ? req.query.r.trim() : '';
+  const now = Date.now();
+  const canForceCheck = now - thumbBundleState.lastDbCheckAt > 20_000;
   const shouldForceReload =
     !thumbBundleState.loadedFromDb ||
-    (Boolean(requestedRev) && Boolean(thumbBundleState.mediaRev) && requestedRev !== thumbBundleState.mediaRev);
+    (canForceCheck &&
+      Boolean(requestedRev) &&
+      Boolean(thumbBundleState.mediaRev) &&
+      requestedRev !== thumbBundleState.mediaRev);
 
   await loadThumbBundleFromDb(shouldForceReload);
 
-  // If bundle is still incomplete, kick off one small incremental background batch
-  if (!thumbBundleState.complete && !thumbBundleBuildPromise) {
+  // If bundle is still incomplete, kick off one small incremental background batch (with 60s cooldown)
+  if (!thumbBundleState.complete && !thumbBundleBuildPromise && now - lastThumbBuildAttemptAt > 60_000) {
+    lastThumbBuildAttemptAt = now;
     void buildMissingThumbsStep(12).catch(() => undefined);
   }
 
@@ -3405,16 +3523,22 @@ app.get('/api/media/thumb-bundle', requireSupabase, async (req, res) => {
     rebuildThumbBundleEncoded();
   }
 
-  const isImmutable = thumbBundleState.complete && Boolean(requestedRev);
+  const isImmutable =
+    thumbBundleState.complete &&
+    Boolean(requestedRev) &&
+    requestedRev === thumbBundleState.mediaRev;
   const cacheControl = isImmutable
     ? 'public, max-age=31536000, s-maxage=604800, immutable'
-    : 'no-store, no-cache, must-revalidate, proxy-revalidate';
+    : 'public, max-age=15, s-maxage=60, stale-while-revalidate=300';
 
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   if (isImmutable) {
     res.setHeader('CDN-Cache-Control', 'public, s-maxage=604800, immutable');
     res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=604800, immutable');
+  } else {
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
   }
   sendCompressedJson(
     req,
@@ -3448,8 +3572,11 @@ app.get('/api/media-manifest', async (req, res) => {
     res.json({ configured: false });
     return;
   }
+  const hasAuthAttempt =
+    Boolean(req.headers.authorization) ||
+    Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
   const [staffSession, syncRev] = await Promise.all([
-    resolveStaffSession(req),
+    hasAuthAttempt ? resolveStaffSession(req) : Promise.resolve(null),
     readSharedSyncRevision(),
   ]);
   const isStaff = Boolean(staffSession);
@@ -3460,12 +3587,25 @@ app.get('/api/media-manifest', async (req, res) => {
     return;
   }
 
+  if (!isStaff && !hasAuthAttempt) {
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+    sendCompressedJson(
+      req,
+      res,
+      { ...entry.publicManifest, syncRev, mediaRev: currentMediaRev },
+      'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
+      undefined,
+      'Accept-Encoding',
+    );
+    return;
+  }
   if (!isStaff) {
     sendCompressedJson(
       req,
       res,
       { ...entry.publicManifest, syncRev, mediaRev: currentMediaRev },
-      'no-store, no-cache, must-revalidate, proxy-revalidate',
+      'private, no-store',
       undefined,
       'Cookie, Authorization, Accept-Encoding',
     );
@@ -3883,7 +4023,8 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     return;
   }
 
-  const photoUrl = isSafeImageDataOrUrl(b.photoUrl);
+  const rawSafePhoto = isSafeImageDataOrUrl(b.photoUrl);
+  const photoUrl = await normalizeUploadedImageForStorage(rawSafePhoto, { maxDim: 1280, quality: 82 });
   const photoVisible = b.photoVisible !== false;
   const id = makeId('mem');
   const joinedAt = todayIso();
@@ -4044,7 +4185,8 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
 
     invalidateBootstrapCache({ mediaChanged: Boolean(photoUrl) });
     if (photoUrl && photoVisible) {
-      await updateThumbBundleForMember(id, photoUrl, true);
+      parseAndCacheRawMedia(`member:${id}`, photoUrl, { isHiddenMember: false });
+      void updateThumbBundleForMember(id, photoUrl, true);
     }
     res.status(201).json({
       member: mapMemberRow(
@@ -4176,14 +4318,17 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.about !== undefined) updates.about = cleanText(b.about, 1200) || null;
   if (b.photoVisible !== undefined) updates.photo_visible = Boolean(b.photoVisible);
 
-  const { data: beforeRow } = await supabase!
-    .from('members')
-    .select('*')
-    .eq('id', id)
-    .maybeSingle();
+  const needsFullBeforePhoto =
+    res.locals.adminRole === 'moderator' ||
+    (typeof b.photoUrl === 'string' && b.photoUrl.trim().startsWith('/api/media/'));
+  const beforeRes = needsFullBeforePhoto
+    ? await supabase!.from('members').select('*').eq('id', id).maybeSingle()
+    : await supabase!.from('members').select('id, member_no, name, photo_visible').eq('id', id).maybeSingle();
+  const beforeRow = (beforeRes.data as Record<string, any> | null) ?? null;
 
   if (b.photoUrl !== undefined) {
-    updates.photo_url = resolveIncomingSingleImage(b.photoUrl, beforeRow?.photo_url);
+    const resolved = resolveIncomingSingleImage(b.photoUrl, beforeRow?.photo_url);
+    updates.photo_url = await normalizeUploadedImageForStorage(resolved, { maxDim: 1280, quality: 82 });
   }
 
   let { data, error } =
@@ -4245,7 +4390,11 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
     mediaChanged: memberMediaChanged,
   });
   if (memberMediaChanged) {
-    await updateThumbBundleForMember(id, data.photo_url, Boolean(data.photo_visible));
+    binaryMediaCache.delete(`member:${id}`);
+    if (data.photo_url) {
+      parseAndCacheRawMedia(`member:${id}`, data.photo_url, { isHiddenMember: !Boolean(data.photo_visible) });
+    }
+    void updateThumbBundleForMember(id, data.photo_url, Boolean(data.photo_visible));
   }
   res.json({
     member: mapMemberRow(
@@ -4296,7 +4445,7 @@ app.delete('/api/members/:id', requireSupabase, requireStaff, async (req, res) =
   }
 
   invalidateBootstrapCache();
-  await updateThumbBundleForMember(id, null, false);
+  void updateThumbBundleForMember(id, null, false);
   res.json({ ok: true });
 });
 
@@ -5168,7 +5317,10 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     const nextPhotoUrl = removePhoto
       ? null
       : hasPhotoField
-        ? resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl)
+        ? await normalizeUploadedImageForStorage(
+            resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl),
+            { maxDim: 1280, quality: 82 },
+          )
         : existingEntry?.photoUrl || null;
 
     if (!removePhoto && hasPhotoField && req.body?.photoUrl && !nextPhotoUrl) {
@@ -5220,7 +5372,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     });
 
     invalidateBootstrapCache();
-    await updateThumbBundleForExtMember(committeeId, memberId, nextPhotoUrl);
+    void updateThumbBundleForExtMember(committeeId, memberId, nextPhotoUrl);
     res.json({ assignments: clientNext, memberId });
     return;
   }
@@ -5560,14 +5712,24 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
 
   const updates: Record<string, any> = { id: 1 };
   if (b.logoUrl !== undefined) {
-    updates.logo_url = resolveIncomingSingleImage(b.logoUrl, existingSettings?.logo_url);
+    updates.logo_url = await normalizeUploadedImageForStorage(
+      resolveIncomingSingleImage(b.logoUrl, existingSettings?.logo_url),
+      { maxDim: 512, quality: 86, skipBelowChars: 120_000 },
+    );
   }
   if (b.heroImages !== undefined) {
     if (!Array.isArray(b.heroImages)) {
       res.status(400).json({ error: 'স্লাইডশো ছবির তালিকা সঠিক নয়' });
       return;
     }
-    updates.hero_images = resolveIncomingImageList(b.heroImages, undefined, existingHeroes, 10);
+    const resolvedHeroes = resolveIncomingImageList(b.heroImages, undefined, existingHeroes, 10);
+    updates.hero_images = await Promise.all(
+      resolvedHeroes.map((img) =>
+        normalizeUploadedImageForStorage(img, { maxDim: 1600, quality: 82, skipBelowChars: 280_000 }).then(
+          (out) => out || img,
+        ),
+      ),
+    );
   }
   if (b.appDownloadUrl !== undefined) {
     const url = cleanText(b.appDownloadUrl, 400);
@@ -5675,7 +5837,7 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
     mediaChanged: settingsMediaChanged,
   });
   if ('logo_url' in updates) {
-    await updateThumbBundleForLogo(updates.logo_url);
+    void updateThumbBundleForLogo(updates.logo_url);
   }
   const finalHeroes = Array.isArray(updates.hero_images)
     ? updates.hero_images

@@ -215,70 +215,9 @@ async function compressDataUrl(
   return best;
 }
 
-const ORIGINAL_RAW_DATA_URL_LIMIT = 4_100_000; // ~3.0 MB binary (fits cleanly inside serverless 4.5 MB limit)
-
-async function compressKeepFullResolution(
-  dataUrl: string,
-  targetChars = ORIGINAL_RAW_DATA_URL_LIMIT,
-): Promise<string> {
-  const img = await loadImgElement(dataUrl);
-  if (!img) return dataUrl;
-
-  const naturalMax = Math.max(img.width, img.height);
-  const webpOk = supportsWebpEncoding();
-  const baseRender = renderCanvasAtDim(img, naturalMax);
-  if (!baseRender) return dataUrl;
-
-  const mimeOut = webpOk
-    ? 'image/webp'
-    : baseRender.hasAlpha
-      ? 'image/png'
-      : 'image/jpeg';
-
-  const encode = (render: { canvas: HTMLCanvasElement; hasAlpha: boolean }, q: number): string => {
-    if (mimeOut === 'image/jpeg' && render.hasAlpha) {
-      const flat = document.createElement('canvas');
-      flat.width = render.canvas.width;
-      flat.height = render.canvas.height;
-      const fctx = flat.getContext('2d');
-      if (fctx) {
-        fctx.fillStyle = '#ffffff';
-        fctx.fillRect(0, 0, flat.width, flat.height);
-        fctx.drawImage(render.canvas, 0, 0);
-        return flat.toDataURL('image/jpeg', q);
-      }
-    }
-    return render.canvas.toDataURL(mimeOut, q);
-  };
-
-  if (mimeOut === 'image/png') {
-    const pngOut = baseRender.canvas.toDataURL('image/png');
-    if (pngOut.length <= targetChars) return pngOut;
-    // Fallback to very high quality JPEG/WebP at full resolution so pixels stay sharp
-    for (const q of [0.95, 0.9, 0.85, 0.8]) {
-      const candidate = baseRender.canvas.toDataURL(webpOk ? 'image/webp' : 'image/jpeg', q);
-      if (candidate.length <= targetChars) return candidate;
-    }
-  } else {
-    for (const q of [0.95, 0.9, 0.85, 0.8]) {
-      const candidate = encode(baseRender, q);
-      if (candidate.length <= targetChars) return candidate;
-    }
-  }
-
-  // Only scale gently as last resort for huge 10-12 MB camera originals
-  for (const scale of [0.85, 0.72, 0.6]) {
-    const nextDim = Math.max(1200, Math.round(naturalMax * scale));
-    const scaled = renderCanvasAtDim(img, nextDim);
-    if (!scaled) continue;
-    for (const q of [0.9, 0.82]) {
-      const candidate = encode(scaled, q);
-      if (candidate.length <= targetChars) return candidate;
-    }
-  }
-
-  return encode(baseRender, 0.78);
-}
+const SMART_HD_MAX_DIM = 1280;
+const SMART_HD_QUALITY = 0.84;
+const SMART_HD_TARGET_BYTES = 180_000;
 
 export function readImageFile(
   file: File,
@@ -289,10 +228,10 @@ export function readImageFile(
     preserveOriginal?: boolean;
   },
 ): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
-  const maxDim = options?.maxDim ?? 960;
-  const quality = options?.quality ?? 0.8;
-  const targetBytes = options?.targetBytes ?? 95_000;
-  const preserveOriginal = Boolean(options?.preserveOriginal);
+  const isLegacyOriginal = Boolean(options?.preserveOriginal);
+  const maxDim = options?.maxDim ?? (isLegacyOriginal ? SMART_HD_MAX_DIM : 1200);
+  const quality = options?.quality ?? (isLegacyOriginal ? SMART_HD_QUALITY : 0.82);
+  const targetBytes = options?.targetBytes ?? (isLegacyOriginal ? SMART_HD_TARGET_BYTES : 140_000);
   return new Promise((resolve) => {
     if (!isImageFile(file)) {
       resolve({ ok: false, error: 'অনুগ্রহ করে একটি বৈধ ছবি ফাইল নির্বাচন করুন' });
@@ -308,22 +247,18 @@ export function readImageFile(
         const raw = reader.result;
         const lowerType = (file.type || '').toLowerCase();
 
-        if (preserveOriginal && lowerType !== 'image/svg+xml') {
-          const isStandardSafeRaster = /^data:image\/(jpeg|jpg|png|gif|webp);base64,/i.test(raw);
-          if (isStandardSafeRaster && raw.length <= ORIGINAL_RAW_DATA_URL_LIMIT) {
-            resolve({ ok: true, dataUrl: raw });
-            return;
-          }
-          const highResOut = await compressKeepFullResolution(raw, ORIGINAL_RAW_DATA_URL_LIMIT);
-          resolve({ ok: true, dataUrl: highResOut });
-          return;
-        }
-
         // Keep compact animated GIFs intact so animation plays properly
         if (lowerType === 'image/gif' && raw.length <= 450_000) {
           resolve({ ok: true, dataUrl: raw });
           return;
         }
+        // Keep tiny SVGs intact
+        if (lowerType === 'image/svg+xml' && raw.length <= 60_000) {
+          resolve({ ok: true, dataUrl: raw });
+          return;
+        }
+
+        // Always resize & compress to crisp HD WebP/JPEG so uploads are fast, lightweight & never hit 413 limits
         const output = await compressDataUrl(raw, maxDim, quality, targetBytes);
         const safeRaw =
           lowerType !== 'image/svg+xml' &&

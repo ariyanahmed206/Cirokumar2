@@ -564,16 +564,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (syncEpoch: number) => {
       try {
         const quality = getNetworkQuality();
-        const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
+        const isStaffReq = Boolean(adminTokenRef.current || currentAdminRef.current);
+        const headers: Record<string, string> = isStaffReq ? { 'Cache-Control': 'no-cache' } : {};
         if (adminTokenRef.current) {
           headers.Authorization = `Bearer ${adminTokenRef.current}`;
         }
-        const mRes = await fetchWithAdaptiveTimeout(`/api/media-manifest?t=${Date.now()}`, {
-          headers,
-          credentials: 'include',
-          cache: 'no-store',
-          timeoutMs: quality === 'fast' ? 16_000 : 28_000,
-        });
+        const mRes = await fetchWithAdaptiveTimeout(
+          isStaffReq ? `/api/media-manifest?t=${Date.now()}` : '/api/media-manifest',
+          {
+            headers,
+            credentials: isStaffReq ? 'include' : 'omit',
+            cache: isStaffReq ? 'no-store' : 'default',
+            timeoutMs: quality === 'fast' ? 16_000 : 28_000,
+          },
+        );
         if (!mRes.ok) return;
         const manifest = await mRes.json();
         if (!manifest?.configured || mediaSyncEpochRef.current !== syncEpoch) return;
@@ -797,12 +801,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const res = await fetchWithAdaptiveTimeout(`/api/bootstrap?t=${Date.now()}`, {
-          headers: bootHeaders,
-          credentials: 'include',
-          cache: 'no-store',
-          timeoutMs: bootQuality === 'fast' ? 16_000 : 28_000,
-        });
+        const isStaffBoot = Boolean(adminTokenRef.current || currentAdminRef.current);
+        const res = await fetchWithAdaptiveTimeout(
+          isStaffBoot ? `/api/bootstrap?t=${Date.now()}` : '/api/bootstrap',
+          {
+            headers: isStaffBoot ? bootHeaders : {},
+            credentials: isStaffBoot ? 'include' : 'omit',
+            cache: isStaffBoot ? 'no-store' : 'default',
+            timeoutMs: bootQuality === 'fast' ? 16_000 : 28_000,
+          },
+        );
         if (!res.ok) {
           setState((prev) => (prev === EMPTY_BOOT_STATE ? loadInitialLocalState() : prev));
           return;
@@ -1051,15 +1059,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       let verAdmin: string | null | undefined = undefined;
       let verRole: StaffRole | null | undefined = undefined;
       try {
-        const verRes = await fetchWithAdaptiveTimeout(`/api/sync-version?t=${Date.now()}`, {
-          cache: 'no-store',
-          headers: {
-            'Cache-Control': 'no-cache',
-            ...(adminTokenRef.current ? { Authorization: `Bearer ${adminTokenRef.current}` } : {}),
+        const hasAdminAuth = Boolean(adminTokenRef.current);
+        const verRes = await fetchWithAdaptiveTimeout(
+          hasAdminAuth ? `/api/sync-version?t=${Date.now()}` : '/api/sync-version',
+          {
+            cache: hasAdminAuth ? 'no-store' : 'default',
+            headers: hasAdminAuth
+              ? { 'Cache-Control': 'no-cache', Authorization: `Bearer ${adminTokenRef.current}` }
+              : {},
+            credentials: hasAdminAuth ? 'include' : 'omit',
+            timeoutMs: getNetworkQuality() === 'fast' ? 6_000 : 12_000,
           },
-          credentials: 'include',
-          timeoutMs: getNetworkQuality() === 'fast' ? 6_000 : 12_000,
-        });
+        );
         if (verRes.ok) {
           const verBody = (await verRes.json().catch(() => null)) as {
             rev?: string;
@@ -1276,10 +1287,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!opts?.bypassVisibility && document.visibilityState !== 'visible') return;
       lastVersionProbeAt = Date.now();
       try {
-        const res = await fetchWithAdaptiveTimeout(`/api/sync-version?t=${Date.now()}`, {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache' },
-          timeoutMs: quality === 'fast' ? 5_000 : 12_000,
+        const res = await fetchWithAdaptiveTimeout('/api/sync-version', {
+          cache: 'default',
+          credentials: 'omit',
+          timeoutMs: quality === 'fast' ? 6_000 : 12_000,
         });
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as { rev?: string; mediaRev?: string } | null;
@@ -1335,8 +1346,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (disposed) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       const quality = getNetworkQuality();
-      // Always run ultra-lightweight /api/sync-version check even in standalone PWA & serverless instances
-      const delayMs = quality === 'fast' ? (sseConnected ? 4_000 : 3_000) : 5_000;
+      // CDN-cached /api/sync-version check with random jitter so 10,000 visitors never create a thundering herd
+      const jitterMs = Math.floor(Math.random() * 8_000);
+      const baseMs = quality === 'fast' ? (sseConnected ? 25_000 : 18_000) : 28_000;
+      const delayMs = baseMs + jitterMs;
       pollTimer = window.setTimeout(() => {
         if (document.visibilityState === 'visible') {
           void checkSyncVersionAndRefresh();
@@ -1401,11 +1414,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     // Self-healing heartbeat in case mobile/PWA backgrounding freezes a single setTimeout chain
     heartbeatTimer = window.setInterval(() => {
       if (disposed) return;
-      if (document.visibilityState === 'visible' && Date.now() - lastVersionProbeAt >= 8_000) {
+      if (document.visibilityState === 'visible' && Date.now() - lastVersionProbeAt >= 30_000) {
         void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true });
         if (!es) connectSse();
       }
-    }, 6_000);
+    }, 25_000);
 
     // Cross-tab instant sync within the same browser / PWA
     let channel: BroadcastChannel | null = null;
