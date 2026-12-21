@@ -50,6 +50,7 @@ import {
   writeCachedJsonFallback,
 } from '../utils/networkAdaptive';
 import { prewarmSiteMedia, pruneStaleWarmedMedia } from '../utils/mediaPreloader';
+import { ensureThumbBundleLoaded, hydrateThumbBundleFromIdb } from '../utils/thumbBundleCache';
 import type { BootstrapDeltaResponse, SyncMetaHashes } from '../utils/syncHash';
 
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
@@ -595,6 +596,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
         const effectiveMediaRev = mediaRev || syncRev;
+        void ensureThumbBundleLoaded(effectiveMediaRev, {
+          force: Boolean(prevMediaRev && mediaRev && mediaRev !== prevMediaRev),
+        });
         const withRev = (url: string | undefined): string | undefined => {
           if (!url || !effectiveMediaRev || !url.startsWith('/api/media/') || url.includes('v=')) {
             return url;
@@ -970,6 +974,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setSchemaPending(idbSnap.schemaPending);
           setIsCloudSynced(true);
           setIsBootstrapping(false);
+          hydrateThumbBundleFromIdb();
+          void ensureThumbBundleLoaded(idbSnap.mediaRev || idbSnap.syncRev);
           prewarmSiteMedia(idbSnap.state);
         } else if (!cancelled) {
           const cachedApi = await readCachedJsonFallback<{
@@ -1025,6 +1031,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } else {
+        hydrateThumbBundleFromIdb();
+        void ensureThumbBundleLoaded(cachedMediaRev || cachedRev);
         prewarmSiteMedia(stateRef.current);
       }
 
@@ -1062,10 +1070,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           remoteRev = typeof verBody?.rev === 'string' ? verBody.rev.trim() : '';
           remoteMediaRev = typeof verBody?.mediaRev === 'string' ? verBody.mediaRev.trim() : '';
           if (remoteMediaRev) {
-            if (cachedMediaRev && remoteMediaRev !== cachedMediaRev) {
+            const mediaChangedNow = Boolean(cachedMediaRev && remoteMediaRev !== cachedMediaRev);
+            if (mediaChangedNow) {
               pruneStaleWarmedMedia(remoteMediaRev);
             }
             lastMediaRevRef.current = remoteMediaRev;
+            void ensureThumbBundleLoaded(remoteMediaRev, { force: mediaChangedNow });
           }
           verAdmin = verBody?.currentAdmin ?? null;
           verRole = verBody?.currentRole ?? null;
@@ -1281,6 +1291,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           lastMediaRevRef.current = remoteMediaRev;
           if (mediaChanged) {
             pruneStaleWarmedMedia(remoteMediaRev);
+            void ensureThumbBundleLoaded(remoteMediaRev, { force: true });
           }
         }
         if (!remoteRev) return;
@@ -1352,6 +1363,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             if (parsed.mediaRev && parsed.mediaRev !== lastMediaRevRef.current) {
               pruneStaleWarmedMedia(parsed.mediaRev);
               lastMediaRevRef.current = parsed.mediaRev;
+              void ensureThumbBundleLoaded(parsed.mediaRev, { force: true });
             }
             if (parsed.rev) {
               lastSyncRevRef.current = parsed.rev;

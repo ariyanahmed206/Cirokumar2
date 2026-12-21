@@ -71,13 +71,8 @@ function collectMediaUrls(state: StoreState): string[] {
     for (const img of (item.images || []).slice(0, 2)) push(toMediaPreviewUrl(img, 'thumb'));
   }
 
-  // Tier 2: All visible member avatar thumbnails (small ~5KB WebP previews)
-  for (const m of state.members || []) {
-    if (m.photoVisible && m.photoUrl) {
-      push(toMediaPreviewUrl(m.photoUrl, 'thumb'));
-    }
-  }
-
+  // Note: All public member avatars are now fetched in ONE single CDN-cached
+  // /api/media/thumb-bundle request instead of 80+ individual N+1 downloads.
   return ordered;
 }
 

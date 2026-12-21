@@ -140,6 +140,7 @@ export async function clearAllClientDataCaches(): Promise<void> {
   try {
     if ('indexedDB' in window) {
       window.indexedDB.deleteDatabase(IDB_NAME);
+      window.indexedDB.deleteDatabase('cksb_thumb_bundle_db');
     }
   } catch {
     // ignore indexedDB errors

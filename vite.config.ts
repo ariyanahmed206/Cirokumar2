@@ -139,6 +139,7 @@ export default defineConfig(({ command }) => {
             {
               urlPattern: ({ url, sameOrigin }) => {
                 if (!sameOrigin) return false;
+                if (url.pathname === '/api/media/thumb-bundle') return false;
                 if (!/^\/api\/(?:media|id-card\/photo)\//i.test(url.pathname)) return false;
                 if (url.searchParams.get('priv') === '1' || url.searchParams.get('download') === '1') {
                   return false;
@@ -155,6 +156,7 @@ export default defineConfig(({ command }) => {
             {
               urlPattern: ({ url, sameOrigin }) => {
                 if (!sameOrigin) return false;
+                if (url.pathname === '/api/media/thumb-bundle') return false;
                 if (!url.pathname.startsWith('/api/media/')) return false;
                 if (url.searchParams.get('priv') === '1' || url.searchParams.get('download') === '1') {
                   return false;

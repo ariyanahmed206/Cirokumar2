@@ -367,9 +367,11 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                   </div>
 
                   <MemberAvatar
+                    memberId={member.id}
                     src={member.photoUrl}
                     photoVisible={member.photoVisible}
                     alt={member.name}
+                    priority
                     className="w-14 h-14 rounded-full border-2 border-white bg-white shrink-0 shadow-xs"
                   />
                 </div>

@@ -24,14 +24,21 @@ export function ResilientImage({
   const resolvedSrc = toMediaPreviewUrl(src, previewSize);
   const resolvedFallback = toMediaPreviewUrl(fallbackSrc, previewSize);
   const [activeSrc, setActiveSrc] = useState<string | undefined>(resolvedSrc || resolvedFallback);
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setActiveSrc(resolvedSrc || resolvedFallback);
+    setRetryAttempt(0);
     setFailed(false);
   }, [resolvedSrc, resolvedFallback]);
 
-  if (!activeSrc || failed) {
+  const effectiveSrc =
+    activeSrc && retryAttempt > 0 && activeSrc.startsWith('/api/media/')
+      ? `${activeSrc}${activeSrc.includes('?') ? '&' : '?'}rt=${retryAttempt}`
+      : activeSrc;
+
+  if (!effectiveSrc || failed) {
     return (
       <div
         role="img"
@@ -48,15 +55,21 @@ export function ResilientImage({
 
   return (
     <img
-      src={activeSrc}
+      src={effectiveSrc}
       alt={alt}
       loading={priority ? 'eager' : 'lazy'}
       decoding="async"
       fetchPriority={priority ? 'high' : undefined}
       referrerPolicy="no-referrer"
       onError={() => {
+        if (retryAttempt < 2 && activeSrc && activeSrc.startsWith('/api/media/')) {
+          const next = retryAttempt + 1;
+          window.setTimeout(() => setRetryAttempt(next), next === 1 ? 1000 : 2500);
+          return;
+        }
         if (resolvedFallback && activeSrc !== resolvedFallback) {
           setActiveSrc(resolvedFallback);
+          setRetryAttempt(0);
         } else {
           setFailed(true);
         }

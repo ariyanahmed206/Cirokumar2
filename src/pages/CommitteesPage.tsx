@@ -219,9 +219,12 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                     }`}
                   >
                     <MemberAvatar
+                      memberId={assignment.memberId}
+                      committeeId={isExternal ? committee.id : undefined}
                       src={displayPhoto}
                       photoVisible={Boolean(displayPhoto)}
                       alt={displayName}
+                      priority
                       className="w-14 h-14 rounded-lg border border-slate-200 bg-white shrink-0"
                     />
                     <div className="min-w-0 flex-1 space-y-0.5">

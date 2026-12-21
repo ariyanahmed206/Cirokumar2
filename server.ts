@@ -1144,11 +1144,16 @@ async function serveBinaryEntry(
   const cacheControl = entry.isHiddenMember
     ? 'private, no-store'
     : isImmutable
-      ? 'public, max-age=31536000, s-maxage=86400, immutable'
+      ? 'public, max-age=31536000, s-maxage=604800, immutable'
       : 'no-store, no-cache, must-revalidate, proxy-revalidate';
   if (!entry.isHiddenMember) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (isImmutable) {
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=604800, immutable');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=604800, immutable');
+      res.removeHeader('Vary');
+    }
   }
   if (entry.hash) {
     res.setHeader('X-CKSB-Media-Hash', entry.hash);
@@ -1180,8 +1185,15 @@ async function serveBinaryEntry(
     return true;
   }
   if (entry.externalUrl) {
+    let targetUrl = entry.externalUrl;
+    if (!wantsDownload && requestedSize !== 'full' && isAllowedGoogleImageHost(targetUrl)) {
+      const dim = VARIANT_SPEC[requestedSize].maxDim;
+      targetUrl = /=[^/]+$/.test(targetUrl)
+        ? targetUrl.replace(/=[^/]+$/, `=s${dim}-rw`)
+        : `${targetUrl}=s${dim}-rw`;
+    }
     res.setHeader('Cache-Control', cacheControl);
-    res.redirect(302, entry.externalUrl);
+    res.redirect(302, targetUrl);
     return true;
   }
   return false;
@@ -2739,6 +2751,697 @@ app.get('/api/live-events', (req, res) => {
   });
 });
 
+// --- Persistent Chunked Thumbnail Bundle Engine ---
+// Stores compact 160px WebP thumbnails in moderator_activities (entity_type: site_config_extra)
+// so cold Vercel serverless instances NEVER query 80+ full-resolution photo_url blobs individually.
+const THUMB_BUNDLE_META_ID = 'sys_thumb_bundle_v1_meta';
+const THUMB_BUNDLE_CHUNK_PREFIX = 'sys_thumb_bundle_v1_c';
+const THUMB_CHUNK_TARGET_CHARS = 70_000;
+const THUMB_AVATAR_MAX_DIM = 128;
+const THUMB_AVATAR_QUALITY = 58;
+const THUMB_LOGO_MAX_DIM = 112;
+const THUMB_LOGO_QUALITY = 68;
+
+interface ThumbBundleState {
+  loadedFromDb: boolean;
+  mediaRev: string;
+  logo?: string;
+  members: Record<string, string>;
+  extMembers: Record<string, string>;
+  complete: boolean;
+  totalMembers: number;
+  updatedAt: number;
+  lastDbCheckAt: number;
+}
+
+const thumbBundleState: ThumbBundleState = {
+  loadedFromDb: false,
+  mediaRev: '',
+  logo: undefined,
+  members: {},
+  extMembers: {},
+  complete: false,
+  totalMembers: 0,
+  updatedAt: 0,
+  lastDbCheckAt: 0,
+};
+
+let thumbBundleEncoded: ReturnType<typeof buildPrecomputedPayload> | null = null;
+let thumbBundleLoadPromise: Promise<void> | null = null;
+let thumbBundleBuildPromise: Promise<{ built: number; missing: number; complete: boolean }> | null = null;
+
+function rebuildThumbBundleEncoded() {
+  const builtMembers = Object.keys(thumbBundleState.members).length;
+  const payload = {
+    mediaRev: thumbBundleState.mediaRev || currentMediaRev,
+    ...(thumbBundleState.logo ? { logo: thumbBundleState.logo } : {}),
+    members: thumbBundleState.members,
+    extMembers: thumbBundleState.extMembers,
+    complete: thumbBundleState.complete,
+    totalMembers: thumbBundleState.totalMembers || builtMembers,
+    builtMembers,
+    updatedAt: thumbBundleState.updatedAt || Date.now(),
+  };
+  thumbBundleEncoded = buildPrecomputedPayload(payload);
+}
+
+function isAllowedGoogleImageHost(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'blogger.googleusercontent.com' ||
+      host.endsWith('.googleusercontent.com') ||
+      host.endsWith('.ggpht.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function toResizedGoogleImageUrl(urlStr: string, size = 160): string {
+  const trimmed = urlStr.trim();
+  if (!isAllowedGoogleImageHost(trimmed)) return trimmed;
+  // Google image URLs ending with "=..." accept "=s160-c-rw"; replace existing size suffix or append
+  if (/=[^/]+$/.test(trimmed)) {
+    return trimmed.replace(/=[^/]+$/, `=s${size}-c-rw`);
+  }
+  return `${trimmed}=s${size}-c-rw`;
+}
+
+async function makeCompactThumbDataUrl(
+  rawImageUrl: unknown,
+  mode: 'avatar' | 'logo' = 'avatar',
+): Promise<string | null> {
+  const val = typeof rawImageUrl === 'string' ? rawImageUrl.trim() : '';
+  if (!val) return null;
+
+  // Handle Google/Blogger CDN hosted images: fetch tiny =s160-c-rw once and pack as ~3KB WebP data URI
+  if (/^https:\/\//i.test(val)) {
+    if (isAllowedGoogleImageHost(val)) {
+      const sizedUrl = toResizedGoogleImageUrl(val, mode === 'logo' ? THUMB_LOGO_MAX_DIM : THUMB_AVATAR_MAX_DIM);
+      try {
+        const ac = new AbortController();
+        const tid = setTimeout(() => ac.abort(), 5000);
+        const resp = await fetch(sizedUrl, { signal: ac.signal, redirect: 'follow' });
+        clearTimeout(tid);
+        if (resp.ok) {
+          const arrBuf = await resp.arrayBuffer();
+          const inputBuf = Buffer.from(arrBuf);
+          if (inputBuf.length > 0 && inputBuf.length <= 2 * 1024 * 1024) {
+            const sharpImg = sharp(inputBuf).rotate();
+            const outBuf =
+              mode === 'logo'
+                ? await sharpImg
+                    .resize({
+                      width: THUMB_LOGO_MAX_DIM,
+                      height: THUMB_LOGO_MAX_DIM,
+                      fit: 'inside',
+                      withoutEnlargement: true,
+                    })
+                    .webp({ quality: THUMB_LOGO_QUALITY, effort: 2 })
+                    .toBuffer()
+                : await sharpImg
+                    .resize({
+                      width: THUMB_AVATAR_MAX_DIM,
+                      height: THUMB_AVATAR_MAX_DIM,
+                      fit: 'cover',
+                      position: 'attention',
+                      withoutEnlargement: true,
+                    })
+                    .webp({ quality: THUMB_AVATAR_QUALITY, effort: 2 })
+                    .toBuffer();
+            if (outBuf && outBuf.length > 0) {
+              return `data:image/webp;base64,${outBuf.toString('base64')}`;
+            }
+          }
+        }
+      } catch {
+        // Fallback to direct resized Google CDN URL (zero Vercel 302 hop!)
+      }
+      return sizedUrl;
+    }
+    // Other external HTTPS image URLs: store directly to eliminate serverless 302 redirect hop
+    return val;
+  }
+
+  if (val.startsWith('/')) {
+    return val;
+  }
+
+  const dataMatch = val.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!dataMatch) return null;
+  const mime = dataMatch[1].toLowerCase();
+  if (mime === 'image/svg+xml') {
+    return val.length <= 24_000 ? val : null;
+  }
+  try {
+    const inputBuf = Buffer.from(dataMatch[2], 'base64');
+    if (inputBuf.length === 0) return null;
+    const sharpImg = sharp(inputBuf).rotate();
+    const outBuf =
+      mode === 'logo'
+        ? await sharpImg
+            .resize({
+              width: THUMB_LOGO_MAX_DIM,
+              height: THUMB_LOGO_MAX_DIM,
+              fit: 'inside',
+              withoutEnlargement: true,
+            })
+            .webp({ quality: THUMB_LOGO_QUALITY, effort: 2 })
+            .toBuffer()
+        : await sharpImg
+            .resize({
+              width: THUMB_AVATAR_MAX_DIM,
+              height: THUMB_AVATAR_MAX_DIM,
+              fit: 'cover',
+              position: 'attention',
+              withoutEnlargement: true,
+            })
+            .webp({ quality: THUMB_AVATAR_QUALITY, effort: 2 })
+            .toBuffer();
+    if (!outBuf || outBuf.length === 0) return null;
+    // Keep smaller representation
+    if (outBuf.length >= inputBuf.length && inputBuf.length <= 6_000) {
+      return val;
+    }
+    return `data:image/webp;base64,${outBuf.toString('base64')}`;
+  } catch (err) {
+    console.warn('thumb-bundle resize failed:', (err as Error)?.message);
+    return null;
+  }
+}
+
+async function persistThumbBundleToDb(): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const chunks: Array<{ members: Record<string, string>; extMembers?: Record<string, string>; logo?: string }> = [];
+    let currentMembers: Record<string, string> = {};
+    let currentSize = 0;
+
+    for (const [id, dataUrl] of Object.entries(thumbBundleState.members)) {
+      const entrySize = id.length + dataUrl.length + 8;
+      if (currentSize > 0 && currentSize + entrySize > THUMB_CHUNK_TARGET_CHARS) {
+        chunks.push({ members: currentMembers });
+        currentMembers = {};
+        currentSize = 0;
+      }
+      currentMembers[id] = dataUrl;
+      currentSize += entrySize;
+    }
+    if (Object.keys(currentMembers).length > 0 || chunks.length === 0) {
+      chunks.push({ members: currentMembers });
+    }
+    // Attach logo & external committee member thumbs to chunk 0 (or split if large)
+    chunks[0].extMembers = thumbBundleState.extMembers;
+    if (thumbBundleState.logo) {
+      chunks[0].logo = thumbBundleState.logo;
+    }
+
+    const farFuture = new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString();
+    const rows = chunks.map((chunk, idx) => ({
+      id: `${THUMB_BUNDLE_CHUNK_PREFIX}${idx}`,
+      actor_username: 'system',
+      action: 'update',
+      entity_type: 'site_config_extra',
+      entity_id: `thumb_bundle_c${idx}`,
+      summary: 'Thumb Bundle Chunk',
+      after_data: chunk,
+      expires_at: farFuture,
+    }));
+
+    const memberCount = Object.keys(thumbBundleState.members).length;
+    const extCount = Object.keys(thumbBundleState.extMembers).length;
+    const metaRow = {
+      id: THUMB_BUNDLE_META_ID,
+      actor_username: 'system',
+      action: 'update',
+      entity_type: 'site_config_extra',
+      entity_id: 'thumb_bundle_meta',
+      summary: 'Thumb Bundle Meta',
+      after_data: {
+        version: 1,
+        mediaRev: thumbBundleState.mediaRev || currentMediaRev,
+        chunkCount: chunks.length,
+        memberCount,
+        extCount,
+        hasLogo: Boolean(thumbBundleState.logo),
+        complete: thumbBundleState.complete,
+        totalMembers: thumbBundleState.totalMembers || memberCount,
+        updatedAt: thumbBundleState.updatedAt || Date.now(),
+      },
+      expires_at: farFuture,
+    };
+
+    // Upsert chunks first (in parallel batches of 3 so Supabase never stalls), then meta
+    for (let i = 0; i < rows.length; i += 3) {
+      const slice = rows.slice(i, i + 3);
+      const { error } = await supabase.from('moderator_activities').upsert(slice);
+      if (error) {
+        console.warn('thumb-bundle chunk upsert failed:', error.message);
+        return false;
+      }
+    }
+    const { error: metaErr } = await supabase.from('moderator_activities').upsert(metaRow);
+    if (metaErr) {
+      console.warn('thumb-bundle meta upsert failed:', metaErr.message);
+      return false;
+    }
+
+    // Best-effort cleanup of stale higher chunk indices
+    const staleIds: string[] = [];
+    for (let j = chunks.length; j < chunks.length + 8; j += 1) {
+      staleIds.push(`${THUMB_BUNDLE_CHUNK_PREFIX}${j}`);
+    }
+    if (staleIds.length > 0) {
+      void supabase.from('moderator_activities').delete().in('id', staleIds);
+    }
+    return true;
+  } catch (err) {
+    console.warn('thumb-bundle persist failed:', (err as Error)?.message);
+    return false;
+  }
+}
+
+async function loadThumbBundleFromDb(force = false): Promise<void> {
+  if (!supabase) return;
+  const now = Date.now();
+  if (
+    !force &&
+    thumbBundleState.loadedFromDb &&
+    thumbBundleState.complete &&
+    thumbBundleState.mediaRev &&
+    now - thumbBundleState.lastDbCheckAt < (IS_SERVERLESS ? 15_000 : 120_000)
+  ) {
+    return;
+  }
+  if (thumbBundleLoadPromise && !force) return thumbBundleLoadPromise;
+
+  const p = (async () => {
+    try {
+      const { data: metaData, error: metaErr } = await supabase!
+        .from('moderator_activities')
+        .select('after_data')
+        .eq('id', THUMB_BUNDLE_META_ID)
+        .maybeSingle();
+
+      thumbBundleState.lastDbCheckAt = Date.now();
+      if (metaErr || !metaData?.after_data || typeof metaData.after_data !== 'object') {
+        thumbBundleState.loadedFromDb = true;
+        thumbBundleState.mediaRev = thumbBundleState.mediaRev || currentMediaRev;
+        thumbBundleState.complete = false;
+        if (!thumbBundleEncoded) rebuildThumbBundleEncoded();
+        return;
+      }
+
+      const meta = metaData.after_data as {
+        mediaRev?: string;
+        chunkCount?: number;
+        complete?: boolean;
+        totalMembers?: number;
+        updatedAt?: number;
+      };
+      const dbUpdatedAt = Number(meta.updatedAt) || 0;
+      const chunkCount = Math.max(0, Math.min(30, Number(meta.chunkCount) || 0));
+
+      // Skip refetching chunks if memory already has this exact DB snapshot
+      if (
+        !force &&
+        thumbBundleState.loadedFromDb &&
+        thumbBundleState.updatedAt > 0 &&
+        thumbBundleState.updatedAt === dbUpdatedAt &&
+        thumbBundleState.complete === Boolean(meta.complete) &&
+        thumbBundleEncoded
+      ) {
+        return;
+      }
+
+      const nextMembers: Record<string, string> = {};
+      const nextExtMembers: Record<string, string> = {};
+      let nextLogo: string | undefined;
+
+      if (chunkCount > 0) {
+        const chunkIds = Array.from({ length: chunkCount }, (_, i) => `${THUMB_BUNDLE_CHUNK_PREFIX}${i}`);
+        const { data: chunkRows, error: chunkErr } = await supabase!
+          .from('moderator_activities')
+          .select('id, after_data')
+          .in('id', chunkIds);
+        if (chunkErr) {
+          console.warn('thumb-bundle chunk read failed:', chunkErr.message);
+          return;
+        }
+        for (const row of chunkRows || []) {
+          const payload = row?.after_data as {
+            members?: Record<string, unknown>;
+            extMembers?: Record<string, unknown>;
+            logo?: unknown;
+          } | null;
+          if (!payload || typeof payload !== 'object') continue;
+          if (payload.members && typeof payload.members === 'object') {
+            for (const [k, v] of Object.entries(payload.members)) {
+              if (typeof v === 'string' && (v.startsWith('data:image/') || v.startsWith('https://') || v.startsWith('/'))) {
+                nextMembers[k] = v;
+              }
+            }
+          }
+          if (payload.extMembers && typeof payload.extMembers === 'object') {
+            for (const [k, v] of Object.entries(payload.extMembers)) {
+              if (typeof v === 'string' && (v.startsWith('data:image/') || v.startsWith('https://') || v.startsWith('/'))) {
+                nextExtMembers[k] = v;
+              }
+            }
+          }
+          if (typeof payload.logo === 'string' && (payload.logo.startsWith('data:image/') || payload.logo.startsWith('https://') || payload.logo.startsWith('/'))) {
+            nextLogo = payload.logo;
+          }
+        }
+      }
+
+      thumbBundleState.loadedFromDb = true;
+      thumbBundleState.mediaRev =
+        typeof meta.mediaRev === 'string' && meta.mediaRev.trim() ? meta.mediaRev.trim() : currentMediaRev;
+      thumbBundleState.members = nextMembers;
+      thumbBundleState.extMembers = nextExtMembers;
+      thumbBundleState.logo = nextLogo;
+      thumbBundleState.complete = Boolean(meta.complete);
+      thumbBundleState.totalMembers = Number(meta.totalMembers) || Object.keys(nextMembers).length;
+      thumbBundleState.updatedAt = dbUpdatedAt || Date.now();
+      rebuildThumbBundleEncoded();
+    } catch (err) {
+      console.warn('thumb-bundle load failed:', (err as Error)?.message);
+    } finally {
+      thumbBundleLoadPromise = null;
+    }
+  })();
+
+  thumbBundleLoadPromise = p;
+  return p;
+}
+
+async function buildMissingThumbsStep(
+  maxBatch = 6,
+  forceRebuild = false,
+): Promise<{ built: number; missing: number; complete: boolean }> {
+  if (!supabase) return { built: 0, missing: 0, complete: false };
+  if (thumbBundleBuildPromise) return thumbBundleBuildPromise;
+
+  const p = (async () => {
+    let built = 0;
+    let missing = 0;
+    try {
+      await loadThumbBundleFromDb(forceRebuild);
+      if (forceRebuild) {
+        thumbBundleState.members = {};
+        thumbBundleState.extMembers = {};
+        thumbBundleState.logo = undefined;
+        thumbBundleState.complete = false;
+      }
+
+      // Fast metadata-only query for public members with photos
+      const [membersMetaRes, settingsRes, commRes] = await Promise.all([
+        supabase!
+          .from('members')
+          .select('id, photo_visible')
+          .not('photo_url', 'is', null)
+          .neq('photo_url', '')
+          .limit(2000),
+        !thumbBundleState.logo
+          ? supabase!.from('site_settings').select('logo_url').eq('id', 1).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        supabase!.from('committees').select('id, assignments').limit(200),
+      ]);
+
+      const validPublicIds = new Set<string>();
+      for (const r of membersMetaRes.data || []) {
+        if (r && r.photo_visible) {
+          validPublicIds.add(String(r.id));
+        }
+      }
+
+      // Prune deleted or hidden members immediately (privacy guarantee)
+      let pruned = false;
+      for (const id of Object.keys(thumbBundleState.members)) {
+        if (!validPublicIds.has(id)) {
+          delete thumbBundleState.members[id];
+          pruned = true;
+        }
+      }
+
+      // Build logo if missing
+      if (!thumbBundleState.logo && settingsRes.data?.logo_url) {
+        const logoThumb = await makeCompactThumbDataUrl(settingsRes.data.logo_url, 'logo');
+        if (logoThumb) {
+          thumbBundleState.logo = logoThumb;
+          built += 1;
+        }
+      }
+
+      // Build external committee member thumbs if present
+      if (Array.isArray(commRes.data)) {
+        const validExtKeys = new Set<string>();
+        for (const com of commRes.data) {
+          const cid = String(com.id || '');
+          if (!cid || !Array.isArray(com.assignments)) continue;
+          for (const a of com.assignments) {
+            if (!a || !a.isExternal || !a.memberId) continue;
+            const rawPhoto = typeof a.photoUrl === 'string' ? a.photoUrl.trim() : '';
+            if (!rawPhoto) continue;
+            const extKey = `${cid}:${String(a.memberId)}`;
+            validExtKeys.add(extKey);
+            if (!thumbBundleState.extMembers[extKey]) {
+              const t = await makeCompactThumbDataUrl(rawPhoto, 'avatar');
+              if (t) {
+                thumbBundleState.extMembers[extKey] = t;
+                built += 1;
+              }
+            }
+          }
+        }
+        for (const key of Object.keys(thumbBundleState.extMembers)) {
+          if (!validExtKeys.has(key)) {
+            delete thumbBundleState.extMembers[key];
+            pruned = true;
+          }
+        }
+      }
+
+      const missingIds = Array.from(validPublicIds).filter((id) => !thumbBundleState.members[id]);
+      const batchIds = missingIds.slice(0, Math.max(1, maxBatch));
+
+      // Fetch photo_url in safe sub-batches of 4 (parallel-friendly & avoids 8s statement_timeout)
+      const nonBundleableIds = new Set<string>();
+      for (let i = 0; i < batchIds.length; i += 4) {
+        const slice = batchIds.slice(i, i + 4);
+        const batchRes = await supabase!
+          .from('members')
+          .select('id, photo_url, photo_visible')
+          .in('id', slice);
+        const rows = !batchRes.error && Array.isArray(batchRes.data) ? batchRes.data : [];
+        if (batchRes.error) {
+          // Retry one by one
+          for (const singleId of slice) {
+            const single = await supabase!
+              .from('members')
+              .select('id, photo_url, photo_visible')
+              .eq('id', singleId)
+              .maybeSingle();
+            if (single.data) rows.push(single.data);
+          }
+        }
+        for (const row of rows) {
+          const mid = String(row.id);
+          if (!row.photo_visible || !row.photo_url) {
+            nonBundleableIds.add(mid);
+            continue;
+          }
+          const cachedBin = parseAndCacheRawMedia(`member:${mid}`, row.photo_url, {
+            isHiddenMember: false,
+          });
+          const thumbUrl = await makeCompactThumbDataUrl(row.photo_url, 'avatar');
+          if (!thumbUrl) {
+            if (cachedBin?.externalUrl || typeof row.photo_url === 'string') {
+              nonBundleableIds.add(mid);
+            }
+            continue;
+          }
+          thumbBundleState.members[mid] = thumbUrl;
+          built += 1;
+        }
+      }
+
+      for (const skippedId of nonBundleableIds) {
+        validPublicIds.delete(skippedId);
+      }
+
+      missing = Array.from(validPublicIds).filter((id) => !thumbBundleState.members[id]).length;
+      const isNowComplete = missing === 0;
+      thumbBundleState.totalMembers = validPublicIds.size;
+      thumbBundleState.complete = isNowComplete;
+      thumbBundleState.mediaRev = currentMediaRev;
+      if (built > 0 || pruned || isNowComplete) {
+        thumbBundleState.updatedAt = Date.now();
+        rebuildThumbBundleEncoded();
+        await persistThumbBundleToDb();
+      } else if (!thumbBundleEncoded) {
+        rebuildThumbBundleEncoded();
+      }
+
+      return { built, missing, complete: isNowComplete };
+    } catch (err) {
+      console.warn('thumb-bundle build step failed:', (err as Error)?.message);
+      return { built, missing, complete: thumbBundleState.complete };
+    } finally {
+      thumbBundleBuildPromise = null;
+    }
+  })();
+
+  thumbBundleBuildPromise = p;
+  return p;
+}
+
+async function updateThumbBundleForMember(
+  memberId: string,
+  rawPhotoUrl: unknown,
+  photoVisible: boolean,
+): Promise<void> {
+  if (!supabase || !memberId) return;
+  try {
+    await loadThumbBundleFromDb();
+    if (!photoVisible || !rawPhotoUrl) {
+      if (thumbBundleState.members[memberId]) {
+        delete thumbBundleState.members[memberId];
+        thumbBundleState.mediaRev = currentMediaRev;
+        thumbBundleState.updatedAt = Date.now();
+        thumbBundleState.totalMembers = Object.keys(thumbBundleState.members).length;
+        rebuildThumbBundleEncoded();
+        await persistThumbBundleToDb();
+      }
+      return;
+    }
+    const thumb = await makeCompactThumbDataUrl(rawPhotoUrl, 'avatar');
+    if (thumb) {
+      thumbBundleState.members[memberId] = thumb;
+      thumbBundleState.mediaRev = currentMediaRev;
+      thumbBundleState.updatedAt = Date.now();
+      thumbBundleState.totalMembers = Math.max(
+        thumbBundleState.totalMembers,
+        Object.keys(thumbBundleState.members).length,
+      );
+      rebuildThumbBundleEncoded();
+      await persistThumbBundleToDb();
+    }
+  } catch (err) {
+    console.warn('updateThumbBundleForMember failed:', (err as Error)?.message);
+  }
+}
+
+async function updateThumbBundleForExtMember(
+  committeeId: string,
+  memberId: string,
+  rawPhotoUrl: unknown,
+): Promise<void> {
+  if (!supabase || !committeeId || !memberId) return;
+  try {
+    await loadThumbBundleFromDb();
+    const key = `${committeeId}:${memberId}`;
+    if (!rawPhotoUrl) {
+      if (thumbBundleState.extMembers[key]) {
+        delete thumbBundleState.extMembers[key];
+        thumbBundleState.mediaRev = currentMediaRev;
+        thumbBundleState.updatedAt = Date.now();
+        rebuildThumbBundleEncoded();
+        await persistThumbBundleToDb();
+      }
+      return;
+    }
+    const thumb = await makeCompactThumbDataUrl(rawPhotoUrl, 'avatar');
+    if (thumb) {
+      thumbBundleState.extMembers[key] = thumb;
+      thumbBundleState.mediaRev = currentMediaRev;
+      thumbBundleState.updatedAt = Date.now();
+      rebuildThumbBundleEncoded();
+      await persistThumbBundleToDb();
+    }
+  } catch (err) {
+    console.warn('updateThumbBundleForExtMember failed:', (err as Error)?.message);
+  }
+}
+
+async function updateThumbBundleForLogo(rawLogoUrl: unknown): Promise<void> {
+  if (!supabase) return;
+  try {
+    await loadThumbBundleFromDb();
+    if (!rawLogoUrl) {
+      thumbBundleState.logo = undefined;
+    } else {
+      const thumb = await makeCompactThumbDataUrl(rawLogoUrl, 'logo');
+      if (thumb) thumbBundleState.logo = thumb;
+    }
+    thumbBundleState.mediaRev = currentMediaRev;
+    thumbBundleState.updatedAt = Date.now();
+    rebuildThumbBundleEncoded();
+    await persistThumbBundleToDb();
+  } catch (err) {
+    console.warn('updateThumbBundleForLogo failed:', (err as Error)?.message);
+  }
+}
+
+// Single CDN-cached thumbnail bundle endpoint — returns ALL public member avatars + logo in ONE request
+app.get('/api/media/thumb-bundle', requireSupabase, async (req, res) => {
+  const requestedRev = typeof req.query.r === 'string' ? req.query.r.trim() : '';
+  const shouldForceReload =
+    !thumbBundleState.loadedFromDb ||
+    (Boolean(requestedRev) && Boolean(thumbBundleState.mediaRev) && requestedRev !== thumbBundleState.mediaRev);
+
+  await loadThumbBundleFromDb(shouldForceReload);
+
+  // If bundle is still incomplete, kick off one small incremental background batch
+  if (!thumbBundleState.complete && !thumbBundleBuildPromise) {
+    void buildMissingThumbsStep(12).catch(() => undefined);
+  }
+
+  if (!thumbBundleEncoded) {
+    rebuildThumbBundleEncoded();
+  }
+
+  const isImmutable = thumbBundleState.complete && Boolean(requestedRev);
+  const cacheControl = isImmutable
+    ? 'public, max-age=31536000, s-maxage=604800, immutable'
+    : 'no-store, no-cache, must-revalidate, proxy-revalidate';
+
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  if (isImmutable) {
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=604800, immutable');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=604800, immutable');
+  }
+  sendCompressedJson(
+    req,
+    res,
+    null,
+    cacheControl,
+    thumbBundleEncoded!,
+    'Accept-Encoding',
+  );
+});
+
+// Staff/Admin endpoint to step-build or fully rebuild the persistent thumbnail bundle
+app.post('/api/admin/warm-thumb-bundle', requireSupabase, requireStaff, async (req, res) => {
+  const maxBatch = Math.max(1, Math.min(20, Number(req.body?.batchSize) || 10));
+  const forceRebuild = Boolean(req.body?.forceRebuild);
+  const result = await buildMissingThumbsStep(maxBatch, forceRebuild);
+  res.json({
+    ok: true,
+    ...result,
+    totalMembers: thumbBundleState.totalMembers,
+    builtMembers: Object.keys(thumbBundleState.members).length,
+    extCount: Object.keys(thumbBundleState.extMembers).length,
+    hasLogo: Boolean(thumbBundleState.logo),
+    mediaRev: thumbBundleState.mediaRev || currentMediaRev,
+  });
+});
+
 // Async deferred media manifest (returns hashed /api/media/... URLs & pre-warms RAM binary cache)
 app.get('/api/media-manifest', async (req, res) => {
   if (!supabase) {
@@ -3340,6 +4043,9 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     }
 
     invalidateBootstrapCache({ mediaChanged: Boolean(photoUrl) });
+    if (photoUrl && photoVisible) {
+      await updateThumbBundleForMember(id, photoUrl, true);
+    }
     res.status(201).json({
       member: mapMemberRow(
         data,
@@ -3534,9 +4240,13 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   }
 
   const extras = await loadSiteExtras();
+  const memberMediaChanged = 'photo_url' in updates || 'photo_visible' in updates;
   invalidateBootstrapCache({
-    mediaChanged: 'photo_url' in updates || 'photo_visible' in updates,
+    mediaChanged: memberMediaChanged,
   });
+  if (memberMediaChanged) {
+    await updateThumbBundleForMember(id, data.photo_url, Boolean(data.photo_visible));
+  }
   res.json({
     member: mapMemberRow(
       data,
@@ -3586,6 +4296,7 @@ app.delete('/api/members/:id', requireSupabase, requireStaff, async (req, res) =
   }
 
   invalidateBootstrapCache();
+  await updateThumbBundleForMember(id, null, false);
   res.json({ ok: true });
 });
 
@@ -4509,6 +5220,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     });
 
     invalidateBootstrapCache();
+    await updateThumbBundleForExtMember(committeeId, memberId, nextPhotoUrl);
     res.json({ assignments: clientNext, memberId });
     return;
   }
@@ -4958,9 +5670,13 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
     }
   }
 
+  const settingsMediaChanged = 'logo_url' in updates || 'hero_images' in updates;
   invalidateBootstrapCache({
-    mediaChanged: 'logo_url' in updates || 'hero_images' in updates,
+    mediaChanged: settingsMediaChanged,
   });
+  if ('logo_url' in updates) {
+    await updateThumbBundleForLogo(updates.logo_url);
+  }
   const finalHeroes = Array.isArray(updates.hero_images)
     ? updates.hero_images
     : existingHeroes;
