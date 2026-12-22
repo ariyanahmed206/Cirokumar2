@@ -55,6 +55,7 @@ interface StorageStatsResponse {
   retentionDays: number;
   categories: StorageCategoryStat[];
   cleanupOptions: StorageCleanupOption[];
+  dbProvider?: 'd1' | 'supabase' | 'none';
   generatedAt: string;
   partialWarning?: string;
   stale?: boolean;
@@ -284,7 +285,9 @@ export function AdminStoragePanel() {
                 ডাটাবেজ স্টোরেজ ও ক্লিনআপ
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-                Supabase ফ্রি প্ল্যানের ৫০০ MB সীমার বিপরীতে কোন অংশে কতটুকু জায়গা ব্যবহার হচ্ছে তা দেখুন এবং পুরোনো অপ্রয়োজনীয় ডেটা নিরাপদে খালি করুন।
+                {stats?.dbProvider === 'd1'
+                  ? 'Cloudflare D1 ফ্রি প্ল্যানের ৫ GB সীমার বিপরীতে কোন অংশে কতটুকু জায়গা ব্যবহার হচ্ছে তা দেখুন এবং পুরোনো অপ্রয়োজনীয় ডেটা নিরাপদে খালি করুন।'
+                  : 'Supabase ফ্রি প্ল্যানের ৫০০ MB সীমার বিপরীতে কোন অংশে কতটুকু জায়গা ব্যবহার হচ্ছে তা দেখুন এবং পুরোনো অপ্রয়োজনীয় ডেটা নিরাপদে খালি করুন।'}
               </p>
             </div>
           </div>
@@ -346,7 +349,8 @@ export function AdminStoragePanel() {
                   {formatBytesBn(stats.remainingBytes)}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  মোট বরাদ্দ: {formatBytesBn(stats.limitBytes)} (৫০০ MB)
+                  মোট বরাদ্দ: {formatBytesBn(stats.limitBytes)} (
+                  {stats.dbProvider === 'd1' ? '৫ GB' : '৫০০ MB'})
                 </p>
               </div>
 
@@ -365,7 +369,8 @@ export function AdminStoragePanel() {
               <div className="flex items-center justify-between text-xs text-slate-600 font-medium">
                 <span>ডিস্ক ব্যবহারের অগ্রগতি</span>
                 <span>
-                  {formatBytesBn(stats.estimatedUsedBytes)} / ৫০০ MB
+                  {formatBytesBn(stats.estimatedUsedBytes)} /{' '}
+                  {stats.dbProvider === 'd1' ? '৫ GB' : '৫০০ MB'}
                 </span>
               </div>
               <div className="w-full h-3.5 rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
@@ -375,7 +380,9 @@ export function AdminStoragePanel() {
                 />
               </div>
               <p className="text-[11px] text-slate-500">
-                বি.দ্র.: এটি অ্যাপের সঞ্চিত ডেটার ওজন ভিত্তিক নির্ভরযোগ্য হিসাব। Supabase Dashboard → Project Settings → Usage থেকে সরাসরি সার্ভারের ডিস্ক ব্যবহারও যাচাই করতে পারবেন।
+                {stats.dbProvider === 'd1'
+                  ? 'বি.দ্র.: এটি অ্যাপের সঞ্চিত ডেটার ওজন ভিত্তিক নির্ভরযোগ্য হিসাব। Cloudflare Dashboard → Workers & Pages → D1 থেকেও সরাসরি ব্যবহার যাচাই করতে পারবেন।'
+                  : 'বি.দ্র.: এটি অ্যাপের সঞ্চিত ডেটার ওজন ভিত্তিক নির্ভরযোগ্য হিসাব। Supabase Dashboard → Project Settings → Usage থেকে সরাসরি সার্ভারের ডিস্ক ব্যবহারও যাচাই করতে পারবেন।'}
               </p>
             </div>
           </div>

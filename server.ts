@@ -6,6 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createD1SupabaseAdapter } from './d1Adapter.ts';
 import * as webPush from 'web-push';
 import nodemailer from 'nodemailer';
 import sharp from 'sharp';
@@ -32,13 +33,25 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const CLOUDFLARE_ACCOUNT_ID = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+const CLOUDFLARE_D1_DATABASE_ID = (process.env.CLOUDFLARE_D1_DATABASE_ID || '').trim();
+const CLOUDFLARE_API_TOKEN = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
+const HAS_CLOUDFLARE_D1 = Boolean(
+  CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_D1_DATABASE_ID && CLOUDFLARE_API_TOKEN,
+);
+const DB_PROVIDER: 'd1' | 'supabase' | 'none' = HAS_CLOUDFLARE_D1
+  ? 'd1'
+  : SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
+    ? 'supabase'
+    : 'none';
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
 // Keep session tokens valid across Vercel serverless cold starts/instances
+const SESSION_SEED = SUPABASE_SERVICE_ROLE_KEY || CLOUDFLARE_API_TOKEN;
 const SESSION_SECRET =
   (process.env.SESSION_SECRET || '').trim() ||
-  (SUPABASE_SERVICE_ROLE_KEY
+  (SESSION_SEED
     ? crypto
-        .createHmac('sha256', SUPABASE_SERVICE_ROLE_KEY)
+        .createHmac('sha256', SESSION_SEED)
         .update('cksb-admin-session-v1')
         .digest('hex')
     : crypto.randomBytes(32).toString('hex'));
@@ -46,11 +59,24 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 const SESSION_COOKIE_NAME = 'cksb_admin_session';
 
 const supabase: SupabaseClient | null =
-  SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
-    ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-        auth: { persistSession: false, autoRefreshToken: false },
+  DB_PROVIDER === 'd1'
+    ? createD1SupabaseAdapter({
+        accountId: CLOUDFLARE_ACCOUNT_ID,
+        databaseId: CLOUDFLARE_D1_DATABASE_ID,
+        apiToken: CLOUDFLARE_API_TOKEN,
+        timeoutMs: 15_000,
       })
-    : null;
+    : DB_PROVIDER === 'supabase'
+      ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        })
+      : null;
+
+if (DB_PROVIDER === 'd1') {
+  console.log('Database provider: Cloudflare D1');
+} else if (DB_PROVIDER === 'supabase') {
+  console.log('Database provider: Supabase');
+}
 
 // --- Security Helpers ---
 
@@ -651,7 +677,7 @@ function sanitizeActivitySnapshot(val: any): any {
 
 function requireSupabase(_req: Request, res: Response, next: NextFunction) {
   if (!supabase) {
-    res.status(503).json({ configured: false, error: 'Supabase সংযুক্ত করা হয়নি' });
+    res.status(503).json({ configured: false, error: 'ডাটাবেজ (Cloudflare D1 / Supabase) সংযুক্ত করা হয়নি' });
     return;
   }
   next();
@@ -2588,7 +2614,9 @@ async function fetchFreshBootstrapPayload(options: {
             configured: true,
             authError: true,
             error:
-              'Supabase API key সঠিক নয় অথবা নতুন প্রজেক্টের সাথে মিলছে না। SUPABASE_URL ও SUPABASE_SERVICE_ROLE_KEY আবার যাচাই করুন।',
+              DB_PROVIDER === 'd1'
+                ? 'Cloudflare D1 API টোকেন বা Database ID সঠিক নয়। CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID ও CLOUDFLARE_API_TOKEN আবার যাচাই করুন।'
+                : 'Supabase API key সঠিক নয় অথবা নতুন প্রজেক্টের সাথে মিলছে না। SUPABASE_URL ও SUPABASE_SERVICE_ROLE_KEY আবার যাচাই করুন।',
           },
         };
       }
@@ -6712,7 +6740,9 @@ app.post('/api/admin/activities/:id/restore', requireSupabase, requireSuperAdmin
 });
 
 // Database Storage Usage Stats & Safe Cleanup (Super Admin ONLY)
-const SUPABASE_FREE_LIMIT_BYTES = 500 * 1024 * 1024;
+const DB_FREE_LIMIT_BYTES =
+  DB_PROVIDER === 'd1' ? 5 * 1024 * 1024 * 1024 : 500 * 1024 * 1024;
+const SUPABASE_FREE_LIMIT_BYTES = DB_FREE_LIMIT_BYTES;
 const SYSTEM_NON_UNDO_ENTITY_TYPES = new Set([
   'site_config_extra',
   'site_views_store',
@@ -7295,6 +7325,7 @@ app.get('/api/admin/storage-stats', requireSupabase, requireSuperAdmin, async (r
         : undefined;
 
     const body: Record<string, any> = {
+      dbProvider: DB_PROVIDER,
       limitBytes: SUPABASE_FREE_LIMIT_BYTES,
       rawBytes: totalRawBytes,
       estimatedUsedBytes,
