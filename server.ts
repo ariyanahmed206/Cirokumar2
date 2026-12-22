@@ -30,7 +30,7 @@ import {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
 // Keep session tokens valid across Vercel serverless cold starts/instances
@@ -527,6 +527,21 @@ function isTransientUpstreamError(err: { code?: string; message?: string } | nul
     msg.includes('connection terminated') ||
     msg.includes('service unavailable') ||
     msg.includes('bad gateway')
+  );
+}
+
+function isInvalidApiKeyError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === 'UNAUTHORIZED_INVALID_API_KEY' ||
+    code === 'UNAUTHORIZED_MISSING_API_KEY' ||
+    code === '401' ||
+    msg.includes('invalid api key') ||
+    msg.includes('unauthorized_invalid_api_key') ||
+    msg.includes('invalid jwt') ||
+    msg.includes('no api key found')
   );
 }
 
@@ -2563,6 +2578,19 @@ async function fetchFreshBootstrapPayload(options: {
     if (firstCoreError) {
       if (isTransientUpstreamError(firstCoreError)) {
         return returnStaleOrTransient(firstCoreError);
+      }
+      if (isInvalidApiKeyError(firstCoreError)) {
+        console.error('Supabase bootstrap auth error:', summarizeUpstreamError(firstCoreError));
+        return {
+          kind: 'error',
+          status: 503,
+          body: {
+            configured: true,
+            authError: true,
+            error:
+              'Supabase API key সঠিক নয় অথবা নতুন প্রজেক্টের সাথে মিলছে না। SUPABASE_URL ও SUPABASE_SERVICE_ROLE_KEY আবার যাচাই করুন।',
+          },
+        };
       }
       console.error('Supabase bootstrap error:', firstCoreError.code, firstCoreError.message);
       return { kind: 'error', status: 200, body: { configured: false, schemaPending: true } };
@@ -6722,20 +6750,49 @@ const VALID_CLEANUP_TARGETS = new Set<StorageCleanupTarget>([
   'resolved_edit_requests',
 ]);
 
+interface FetchAllTableOptions {
+  pageSize?: number;
+  timeoutMs?: number;
+  softFail?: boolean;
+  onError?: (err: any) => void;
+}
+
+const STORAGE_STATS_CACHE_TTL_MS = 90_000;
+const storageStatsCacheByDays = new Map<number, { data: Record<string, any>; ts: number }>();
+const storageStatsInFlight = new Map<number, Promise<{ status: number; body: Record<string, any> }>>();
+
+function invalidateStorageStatsCache(): void {
+  storageStatsCacheByDays.clear();
+}
+
 async function fetchAllTableRowsSafe(
   table: string,
   selectCols = '*',
   maxPages = 15,
+  options?: FetchAllTableOptions,
 ): Promise<Record<string, any>[]> {
   if (!supabase) return [];
-  const pageSize = 1000;
+  const pageSize = Math.max(10, Math.min(1000, options?.pageSize ?? 500));
+  const timeoutMs = Math.max(3000, Math.min(30_000, options?.timeoutMs ?? 12_000));
   const collected: Record<string, any>[] = [];
   for (let page = 0; page < maxPages; page++) {
     const from = page * pageSize;
     const to = from + pageSize - 1;
-    const { data, error } = await supabase.from(table).select(selectCols).range(from, to);
+    const result = await withQueryTimeout(
+      supabase.from(table).select(selectCols).range(from, to),
+      timeoutMs,
+      {
+        data: null,
+        error: { code: 'TIMEOUT', message: 'upstream request timeout' },
+      } as any,
+    );
+    const { data, error } = (result || {}) as { data: any; error: any };
     if (error) {
-      if (isMissingSchemaError(error)) return [];
+      if (isMissingSchemaError(error)) return collected;
+      if (options?.softFail) {
+        options.onError?.(error);
+        return collected;
+      }
       throw error;
     }
     const batch = (data || []) as Record<string, any>[];
@@ -6797,53 +6854,117 @@ async function deleteTableIdsInBatches(table: string, ids: string[]): Promise<nu
 }
 
 app.get('/api/admin/storage-stats', requireSupabase, requireSuperAdmin, async (req, res) => {
-  try {
-    const rawDays = Number(req.query.days);
-    const retentionDays = Number.isFinite(rawDays)
-      ? Math.min(365, Math.max(7, Math.floor(rawDays)))
-      : 30;
-    const nowMs = Date.now();
-    const cutoffMs = nowMs - retentionDays * 86_400_000;
+  const rawDays = Number(req.query.days);
+  const retentionDays = Number.isFinite(rawDays)
+    ? Math.min(365, Math.max(7, Math.floor(rawDays)))
+    : 30;
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    const [
-      members,
-      events,
-      notices,
-      news,
-      committees,
-      committeeMembers,
-      notifications,
-      payments,
-      contactMessages,
-      siteSettings,
-      admins,
-      polls,
-      pollVotes,
-      editRequestsTable,
-      pushSubsTable,
-      liveThreadsTable,
-      liveMsgsTable,
-      modActivities,
-    ] = await Promise.all([
-      fetchAllTableRowsSafe('members'),
-      fetchAllTableRowsSafe('events'),
-      fetchAllTableRowsSafe('notices'),
-      fetchAllTableRowsSafe('news'),
-      fetchAllTableRowsSafe('committees'),
-      fetchAllTableRowsSafe('committee_members'),
-      fetchAllTableRowsSafe('notifications'),
-      fetchAllTableRowsSafe('payments'),
-      fetchAllTableRowsSafe('contact_messages'),
-      fetchAllTableRowsSafe('site_settings'),
-      fetchAllTableRowsSafe('admins', 'id,username,role,created_at'),
-      fetchAllTableRowsSafe('polls'),
-      fetchAllTableRowsSafe('poll_votes'),
-      fetchAllTableRowsSafe('member_edit_requests'),
-      fetchAllTableRowsSafe('push_subscriptions'),
-      fetchAllTableRowsSafe('live_chat_threads'),
-      fetchAllTableRowsSafe('live_chat_messages'),
-      fetchAllTableRowsSafe('moderator_activities'),
-    ]);
+  const cached = storageStatsCacheByDays.get(retentionDays);
+  if (!forceRefresh && cached && Date.now() - cached.ts < STORAGE_STATS_CACHE_TTL_MS) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(cached.data);
+    return;
+  }
+
+  let pending = storageStatsInFlight.get(retentionDays);
+  if (!pending) {
+    pending = (async (): Promise<{ status: number; body: Record<string, any> }> => {
+      try {
+        const nowMs = Date.now();
+        const cutoffMs = nowMs - retentionDays * 86_400_000;
+        const failedTables: string[] = [];
+        const makeOpts = (tableLabel: string, pageSize: number, timeoutMs = 12_000): FetchAllTableOptions => ({
+          pageSize,
+          timeoutMs,
+          softFail: true,
+          onError: (err: any) => {
+            failedTables.push(tableLabel);
+            console.warn(`Storage stats table skipped (${tableLabel}): ${summarizeUpstreamError(err)}`);
+          },
+        });
+
+        // Wave 1: lightweight metadata & config tables
+        const [
+          committees,
+          committeeMembers,
+          notifications,
+          payments,
+          contactMessages,
+          admins,
+        ] = await Promise.all([
+          fetchAllTableRowsSafe('committees', '*', 5, makeOpts('committees', 50)),
+          fetchAllTableRowsSafe('committee_members', '*', 10, makeOpts('committee_members', 500)),
+          fetchAllTableRowsSafe('notifications', '*', 10, makeOpts('notifications', 500)),
+          fetchAllTableRowsSafe('payments', '*', 5, makeOpts('payments', 500)),
+          fetchAllTableRowsSafe('contact_messages', '*', 5, makeOpts('contact_messages', 500)),
+          fetchAllTableRowsSafe('admins', 'id,username,role,created_at', 3, makeOpts('admins', 200)),
+        ]);
+
+        // Wave 2: settings, polls, edit requests, push, live chat
+        const [
+          siteSettings,
+          polls,
+          pollVotes,
+          editRequestsTable,
+          pushSubsTable,
+          liveThreadsTable,
+          liveMsgsTable,
+        ] = await Promise.all([
+          fetchAllTableRowsSafe('site_settings', '*', 5, makeOpts('site_settings', 20, 14_000)),
+          fetchAllTableRowsSafe('polls', '*', 5, makeOpts('polls', 200)),
+          fetchAllTableRowsSafe('poll_votes', '*', 10, makeOpts('poll_votes', 500)),
+          fetchAllTableRowsSafe('member_edit_requests', '*', 10, makeOpts('member_edit_requests', 500)),
+          fetchAllTableRowsSafe('push_subscriptions', '*', 10, makeOpts('push_subscriptions', 500)),
+          fetchAllTableRowsSafe('live_chat_threads', '*', 10, makeOpts('live_chat_threads', 500)),
+          fetchAllTableRowsSafe('live_chat_messages', '*', 10, makeOpts('live_chat_messages', 500)),
+        ]);
+
+        // Wave 3: media-bearing content tables in smaller chunks
+        const [events, notices, news] = await Promise.all([
+          fetchAllTableRowsSafe('events', '*', 15, makeOpts('events', 40, 14_000)),
+          fetchAllTableRowsSafe('notices', '*', 15, makeOpts('notices', 40, 14_000)),
+          fetchAllTableRowsSafe('news', '*', 15, makeOpts('news', 40, 14_000)),
+        ]);
+
+        // Wave 4: heaviest tables sequentially to protect Supabase Free Plan Disk IO budget
+        const members = await fetchAllTableRowsSafe(
+          'members',
+          '*',
+          30,
+          makeOpts('members', 120, 15_000),
+        );
+        const modActivities = await fetchAllTableRowsSafe(
+          'moderator_activities',
+          '*',
+          30,
+          makeOpts('moderator_activities', 200, 15_000),
+        );
+
+        const coreFailed =
+          failedTables.includes('members') &&
+          failedTables.includes('moderator_activities') &&
+          failedTables.includes('site_settings');
+        if (coreFailed) {
+          if (cached?.data) {
+            return {
+              status: 200,
+              body: {
+                ...cached.data,
+                stale: true,
+                partialWarning:
+                  'ডাটাবেজ এখন ব্যস্ত থাকায় সর্বশেষ সংরক্ষিত হিসাব দেখানো হচ্ছে। কিছুক্ষণ পর আবার রিফ্রেশ করুন।',
+              },
+            };
+          }
+          return {
+            status: 503,
+            body: {
+              error: 'ডাটাবেজ এখন ব্যস্ত বা টাইমআউট হয়েছে। একটু পর আবার চেষ্টা করুন।',
+              transient: true,
+            },
+          };
+        }
 
     type BucketKey =
       | 'members'
@@ -7168,7 +7289,12 @@ app.get('/api/admin/storage-stats', requireSupabase, requireSuperAdmin, async (r
     const totalRows = categories.reduce((sum, item) => sum + item.rows, 0);
     const usagePercent = Math.min(100, Number(((estimatedUsedBytes / SUPABASE_FREE_LIMIT_BYTES) * 100).toFixed(2)));
 
-    res.json({
+    const partialWarning =
+      failedTables.length > 0
+        ? `কিছু অংশ (${failedTables.slice(0, 4).join(', ')}) সময়মতো লোড হয়নি — দেখানো হিসাব কিছুটা কম হতে পারে। কিছুক্ষণ পর রিফ্রেশ করুন।`
+        : undefined;
+
+    const body: Record<string, any> = {
       limitBytes: SUPABASE_FREE_LIMIT_BYTES,
       rawBytes: totalRawBytes,
       estimatedUsedBytes,
@@ -7179,11 +7305,52 @@ app.get('/api/admin/storage-stats', requireSupabase, requireSuperAdmin, async (r
       categories,
       cleanupOptions: Object.values(cleanable),
       generatedAt: new Date().toISOString(),
-    });
-  } catch (err) {
-    console.error('Storage stats error:', err);
-    res.status(500).json({ error: 'ডাটাবেজ স্টোরেজের হিসাব লোড করা যায়নি' });
+      ...(partialWarning ? { partialWarning } : {}),
+    };
+
+    if (failedTables.length === 0) {
+      storageStatsCacheByDays.set(retentionDays, { data: body, ts: Date.now() });
+    } else if (!cached) {
+      // Short 15s cache for partial results so repeated retries don't pile up
+      storageStatsCacheByDays.set(retentionDays, { data: body, ts: Date.now() - (STORAGE_STATS_CACHE_TTL_MS - 15_000) });
+    }
+
+    return { status: 200, body };
+  } catch (err: any) {
+    console.error('Storage stats error:', summarizeUpstreamError(err));
+    if (cached?.data) {
+      return {
+        status: 200,
+        body: {
+          ...cached.data,
+          stale: true,
+          partialWarning: 'ডাটাবেজ এখন ব্যস্ত থাকায় সর্বশেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।',
+        },
+      };
+    }
+    const transient = isTransientUpstreamError(err);
+    return {
+      status: transient ? 503 : 500,
+      body: {
+        error: transient
+          ? 'ডাটাবেজ এখন ব্যস্ত বা টাইমআউট হয়েছে। একটু পর আবার চেষ্টা করুন।'
+          : 'ডাটাবেজ স্টোরেজের হিসাব লোড করা যায়নি',
+        ...(transient ? { transient: true } : {}),
+      },
+    };
   }
+    })();
+    storageStatsInFlight.set(retentionDays, pending);
+    pending.finally(() => {
+      if (storageStatsInFlight.get(retentionDays) === pending) {
+        storageStatsInFlight.delete(retentionDays);
+      }
+    });
+  }
+
+  const result = await pending;
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(result.status).json(result.body);
 });
 
 app.post('/api/admin/storage-cleanup', requireSupabase, requireSuperAdmin, async (req, res) => {
@@ -7351,6 +7518,7 @@ app.post('/api/admin/storage-cleanup', requireSupabase, requireSuperAdmin, async
     }
 
     invalidateBootstrapCache();
+    invalidateStorageStatsCache();
     res.json({
       ok: true,
       target,
@@ -7358,9 +7526,14 @@ app.post('/api/admin/storage-cleanup', requireSupabase, requireSuperAdmin, async
       updatedCount,
       freedBytes,
     });
-  } catch (err) {
-    console.error('Storage cleanup error:', err);
-    res.status(500).json({ error: 'ডেটা পরিষ্কার করা যায়নি' });
+  } catch (err: any) {
+    console.error('Storage cleanup error:', summarizeUpstreamError(err));
+    const transient = isTransientUpstreamError(err);
+    res.status(transient ? 503 : 500).json({
+      error: transient
+        ? 'ডাটাবেজ এখন ব্যস্ত বা টাইমআউট হয়েছে। একটু পর আবার চেষ্টা করুন।'
+        : 'ডেটা পরিষ্কার করা যায়নি',
+    });
   }
 });
 
@@ -8844,89 +9017,562 @@ app.post(
   },
 );
 
-// Admin: Bulk import JSON backup into Supabase (Super Admin ONLY)
+// Admin: Chunked full database backup export (Super Admin ONLY — includes real raw photos & all profiles)
+app.post('/api/admin/backup-export-chunk', requireSupabase, requireSuperAdmin, async (req, res) => {
+  try {
+    const section = cleanText(req.body?.section, 20);
+    if (section === 'meta') {
+      const [
+        committeesRes,
+        eventsRes,
+        noticesRes,
+        newsRes,
+        paymentsRes,
+        notifsRes,
+        settingsRes,
+        siteExtras,
+      ] = await Promise.all([
+        supabase!.from('committees').select('*').order('created_at', { ascending: true }).limit(200),
+        supabase!.from('events').select('*').order('created_at', { ascending: false }).limit(200),
+        supabase!.from('notices').select('*').order('created_at', { ascending: false }).limit(300),
+        supabase!.from('news').select('*').order('published_at', { ascending: false }).limit(200),
+        supabase!.from('payments').select('*').limit(100),
+        supabase!.from('notifications').select('*').order('inserted_at', { ascending: false }).limit(300),
+        supabase!.from('site_settings').select('*').eq('id', 1).maybeSingle(),
+        loadSiteExtras(true),
+      ]);
+
+      res.json({
+        ok: true,
+        section: 'meta',
+        committees: (committeesRes.data || []).map((c: Record<string, any>) => ({
+          id: c.id,
+          name: c.name,
+          description: c.description || '',
+          term: c.term || undefined,
+          assignments: Array.isArray(c.assignments) ? c.assignments : [],
+        })),
+        events: (eventsRes.data || []).map((e: Record<string, any>) => {
+          const media = decodeRowImages(e);
+          return {
+            id: e.id,
+            title: e.title,
+            description: e.description || '',
+            date: e.date,
+            time: e.time || '',
+            location: e.location || '',
+            imageUrl: media.imageUrl || undefined,
+            images: media.images || undefined,
+            pdfName: e.pdf_name || undefined,
+            pdfDataUrl: e.pdf_data_url || undefined,
+            rsvpCount: Number(e.rsvp_count) || 0,
+          };
+        }),
+        notices: (noticesRes.data || []).map((n: Record<string, any>) => {
+          const media = decodeRowImages(n);
+          return {
+            id: n.id,
+            title: n.title,
+            description: n.description || '',
+            date: n.date,
+            time: n.time || undefined,
+            location: n.location || undefined,
+            imageUrl: media.imageUrl || undefined,
+            images: media.images || undefined,
+            pdfName: n.pdf_name || undefined,
+            pdfDataUrl: n.pdf_data_url || undefined,
+          };
+        }),
+        news: (newsRes.data || []).map((n: Record<string, any>) => {
+          const media = decodeRowImages(n);
+          return {
+            id: n.id,
+            title: n.title,
+            summary: n.summary || '',
+            content: n.content || '',
+            category: n.category || 'সংবাদ',
+            author: n.author || '',
+            imageUrl: media.imageUrl || undefined,
+            images: media.images || undefined,
+            publishedAt: n.published_at || todayIso(),
+          };
+        }),
+        payments: (paymentsRes.data || []).map((p: Record<string, any>) => ({
+          id: p.id,
+          label: p.label,
+          number: p.number,
+          type: p.type,
+          accentHex: p.accent_hex || '#1D4ED8',
+        })),
+        notifications: (notifsRes.data || []).map((n: Record<string, any>) => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          createdAt: n.created_at,
+          link: n.link || undefined,
+        })),
+        settings: settingsRes.data
+          ? {
+              logoUrl: settingsRes.data.logo_url || undefined,
+              heroImages: Array.isArray(settingsRes.data.hero_images)
+                ? settingsRes.data.hero_images
+                : [],
+              appDownloadUrl: settingsRes.data.app_download_url || '',
+              facebookUrl: settingsRes.data.facebook_url || '',
+              designerCredit: settingsRes.data.designer_credit || '',
+            }
+          : null,
+        siteExtras: siteExtras || null,
+      });
+      return;
+    }
+
+    if (section === 'members') {
+      const rawOffset = Number(req.body?.offset);
+      const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+      const rawBatch = Number(req.body?.batchSize);
+      const batchSize = Number.isFinite(rawBatch) ? Math.min(30, Math.max(1, Math.floor(rawBatch))) : 15;
+
+      const countPromise =
+        offset === 0
+          ? supabase!.from('members').select('id', { count: 'exact', head: true })
+          : Promise.resolve({ count: null });
+
+      const [rowsRes, countRes] = await Promise.all([
+        supabase!
+          .from('members')
+          .select('*')
+          .order('id', { ascending: true })
+          .range(offset, offset + batchSize - 1),
+        countPromise,
+      ]);
+
+      if (rowsRes.error) {
+        res.status(500).json({ error: 'সদস্যদের তথ্য সংগ্রহ করা যায়নি' });
+        return;
+      }
+
+      const list = Array.isArray(rowsRes.data) ? rowsRes.data : [];
+      const rows = list.map((m: Record<string, any>) => ({
+        id: m.id,
+        memberNo: m.member_no,
+        name: m.name,
+        age: Number(m.age) || 24,
+        profession: m.profession || 'অনির্ধারিত',
+        area: m.area || 'ঢাকা',
+        education: m.education || undefined,
+        phone: m.phone || undefined,
+        email: m.email || undefined,
+        hobbies: m.hobbies || undefined,
+        about: m.about || undefined,
+        bloodGroup: m.blood_group || undefined,
+        photoUrl: typeof m.photo_url === 'string' && m.photo_url.trim() ? m.photo_url : undefined,
+        photoVisible: m.photo_visible !== false,
+        joinedAt: m.joined_at || todayIso(),
+      }));
+
+      res.json({
+        ok: true,
+        section: 'members',
+        rows,
+        totalHint: typeof countRes.count === 'number' ? countRes.count : 0,
+        nextOffset: offset + list.length,
+        done: list.length < batchSize,
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'সঠিক ব্যাকআপ সেকশন নির্বাচন করুন' });
+  } catch (err) {
+    console.error('Backup export chunk error:', err);
+    res.status(500).json({ error: 'ব্যাকআপ তৈরি করতে সমস্যা হয়েছে' });
+  }
+});
+
+// Admin: Bulk/Chunked import JSON backup into Supabase (Super Admin ONLY — supports full photos & safe merge)
 app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, res) => {
   const b = req.body || {};
-  if (!Array.isArray(b.members)) {
+  const isChunkMode = b.mode === 'chunk';
+  const mergeMode: 'append_keep_existing' | 'upsert' =
+    b.mergeMode === 'upsert' ? 'upsert' : 'append_keep_existing';
+  if (!isChunkMode && !Array.isArray(b.members)) {
     res.status(400).json({ error: 'সঠিক ব্যাকআপ ফাইল নয়' });
     return;
   }
+
+  let insertedCount = 0;
+  let skippedCount = 0;
+
   try {
-    const memberRows = b.members.slice(0, 2000).map((m: any, i: number) => ({
-      id: cleanText(m.id, 80) || makeId(`imp${i}`),
-      member_no: cleanText(m.memberNo, 40) || `CKS-${200 + i}`,
-      name: cleanText(m.name, 120) || 'নাম নেই',
-      age: Math.min(100, Math.max(16, Number(m.age) || 24)),
-      profession: cleanText(m.profession, 120) || 'অনির্ধারিত',
-      area: cleanText(m.area, 80) || 'ঢাকা',
-      education: cleanText(m.education, 160) || null,
-      phone: cleanText(m.phone, 40) || null,
-      email: cleanText(m.email, 160) || null,
-      hobbies: cleanText(m.hobbies, 240) || null,
-      about: cleanText(m.about, 1200) || null,
-      photo_url: isSafeImageDataOrUrl(m.photoUrl),
-      photo_visible: m.photoVisible !== false,
-      joined_at: cleanText(m.joinedAt, 20) || todayIso(),
-    }));
-    if (memberRows.length > 0) {
-      await supabase!.from('members').upsert(memberRows);
+    if (Array.isArray(b.members) && b.members.length > 0) {
+      let existingIds = new Set<string>();
+      let existingNamePhones = new Set<string>();
+      if (mergeMode === 'append_keep_existing') {
+        const { data: exRows } = await supabase!
+          .from('members')
+          .select('id, name, phone')
+          .limit(5000);
+        if (Array.isArray(exRows)) {
+          for (const r of exRows) {
+            if (r?.id) existingIds.add(String(r.id));
+            const nm = String(r?.name || '').trim().toLowerCase();
+            const ph = String(r?.phone || '').replace(/\D+/g, '');
+            if (nm && ph.length >= 6) {
+              existingNamePhones.add(`${nm}|${ph}`);
+            }
+          }
+        }
+      }
+
+      const normalizedMembers: Array<Record<string, any>> = [];
+      for (let i = 0; i < Math.min(b.members.length, 2000); i += 1) {
+        const m = b.members[i] || {};
+        const incomingId = cleanText(m.id, 80) || makeId(`imp${i}`);
+        const incomingName = cleanText(m.name, 120) || 'নাম নেই';
+        const incomingPhone = cleanText(m.phone, 40) || null;
+        const phoneDigits = incomingPhone ? incomingPhone.replace(/\D+/g, '') : '';
+        const namePhoneKey =
+          phoneDigits.length >= 6 ? `${incomingName.trim().toLowerCase()}|${phoneDigits}` : '';
+
+        if (mergeMode === 'append_keep_existing') {
+          if (existingIds.has(incomingId) || (namePhoneKey && existingNamePhones.has(namePhoneKey))) {
+            skippedCount += 1;
+            continue;
+          }
+        }
+
+        const rawPhoto =
+          typeof m.photoUrl === 'string' && !m.photoUrl.trim().startsWith('/api/media/')
+            ? isSafeImageDataOrUrl(m.photoUrl)
+            : null;
+        const photoUrl = rawPhoto
+          ? await normalizeUploadedImageForStorage(rawPhoto, {
+              maxDim: 960,
+              quality: 76,
+              maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+            })
+          : null;
+        const bloodGroup = cleanBloodGroup(m.bloodGroup);
+        normalizedMembers.push({
+          id: incomingId,
+          member_no: cleanText(m.memberNo, 40) || `CKS-${200 + i}`,
+          name: incomingName,
+          age: Math.min(100, Math.max(16, Number(m.age) || 24)),
+          profession: cleanText(m.profession, 120) || 'অনির্ধারিত',
+          area: cleanText(m.area, 80) || 'ঢাকা',
+          education: cleanText(m.education, 160) || null,
+          phone: incomingPhone,
+          email: cleanText(m.email, 160) || null,
+          hobbies: cleanText(m.hobbies, 240) || null,
+          about: cleanText(m.about, 1200) || null,
+          ...(bloodGroup ? { blood_group: bloodGroup } : {}),
+          photo_url: photoUrl,
+          photo_visible: m.photoVisible !== false,
+          joined_at: cleanText(m.joinedAt, 20) || todayIso(),
+        });
+        existingIds.add(incomingId);
+        if (namePhoneKey) existingNamePhones.add(namePhoneKey);
+      }
+
+      if (normalizedMembers.length > 0) {
+        let { error } = await supabase!.from('members').upsert(normalizedMembers);
+        if (error && isMissingSchemaError(error)) {
+          const fallbackRows = normalizedMembers.map(({ blood_group: _bg, ...rest }) => rest);
+          ({ error } = await supabase!.from('members').upsert(fallbackRows));
+        }
+        if (error) {
+          console.error('Import members error:', error.code, error.message);
+          res.status(500).json({ error: 'সদস্যদের তথ্য ইমপোর্ট ব্যর্থ হয়েছে' });
+          return;
+        }
+        insertedCount += normalizedMembers.length;
+      }
     }
+
+    const filterNewOnly = async (
+      table: 'committees' | 'events' | 'notices' | 'news' | 'payments' | 'notifications',
+      rows: Array<Record<string, any>>,
+    ): Promise<Array<Record<string, any>>> => {
+      if (mergeMode !== 'append_keep_existing' || rows.length === 0) return rows;
+      const { data: ex } = await supabase!.from(table).select('id').limit(2000);
+      const exSet = new Set<string>(Array.isArray(ex) ? ex.map((r: any) => String(r.id)) : []);
+      return rows.filter((r) => !exSet.has(String(r.id)));
+    };
+
     if (Array.isArray(b.committees) && b.committees.length > 0) {
-      await supabase!.from('committees').upsert(
-        b.committees.slice(0, 100).map((c: any) => ({
+      const committeeRows: Array<Record<string, any>> = [];
+      for (const c of b.committees.slice(0, 100)) {
+        const assignments = Array.isArray(c.assignments) ? c.assignments : [];
+        const nextAssignments: any[] = [];
+        for (const a of assignments) {
+          if (a && typeof a.photoUrl === 'string' && !a.photoUrl.trim().startsWith('/api/media/')) {
+            const safe = isSafeImageDataOrUrl(a.photoUrl);
+            const resized = safe
+              ? await normalizeUploadedImageForStorage(safe, {
+                  maxDim: 960,
+                  quality: 76,
+                  maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+                })
+              : null;
+            nextAssignments.push({ ...a, ...(resized ? { photoUrl: resized } : {}) });
+          } else {
+            nextAssignments.push(a);
+          }
+        }
+        committeeRows.push({
           id: cleanText(c.id, 80) || makeId('com'),
           name: cleanText(c.name, 160) || 'কমিটি',
           description: cleanText(c.description, 1200),
           term: cleanText(c.term, 60) || null,
-          assignments: Array.isArray(c.assignments) ? c.assignments : [],
-        })),
-      );
+          assignments: nextAssignments,
+        });
+      }
+      const rowsToWrite = await filterNewOnly('committees', committeeRows);
+      if (rowsToWrite.length > 0) {
+        await supabase!.from('committees').upsert(rowsToWrite);
+      }
     }
+
     if (Array.isArray(b.events) && b.events.length > 0) {
-      await supabase!.from('events').upsert(
-        b.events.slice(0, 200).map((e: any) => ({
+      const eventRows: Array<Record<string, any>> = [];
+      for (const e of b.events.slice(0, 200)) {
+        const rawList = sanitizeImageList(
+          Array.isArray(e.images) ? e.images.filter((x: unknown) => typeof x === 'string' && !x.trim().startsWith('/api/media/')) : undefined,
+          typeof e.imageUrl === 'string' && !e.imageUrl.trim().startsWith('/api/media/') ? e.imageUrl : undefined,
+        );
+        const imgs = await normalizeImageListForStorage(rawList, {
+          maxDim: 1080,
+          quality: 76,
+          maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+        });
+        eventRows.push({
           id: cleanText(e.id, 80) || makeId('evt'),
           title: cleanText(e.title, 200) || 'ইভেন্ট',
           description: cleanText(e.description, 3000),
           date: cleanText(e.date, 20) || todayIso(),
           time: cleanText(e.time, 80),
           location: cleanText(e.location, 200),
-          image_url: isSafeImageDataOrUrl(e.imageUrl),
+          image_url: imgs[0] || null,
+          images: imgs,
+          pdf_name: cleanText(e.pdfName, 160) || null,
+          pdf_data_url: isSafePdfDataUrl(e.pdfDataUrl),
           rsvp_count: Math.max(0, Number(e.rsvpCount) || 0),
-        })),
-      );
+        });
+      }
+      const rowsToWrite = await filterNewOnly('events', eventRows);
+      if (rowsToWrite.length > 0) {
+        let { error } = await supabase!.from('events').upsert(rowsToWrite);
+        if (error && isMissingSchemaError(error)) {
+          await supabase!.from('events').upsert(
+            rowsToWrite.map(({ images: _i, pdf_name: _pn, pdf_data_url: _pd, ...rest }) => rest),
+          );
+        }
+      }
     }
+
     if (Array.isArray(b.notices) && b.notices.length > 0) {
-      await supabase!.from('notices').upsert(
-        b.notices.slice(0, 300).map((n: any) => ({
+      const noticeRows: Array<Record<string, any>> = [];
+      for (const n of b.notices.slice(0, 300)) {
+        const rawList = sanitizeImageList(
+          Array.isArray(n.images) ? n.images.filter((x: unknown) => typeof x === 'string' && !x.trim().startsWith('/api/media/')) : undefined,
+          typeof n.imageUrl === 'string' && !n.imageUrl.trim().startsWith('/api/media/') ? n.imageUrl : undefined,
+        );
+        const imgs = await normalizeImageListForStorage(rawList, {
+          maxDim: 1080,
+          quality: 76,
+          maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+        });
+        noticeRows.push({
           id: cleanText(n.id, 80) || makeId('not'),
           title: cleanText(n.title, 200) || 'নোটিশ',
           description: cleanText(n.description, 4000),
           date: cleanText(n.date, 20) || todayIso(),
           time: cleanText(n.time, 60) || null,
           location: cleanText(n.location, 160) || null,
-          image_url: isSafeImageDataOrUrl(n.imageUrl),
+          image_url: imgs[0] || null,
+          images: imgs,
           pdf_name: cleanText(n.pdfName, 160) || null,
           pdf_data_url: isSafePdfDataUrl(n.pdfDataUrl),
-        })),
-      );
+        });
+      }
+      const rowsToWrite = await filterNewOnly('notices', noticeRows);
+      if (rowsToWrite.length > 0) {
+        let { error } = await supabase!.from('notices').upsert(rowsToWrite);
+        if (error && isMissingSchemaError(error)) {
+          await supabase!.from('notices').upsert(
+            rowsToWrite.map(({ images: _i, ...rest }) => rest),
+          );
+        }
+      }
     }
+
     if (Array.isArray(b.news) && b.news.length > 0) {
-      await supabase!.from('news').upsert(
-        b.news.slice(0, 200).map((n: any) => ({
+      const newsRows: Array<Record<string, any>> = [];
+      for (const n of b.news.slice(0, 200)) {
+        const rawList = sanitizeImageList(
+          Array.isArray(n.images) ? n.images.filter((x: unknown) => typeof x === 'string' && !x.trim().startsWith('/api/media/')) : undefined,
+          typeof n.imageUrl === 'string' && !n.imageUrl.trim().startsWith('/api/media/') ? n.imageUrl : undefined,
+        );
+        const imgs = await normalizeImageListForStorage(rawList, {
+          maxDim: 1080,
+          quality: 76,
+          maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+        });
+        newsRows.push({
           id: cleanText(n.id, 80) || makeId('news'),
           title: cleanText(n.title, 260) || 'নিউজ',
           summary: cleanText(n.summary, 400),
           content: cleanText(n.content, 12000),
           category: cleanText(n.category, 80) || 'সংবাদ',
           author: cleanText(n.author, 120) || '',
-          image_url: isSafeImageDataOrUrl(n.imageUrl),
+          image_url: imgs[0] || null,
+          images: imgs,
           published_at: cleanText(n.publishedAt, 20) || todayIso(),
-        })),
-      );
+        });
+      }
+      const rowsToWrite = await filterNewOnly('news', newsRows);
+      if (rowsToWrite.length > 0) {
+        let { error } = await supabase!.from('news').upsert(rowsToWrite);
+        if (error && isMissingSchemaError(error)) {
+          await supabase!.from('news').upsert(
+            rowsToWrite.map(({ images: _i, ...rest }) => rest),
+          );
+        }
+      }
     }
-    invalidateBootstrapCache({ mediaChanged: false });
-    res.json({ ok: true });
+
+    if (Array.isArray(b.payments) && b.payments.length > 0) {
+      const payRows = b.payments.slice(0, 50).map((p: any) => ({
+        id: cleanText(p.id, 80) || makeId('pay'),
+        label: cleanText(p.label, 120) || 'পেমেন্ট',
+        number: cleanText(p.number, 80) || '',
+        type: cleanText(p.type, 40) || 'বিকাশ',
+        accent_hex: cleanText(p.accentHex, 20) || '#1D4ED8',
+      }));
+      const rowsToWrite = await filterNewOnly('payments', payRows);
+      if (rowsToWrite.length > 0) {
+        await supabase!.from('payments').upsert(rowsToWrite);
+      }
+    }
+
+    if (Array.isArray(b.notifications) && b.notifications.length > 0) {
+      const notifRows = b.notifications.slice(0, 300).map((n: any) => ({
+        id: cleanText(n.id, 80) || makeId('ntf'),
+        title: cleanText(n.title, 200) || 'নোটিফিকেশন',
+        message: cleanText(n.message, 600) || '',
+        created_at: cleanText(n.createdAt, 30) || todayIso(),
+        link: cleanText(n.link, 200) || null,
+      }));
+      const rowsToWrite = await filterNewOnly('notifications', notifRows);
+      if (rowsToWrite.length > 0) {
+        await supabase!.from('notifications').upsert(rowsToWrite);
+      }
+    }
+
+    if (b.settings && typeof b.settings === 'object' && mergeMode === 'upsert') {
+      const s = b.settings as Record<string, any>;
+      const patch: Record<string, any> = { id: 1 };
+      if (typeof s.appDownloadUrl === 'string') patch.app_download_url = cleanText(s.appDownloadUrl, 400);
+      if (typeof s.facebookUrl === 'string') patch.facebook_url = cleanText(s.facebookUrl, 400);
+      if (typeof s.designerCredit === 'string') patch.designer_credit = cleanText(s.designerCredit, 200);
+      if (typeof s.logoUrl === 'string' && !s.logoUrl.trim().startsWith('/api/media/')) {
+        const safeLogo = isSafeImageDataOrUrl(s.logoUrl);
+        if (safeLogo) {
+          patch.logo_url = await normalizeUploadedImageForStorage(safeLogo, {
+            maxDim: 512,
+            quality: 80,
+            maxBytes: 85_000,
+            skipBelowChars: 115_000,
+          });
+        }
+      }
+      if (Array.isArray(s.heroImages)) {
+        const validHeroes = sanitizeImageList(
+          s.heroImages.filter((x: unknown) => typeof x === 'string' && !x.trim().startsWith('/api/media/')),
+          undefined,
+          10,
+        );
+        if (validHeroes.length > 0) {
+          patch.hero_images = await normalizeImageListForStorage(validHeroes, {
+            maxDim: 1280,
+            quality: 76,
+            maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+          });
+        }
+      }
+      await supabase!.from('site_settings').upsert(patch);
+    } else if (b.settings && typeof b.settings === 'object' && mergeMode === 'append_keep_existing') {
+      // Only fill missing logo/hero_images in the target DB without overwriting existing settings
+      const { data: curSet } = await supabase!
+        .from('site_settings')
+        .select('id, logo_url, hero_images')
+        .eq('id', 1)
+        .maybeSingle();
+      const s = b.settings as Record<string, any>;
+      const patch: Record<string, any> = { id: 1 };
+      let shouldWrite = !curSet;
+      if ((!curSet?.logo_url) && typeof s.logoUrl === 'string' && !s.logoUrl.trim().startsWith('/api/media/')) {
+        const safeLogo = isSafeImageDataOrUrl(s.logoUrl);
+        if (safeLogo) {
+          patch.logo_url = await normalizeUploadedImageForStorage(safeLogo, {
+            maxDim: 512,
+            quality: 80,
+            maxBytes: 85_000,
+            skipBelowChars: 115_000,
+          });
+          shouldWrite = true;
+        }
+      }
+      const existingHeroLen = Array.isArray(curSet?.hero_images) ? curSet.hero_images.length : 0;
+      if (existingHeroLen === 0 && Array.isArray(s.heroImages)) {
+        const validHeroes = sanitizeImageList(
+          s.heroImages.filter((x: unknown) => typeof x === 'string' && !x.trim().startsWith('/api/media/')),
+          undefined,
+          10,
+        );
+        if (validHeroes.length > 0) {
+          patch.hero_images = await normalizeImageListForStorage(validHeroes, {
+            maxDim: 1280,
+            quality: 76,
+            maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+          });
+          shouldWrite = true;
+        }
+      }
+      if (shouldWrite) {
+        await supabase!.from('site_settings').upsert(patch);
+      }
+    }
+
+    if (b.siteExtras && typeof b.siteExtras === 'object') {
+      if (mergeMode === 'append_keep_existing') {
+        const existingExtras = await loadSiteExtras(true);
+        const incomingExtras = b.siteExtras as Partial<StoredSiteExtras>;
+        await saveSiteExtras({
+          ...incomingExtras,
+          ...existingExtras,
+          memberBloodGroups: {
+            ...(incomingExtras.memberBloodGroups || {}),
+            ...(existingExtras.memberBloodGroups || {}),
+          },
+          memberUsernames: {
+            ...(incomingExtras.memberUsernames || {}),
+            ...(existingExtras.memberUsernames || {}),
+          },
+          memberReferrals: {
+            ...(incomingExtras.memberReferrals || {}),
+            ...(existingExtras.memberReferrals || {}),
+          },
+        });
+      } else {
+        await saveSiteExtras(b.siteExtras as Partial<StoredSiteExtras>);
+      }
+    }
+
+    if (!isChunkMode || b.finalize) {
+      invalidateBootstrapCache({ mediaChanged: true });
+    }
+    res.json({ ok: true, inserted: insertedCount, skipped: skippedCount });
   } catch (err) {
     console.error('Import error:', err);
     res.status(500).json({ error: 'ব্যাকআপ ইমপোর্ট ব্যর্থ হয়েছে' });
