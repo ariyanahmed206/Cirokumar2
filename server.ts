@@ -858,45 +858,98 @@ function resolveIncomingSingleImage(val: unknown, existingRaw?: string | null): 
   return isSafeImageDataOrUrl(trimmed);
 }
 
+const STORAGE_IMAGE_TARGET_BYTES = 100_000;
+const STORAGE_IMAGE_SKIP_CHARS = 136_000; // ~100 KB binary in base64
+
 /**
- * Server-side HD resize & compression safety net.
- * Shrinks oversized uploaded data URIs to crisp WebP (preserving sharp visual resolution)
- * so DB writes stay fast, tiny, and reliable even under heavy visitor traffic or old PWA clients.
+ * Server-side iterative resize & compression safety net.
+ * Shrinks any oversized uploaded data URI down to <= ~100 KB crisp WebP
+ * so database storage, egress, and page loads stay lightweight even for huge photos.
  */
 async function normalizeUploadedImageForStorage(
   raw: string | null,
-  options?: { maxDim?: number; quality?: number; skipBelowChars?: number },
+  options?: { maxDim?: number; quality?: number; maxBytes?: number; skipBelowChars?: number },
 ): Promise<string | null> {
   if (!raw || !raw.startsWith('data:image/')) return raw;
-  const maxDim = options?.maxDim ?? 1280;
-  const quality = options?.quality ?? 82;
-  const skipBelowChars = options?.skipBelowChars ?? 260_000;
+  const maxDim = options?.maxDim ?? 960;
+  const initialQuality = options?.quality ?? 76;
+  const maxBytes = options?.maxBytes ?? STORAGE_IMAGE_TARGET_BYTES;
+  const skipBelowChars = options?.skipBelowChars ?? Math.round(maxBytes * 1.36);
   const dataMatch = raw.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
   if (!dataMatch) return raw;
   const mime = dataMatch[1].toLowerCase();
-  // Preserve animated GIFs and tiny already-optimized images
-  if (mime === 'image/gif' && raw.length <= 550_000) return raw;
+  if (mime === 'image/svg+xml' && raw.length <= 50_000) return raw;
+  if (mime === 'image/gif' && raw.length <= 136_000) return raw;
   if (raw.length <= skipBelowChars && (mime === 'image/webp' || mime === 'image/jpeg')) return raw;
+
   try {
     const inputBuf = Buffer.from(dataMatch[2], 'base64');
     if (inputBuf.length === 0) return raw;
-    const outBuf = await sharp(inputBuf)
-      .rotate()
-      .resize({
-        width: maxDim,
-        height: maxDim,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
-      .webp({ quality, effort: 2 })
-      .toBuffer();
-    if (outBuf.length > 0 && outBuf.length < inputBuf.length) {
-      return `data:image/webp;base64,${outBuf.toString('base64')}`;
+    if (inputBuf.length <= maxBytes && (mime === 'image/webp' || mime === 'image/jpeg')) return raw;
+
+    let bestBuf: Buffer | null = null;
+
+    const encodeAt = async (dim: number, q: number): Promise<Buffer> => {
+      return sharp(inputBuf)
+        .rotate()
+        .resize({
+          width: dim,
+          height: dim,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .webp({ quality: q, effort: 3 })
+        .toBuffer();
+    };
+
+    const qualitySteps = Array.from(
+      new Set([initialQuality, 66, 56, 46, 38].filter((q) => q <= initialQuality)),
+    ).sort((a, b) => b - a);
+
+    for (const q of qualitySteps) {
+      const candidate = await encodeAt(maxDim, q);
+      if (!bestBuf || candidate.length < bestBuf.length) bestBuf = candidate;
+      if (candidate.length <= maxBytes) {
+        return candidate.length < inputBuf.length
+          ? `data:image/webp;base64,${candidate.toString('base64')}`
+          : raw;
+      }
+    }
+
+    for (const scale of [0.8, 0.65, 0.5]) {
+      const nextDim = Math.max(380, Math.round(maxDim * scale));
+      if (nextDim >= maxDim) continue;
+      for (const q of [58, 46, 36]) {
+        const candidate = await encodeAt(nextDim, q);
+        if (!bestBuf || candidate.length < bestBuf.length) bestBuf = candidate;
+        if (candidate.length <= maxBytes) {
+          return candidate.length < inputBuf.length
+            ? `data:image/webp;base64,${candidate.toString('base64')}`
+            : raw;
+        }
+      }
+    }
+
+    if (bestBuf && bestBuf.length > 0 && bestBuf.length < inputBuf.length) {
+      return `data:image/webp;base64,${bestBuf.toString('base64')}`;
     }
   } catch (err) {
     console.warn('Server image resize failed, storing validated original:', (err as Error)?.message);
   }
   return raw;
+}
+
+async function normalizeImageListForStorage(
+  list: string[],
+  options?: { maxDim?: number; quality?: number; maxBytes?: number },
+): Promise<string[]> {
+  if (list.length === 0) return [];
+  const out: string[] = [];
+  for (const item of list) {
+    const resized = await normalizeUploadedImageForStorage(item, options);
+    if (resized) out.push(resized);
+  }
+  return out;
 }
 
 function resolveIncomingImageList(
@@ -1344,8 +1397,10 @@ async function serveBinaryEntry(
 let currentSyncRev = `${Date.now().toString(36)}-0`;
 let currentMediaRev = `${Date.now().toString(36)}-m0`;
 let lastSyncRevFetchAt = 0;
+let syncRevLoadedFromDb = false;
 
 function persistSyncRevision(rev: string, mediaRev: string): void {
+  syncRevLoadedFromDb = true;
   if (!supabase) return;
   void (async () => {
     try {
@@ -1421,6 +1476,7 @@ async function readSharedSyncRevision(): Promise<string> {
           ? afterData.mediaRev.trim()
           : '';
       if (typeof dbRev === 'string' && dbRev.trim()) {
+        syncRevLoadedFromDb = true;
         const normalized = dbRev.trim();
         const mediaChanged = Boolean(dbMediaRev) && dbMediaRev !== currentMediaRev;
         if (mediaChanged) {
@@ -1565,7 +1621,7 @@ async function fetchCollectionMediaRowsSafely(
   const timeoutErr = { data: null, error: { code: 'TIMEOUT', message: 'upstream request timeout' } };
   const primary = await withQueryTimeout(
     supabase!.from(table).select(cols).limit(limit),
-    IS_SERVERLESS ? 5_000 : 7_000,
+    IS_SERVERLESS ? 4_500 : 12_000,
     timeoutErr as any,
   );
   if (!primary.error) {
@@ -1576,7 +1632,6 @@ async function fetchCollectionMediaRowsSafely(
   }
   // Never trigger a fallback batch storm when Supabase/Cloudflare returns 522/504/timeout!
   if (isTransientUpstreamError(primary.error)) {
-    console.warn(`Media manifest transient error for ${table}:`, summarizeUpstreamError(primary.error));
     return { rows: [], error: primary.error };
   }
 
@@ -1638,45 +1693,60 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
       const nwCols = newsMediaMode === 'full' ? 'id, image_url, images' : 'id, image_url';
       const timeoutErr = { data: null, error: { code: 'TIMEOUT', message: 'upstream request timeout' } };
 
-      // Fast metadata-only query for members (avoids downloading 10–40MB of base64 photos and hitting Postgres 8s statement_timeout)
-      const [membersRes, eventsPrimaryRes, noticesPrimaryRes, newsPrimaryRes, settingsRes] =
-        await Promise.all([
-          withQueryTimeout(
-            supabase!
-              .from('members')
-              .select('id, photo_visible')
-              .not('photo_url', 'is', null)
-              .neq('photo_url', '')
-              .limit(2000),
-            IS_SERVERLESS ? 5_000 : 7_000,
-            timeoutErr as any,
-          ),
-          fetchCollectionMediaRowsSafely('events', evCols, 200),
-          noticesMediaMode === 'minimal'
-            ? Promise.resolve({ rows: [], error: null })
-            : fetchCollectionMediaRowsSafely('notices', ntCols, 300),
-          newsMediaMode === 'none'
-            ? Promise.resolve({ rows: [], error: null })
-            : fetchCollectionMediaRowsSafely('news', nwCols, 200),
-          withQueryTimeout(
-            supabase!.from('site_settings').select('logo_url, hero_images').eq('id', 1).maybeSingle(),
-            IS_SERVERLESS ? 5_000 : 7_000,
-            timeoutErr as any,
-          ),
-        ]);
+      // Wave A: lightweight members metadata + site_settings (keeps peak Disk IO low on NANO instances)
+      const [membersRes, settingsRes] = await Promise.all([
+        withQueryTimeout(
+          supabase!
+            .from('members')
+            .select('id, photo_visible')
+            .not('photo_url', 'is', null)
+            .neq('photo_url', '')
+            .limit(2000),
+          IS_SERVERLESS ? 4_000 : 8_000,
+          timeoutErr as any,
+        ),
+        withQueryTimeout(
+          supabase!.from('site_settings').select('logo_url, hero_images').eq('id', 1).maybeSingle(),
+          IS_SERVERLESS ? 4_000 : 8_000,
+          timeoutErr as any,
+        ),
+      ]);
 
-      // Never poison cache or fire fallback storms when Supabase/Cloudflare is returning 522/timeout!
-      const manifestTransientErr = [
-        membersRes.error,
-        eventsPrimaryRes.error,
-        noticesPrimaryRes.error,
-        newsPrimaryRes.error,
-        settingsRes.error,
-      ].find((e) => e && isTransientUpstreamError(e));
-      if (manifestTransientErr) {
+      const waveATransientErr = [membersRes.error, settingsRes.error].find(
+        (e) => e && isTransientUpstreamError(e),
+      );
+      if (waveATransientErr) {
         mediaManifestErrorCooldownUntil = Date.now() + 30_000;
-        console.warn('Media manifest deferred due to upstream timeout:', summarizeUpstreamError(manifestTransientErr));
+        console.warn('Media manifest deferred due to upstream timeout:', summarizeUpstreamError(waveATransientErr));
         return mediaManifestCache;
+      }
+
+      // Wave B: collection images in a separate wave so they do not compete with hero banners for Disk IO
+      const [eventsPrimaryRes, noticesPrimaryRes, newsPrimaryRes] = await Promise.all([
+        fetchCollectionMediaRowsSafely('events', evCols, 200),
+        noticesMediaMode === 'minimal'
+          ? Promise.resolve({ rows: [], error: null })
+          : fetchCollectionMediaRowsSafely('notices', ntCols, 300),
+        newsMediaMode === 'none'
+          ? Promise.resolve({ rows: [], error: null })
+          : fetchCollectionMediaRowsSafely('news', nwCols, 200),
+      ]);
+
+      const eventsTransient = Boolean(eventsPrimaryRes.error && isTransientUpstreamError(eventsPrimaryRes.error));
+      const noticesTransient = Boolean(noticesPrimaryRes.error && isTransientUpstreamError(noticesPrimaryRes.error));
+      const newsTransient = Boolean(newsPrimaryRes.error && isTransientUpstreamError(newsPrimaryRes.error));
+      const anyWaveBTransient = eventsTransient || noticesTransient || newsTransient;
+      if (anyWaveBTransient && !mediaManifestCache) {
+        // Still allow returning members/settings/working collections, just keep a short fresh TTL & cooldown
+        mediaManifestErrorCooldownUntil = Date.now() + 20_000;
+        const timedOutTables = [
+          eventsTransient ? 'events' : '',
+          noticesTransient ? 'notices' : '',
+          newsTransient ? 'news' : '',
+        ].filter(Boolean);
+        console.warn(
+          `Media manifest partial timeout (${timedOutTables.join(', ')}): serving available media`,
+        );
       }
 
       let memberMetaRows: Record<string, any>[] = [];
@@ -1780,9 +1850,15 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
         return map;
       };
 
-      const eventsMap = buildCollectionRefs('event', eventsRows);
-      const noticesMap = buildCollectionRefs('notice', noticesRows);
-      const newsMap = buildCollectionRefs('news', newsRows);
+      const eventsMap = eventsTransient && mediaManifestCache
+        ? mediaManifestCache.publicManifest.events
+        : buildCollectionRefs('event', eventsRows);
+      const noticesMap = noticesTransient && mediaManifestCache
+        ? mediaManifestCache.publicManifest.notices
+        : buildCollectionRefs('notice', noticesRows);
+      const newsMap = newsTransient && mediaManifestCache
+        ? mediaManifestCache.publicManifest.news
+        : buildCollectionRefs('news', newsRows);
 
       const rawHeroList: string[] = Array.isArray(settingsRes.data?.hero_images)
         ? settingsRes.data.hero_images.filter(
@@ -1821,7 +1897,7 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
         staffMembers,
         hiddenMemberIds,
         ...encodedManifest,
-        freshUntil: now + MEDIA_MANIFEST_TTL_MS,
+        freshUntil: anyWaveBTransient ? now + Math.min(MEDIA_MANIFEST_TTL_MS, 20_000) : now + MEDIA_MANIFEST_TTL_MS,
         staleUntil: now + MEDIA_MANIFEST_STALE_TTL_MS,
       };
       if (MEDIA_MANIFEST_TTL_MS > 0) {
@@ -3041,16 +3117,25 @@ app.get('/api/sync-version', async (req, res) => {
     readSharedSyncRevision(),
     hasAuthAttempt ? resolveStaffSession(req) : Promise.resolve(null),
   ]);
+  // If DB hasn't confirmed the shared revision yet (cold start / timeout), return empty strings
+  // so clients DO NOT wipe their caches or trigger a massive egress storm on a fake boot revision!
+  const safeRev = syncRevLoadedFromDb ? rev : '';
+  const safeMediaRev = syncRevLoadedFromDb ? currentMediaRev : '';
   if (!hasAuthAttempt) {
     // Pure public version probe: Edge CDN caches 20s (SWR 3m) so 10,000 visitors never hammer Supabase
-    res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=20, stale-while-revalidate=180');
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
+    res.setHeader(
+      'Cache-Control',
+      syncRevLoadedFromDb ? 'public, max-age=5, s-maxage=20, stale-while-revalidate=180' : 'no-store',
+    );
+    if (syncRevLoadedFromDb) {
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
+    }
     res.setHeader('Vary', 'Accept-Encoding');
     res.json({
       ok: true,
-      rev,
-      mediaRev: currentMediaRev,
+      rev: safeRev,
+      mediaRev: safeMediaRev,
       epoch: cacheEpoch,
       ts: Date.now(),
       currentAdmin: null,
@@ -3061,8 +3146,8 @@ app.get('/api/sync-version', async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
   res.json({
     ok: true,
-    rev,
-    mediaRev: currentMediaRev,
+    rev: safeRev,
+    mediaRev: safeMediaRev,
     epoch: cacheEpoch,
     ts: Date.now(),
     currentAdmin: staffSession?.username || null,
@@ -3826,13 +3911,13 @@ app.get('/api/media-manifest', async (req, res) => {
     Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME));
   const [staffSession, syncRev] = await Promise.all([
     hasAuthAttempt ? resolveStaffSession(req) : Promise.resolve(null),
-    readSharedSyncRevision(),
+    mediaManifestCache ? readSharedSyncRevision() : Promise.resolve(syncRevLoadedFromDb ? currentSyncRev : ''),
   ]);
   const isStaff = Boolean(staffSession);
 
   const entry = await withQueryTimeout(
     warmMediaManifestCache(),
-    IS_SERVERLESS ? 6_500 : 9_000,
+    IS_SERVERLESS ? 8_500 : 14_000,
     mediaManifestCache,
   );
   if (!entry) {
@@ -4278,7 +4363,11 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
   }
 
   const rawSafePhoto = isSafeImageDataOrUrl(b.photoUrl);
-  const photoUrl = await normalizeUploadedImageForStorage(rawSafePhoto, { maxDim: 1280, quality: 82 });
+  const photoUrl = await normalizeUploadedImageForStorage(rawSafePhoto, {
+    maxDim: 960,
+    quality: 76,
+    maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+  });
   const photoVisible = b.photoVisible !== false;
   const id = makeId('mem');
   const joinedAt = todayIso();
@@ -4582,7 +4671,11 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
 
   if (b.photoUrl !== undefined) {
     const resolved = resolveIncomingSingleImage(b.photoUrl, beforeRow?.photo_url);
-    updates.photo_url = await normalizeUploadedImageForStorage(resolved, { maxDim: 1280, quality: 82 });
+    updates.photo_url = await normalizeUploadedImageForStorage(resolved, {
+      maxDim: 960,
+      quality: 76,
+      maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+    });
   }
 
   let { data, error } =
@@ -4713,7 +4806,11 @@ app.post('/api/notices', requireSupabase, requireStaff, async (req, res) => {
     return;
   }
   const id = makeId('not');
-  const images = sanitizeImageList(b.images, b.imageUrl);
+  const images = await normalizeImageListForStorage(sanitizeImageList(b.images, b.imageUrl), {
+    maxDim: 1080,
+    quality: 76,
+    maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+  });
   const insertPayload: Record<string, any> = {
     id,
     title,
@@ -4812,7 +4909,10 @@ app.put('/api/notices/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.location !== undefined) updates.location = cleanText(b.location, 160) || null;
   let parsedImages: string[] | null = null;
   if (b.images !== undefined || b.imageUrl !== undefined) {
-    parsedImages = resolveIncomingImageList(b.images, b.imageUrl, existingImages);
+    parsedImages = await normalizeImageListForStorage(
+      resolveIncomingImageList(b.images, b.imageUrl, existingImages),
+      { maxDim: 1080, quality: 76, maxBytes: STORAGE_IMAGE_TARGET_BYTES },
+    );
     updates.image_url = parsedImages[0] || null;
     updates.images = parsedImages;
   }
@@ -4949,7 +5049,11 @@ app.post('/api/events', requireSupabase, requireStaff, async (req, res) => {
   }
   const id = makeId('evt');
   const location = cleanText(b.location, 200) || 'ঢাকা';
-  const images = sanitizeImageList(b.images, b.imageUrl);
+  const images = await normalizeImageListForStorage(sanitizeImageList(b.images, b.imageUrl), {
+    maxDim: 1080,
+    quality: 76,
+    maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+  });
   const insertPayload: Record<string, any> = {
     id,
     title,
@@ -5043,7 +5147,10 @@ app.put('/api/events/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.location !== undefined) updates.location = cleanText(b.location, 200);
   let parsedImages: string[] | null = null;
   if (b.images !== undefined || b.imageUrl !== undefined) {
-    parsedImages = resolveIncomingImageList(b.images, b.imageUrl, existingImages);
+    parsedImages = await normalizeImageListForStorage(
+      resolveIncomingImageList(b.images, b.imageUrl, existingImages),
+      { maxDim: 1080, quality: 76, maxBytes: STORAGE_IMAGE_TARGET_BYTES },
+    );
     updates.image_url = parsedImages[0] || null;
     updates.images = parsedImages;
   }
@@ -5275,7 +5382,11 @@ app.post('/api/news', requireSupabase, requireStaff, async (req, res) => {
   const summary = cleanText(b.summary, 600) || content.slice(0, 220);
   const category = cleanText(b.category, 60) || 'সংবাদ';
   const author = cleanText(b.author, 100) || 'সংবাদ ডেস্ক';
-  const images = sanitizeImageList(b.images, b.imageUrl);
+  const images = await normalizeImageListForStorage(sanitizeImageList(b.images, b.imageUrl), {
+    maxDim: 1080,
+    quality: 76,
+    maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+  });
   const publishedAt = cleanText(b.publishedAt, 20) || todayIso();
 
   const insertPayload: Record<string, any> = {
@@ -5380,7 +5491,10 @@ app.put('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
   if (b.author !== undefined) updates.author = cleanText(b.author, 100);
   let parsedImages: string[] | null = null;
   if (b.images !== undefined || b.imageUrl !== undefined) {
-    parsedImages = resolveIncomingImageList(b.images, b.imageUrl, existingImages);
+    parsedImages = await normalizeImageListForStorage(
+      resolveIncomingImageList(b.images, b.imageUrl, existingImages),
+      { maxDim: 1080, quality: 76, maxBytes: STORAGE_IMAGE_TARGET_BYTES },
+    );
     updates.image_url = parsedImages[0] || null;
     updates.images = parsedImages;
   }
@@ -5573,7 +5687,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
       : hasPhotoField
         ? await normalizeUploadedImageForStorage(
             resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl),
-            { maxDim: 1280, quality: 82 },
+            { maxDim: 960, quality: 76, maxBytes: STORAGE_IMAGE_TARGET_BYTES },
           )
         : existingEntry?.photoUrl || null;
 
@@ -5968,7 +6082,7 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
   if (b.logoUrl !== undefined) {
     updates.logo_url = await normalizeUploadedImageForStorage(
       resolveIncomingSingleImage(b.logoUrl, existingSettings?.logo_url),
-      { maxDim: 512, quality: 86, skipBelowChars: 120_000 },
+      { maxDim: 512, quality: 80, maxBytes: 85_000, skipBelowChars: 115_000 },
     );
   }
   if (b.heroImages !== undefined) {
@@ -5977,13 +6091,11 @@ app.put('/api/settings', requireSupabase, requireSuperAdmin, async (req, res) =>
       return;
     }
     const resolvedHeroes = resolveIncomingImageList(b.heroImages, undefined, existingHeroes, 10);
-    updates.hero_images = await Promise.all(
-      resolvedHeroes.map((img) =>
-        normalizeUploadedImageForStorage(img, { maxDim: 1600, quality: 82, skipBelowChars: 280_000 }).then(
-          (out) => out || img,
-        ),
-      ),
-    );
+    updates.hero_images = await normalizeImageListForStorage(resolvedHeroes, {
+      maxDim: 1280,
+      quality: 76,
+      maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+    });
   }
   if (b.appDownloadUrl !== undefined) {
     const url = cleanText(b.appDownloadUrl, 400);
@@ -7249,6 +7361,218 @@ app.post('/api/admin/storage-cleanup', requireSupabase, requireSuperAdmin, async
   } catch (err) {
     console.error('Storage cleanup error:', err);
     res.status(500).json({ error: 'ডেটা পরিষ্কার করা যায়নি' });
+  }
+});
+
+// Resumable batch image optimizer: shrinks all already-uploaded base64 images down to <= ~100 KB WebP
+const OPTIMIZE_TABLES = ['settings', 'committees', 'notices', 'events', 'news', 'members'] as const;
+type OptimizeTableKey = (typeof OPTIMIZE_TABLES)[number];
+
+app.post('/api/admin/optimize-images', requireSupabase, requireSuperAdmin, async (req, res) => {
+  try {
+    const rawTable = cleanText(req.body?.table, 30) as OptimizeTableKey;
+    const table: OptimizeTableKey = OPTIMIZE_TABLES.includes(rawTable) ? rawTable : 'settings';
+    const rawOffset = Number(req.body?.offset);
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+    const rawBatch = Number(req.body?.batchSize);
+    const batchSize = Number.isFinite(rawBatch) ? Math.min(15, Math.max(1, Math.floor(rawBatch))) : 8;
+
+    let scanned = 0;
+    let optimized = 0;
+    let savedBytes = 0;
+    let nextTable: OptimizeTableKey | null = table;
+    let nextOffset = offset;
+    let done = false;
+
+    const advanceTable = () => {
+      const idx = OPTIMIZE_TABLES.indexOf(table);
+      if (idx >= 0 && idx + 1 < OPTIMIZE_TABLES.length) {
+        nextTable = OPTIMIZE_TABLES[idx + 1];
+        nextOffset = 0;
+      } else {
+        nextTable = null;
+        nextOffset = 0;
+        done = true;
+      }
+    };
+
+    const optOpts = {
+      maxDim: table === 'settings' ? 1280 : table === 'members' || table === 'committees' ? 960 : 1080,
+      quality: 76,
+      maxBytes: STORAGE_IMAGE_TARGET_BYTES,
+      skipBelowChars: STORAGE_IMAGE_SKIP_CHARS,
+    };
+
+    if (table === 'settings') {
+      const { data: row } = await supabase!
+        .from('site_settings')
+        .select('id, logo_url, hero_images')
+        .eq('id', 1)
+        .maybeSingle();
+      if (row) {
+        scanned = 1;
+        const patch: Record<string, any> = {};
+        if (typeof row.logo_url === 'string' && row.logo_url.startsWith('data:image/')) {
+          const nextLogo = await normalizeUploadedImageForStorage(row.logo_url, {
+            maxDim: 512,
+            quality: 80,
+            maxBytes: 85_000,
+            skipBelowChars: 115_000,
+          });
+          if (nextLogo && nextLogo.length < row.logo_url.length) {
+            patch.logo_url = nextLogo;
+            savedBytes += row.logo_url.length - nextLogo.length;
+            optimized += 1;
+          }
+        }
+        if (Array.isArray(row.hero_images) && row.hero_images.length > 0) {
+          let heroChanged = false;
+          const nextHeroes: string[] = [];
+          for (const img of row.hero_images) {
+            if (typeof img === 'string' && img.startsWith('data:image/')) {
+              const out = await normalizeUploadedImageForStorage(img, optOpts);
+              if (out && out.length < img.length) {
+                nextHeroes.push(out);
+                savedBytes += img.length - out.length;
+                heroChanged = true;
+                optimized += 1;
+              } else {
+                nextHeroes.push(img);
+              }
+            } else if (typeof img === 'string') {
+              nextHeroes.push(img);
+            }
+          }
+          if (heroChanged) patch.hero_images = nextHeroes;
+        }
+        if (Object.keys(patch).length > 0) {
+          await supabase!.from('site_settings').update(patch).eq('id', 1);
+        }
+      }
+      advanceTable();
+    } else if (table === 'committees') {
+      const { data: rows } = await supabase!
+        .from('committees')
+        .select('id, assignments')
+        .order('id', { ascending: true })
+        .range(offset, offset + batchSize - 1);
+      const list = Array.isArray(rows) ? rows : [];
+      scanned = list.length;
+      for (const row of list) {
+        const assignments = Array.isArray(row.assignments) ? row.assignments : [];
+        let changed = false;
+        const nextAssignments: any[] = [];
+        for (const a of assignments) {
+          if (a && typeof a.photoUrl === 'string' && a.photoUrl.startsWith('data:image/')) {
+            const out = await normalizeUploadedImageForStorage(a.photoUrl, optOpts);
+            if (out && out.length < a.photoUrl.length) {
+              savedBytes += a.photoUrl.length - out.length;
+              optimized += 1;
+              changed = true;
+              nextAssignments.push({ ...a, photoUrl: out });
+              continue;
+            }
+          }
+          nextAssignments.push(a);
+        }
+        if (changed) {
+          await supabase!.from('committees').update({ assignments: nextAssignments }).eq('id', row.id);
+        }
+      }
+      if (list.length < batchSize) advanceTable();
+      else nextOffset = offset + list.length;
+    } else if (table === 'notices' || table === 'events' || table === 'news') {
+      const { data: rows } = await supabase!
+        .from(table)
+        .select('id, image_url, images')
+        .order('id', { ascending: true })
+        .range(offset, offset + batchSize - 1);
+      const list = Array.isArray(rows) ? rows : [];
+      scanned = list.length;
+      for (const row of list) {
+        const origImgs = Array.isArray(row.images) ? row.images.filter((x: unknown) => typeof x === 'string') : [];
+        const origSingle = typeof row.image_url === 'string' ? row.image_url : '';
+        let changed = false;
+        const nextImgs: string[] = [];
+        for (const img of origImgs) {
+          if (img.startsWith('data:image/')) {
+            const out = await normalizeUploadedImageForStorage(img, optOpts);
+            if (out && out.length < img.length) {
+              savedBytes += img.length - out.length;
+              optimized += 1;
+              changed = true;
+              nextImgs.push(out);
+              continue;
+            }
+          }
+          nextImgs.push(img);
+        }
+        let nextSingle = origSingle;
+        if (origSingle && origSingle.startsWith('data:image/')) {
+          if (nextImgs.length > 0 && origSingle === origImgs[0]) {
+            nextSingle = nextImgs[0];
+          } else {
+            const out = await normalizeUploadedImageForStorage(origSingle, optOpts);
+            if (out && out.length < origSingle.length) {
+              savedBytes += origSingle.length - out.length;
+              optimized += 1;
+              changed = true;
+              nextSingle = out;
+            }
+          }
+        }
+        if (changed) {
+          const patch: Record<string, any> = {};
+          if (origImgs.length > 0) patch.images = nextImgs;
+          if (origSingle) patch.image_url = nextSingle;
+          await supabase!.from(table).update(patch).eq('id', row.id);
+        }
+      }
+      if (list.length < batchSize) advanceTable();
+      else nextOffset = offset + list.length;
+    } else if (table === 'members') {
+      const { data: rows } = await supabase!
+        .from('members')
+        .select('id, photo_url')
+        .not('photo_url', 'is', null)
+        .neq('photo_url', '')
+        .order('id', { ascending: true })
+        .range(offset, offset + batchSize - 1);
+      const list = Array.isArray(rows) ? rows : [];
+      scanned = list.length;
+      for (const row of list) {
+        if (typeof row.photo_url === 'string' && row.photo_url.startsWith('data:image/')) {
+          const out = await normalizeUploadedImageForStorage(row.photo_url, optOpts);
+          if (out && out.length < row.photo_url.length) {
+            const { error } = await supabase!.from('members').update({ photo_url: out }).eq('id', row.id);
+            if (!error) {
+              savedBytes += row.photo_url.length - out.length;
+              optimized += 1;
+            }
+          }
+        }
+      }
+      if (list.length < batchSize) advanceTable();
+      else nextOffset = offset + list.length;
+    }
+
+    if (done) {
+      invalidateBootstrapCache({ mediaChanged: true });
+    }
+
+    res.json({
+      ok: true,
+      table,
+      scanned,
+      optimized,
+      savedBytes,
+      nextTable,
+      nextOffset,
+      done,
+    });
+  } catch (err) {
+    console.error('Optimize images error:', err);
+    res.status(500).json({ error: 'ছবি অপ্টিমাইজ করতে সমস্যা হয়েছে' });
   }
 });
 

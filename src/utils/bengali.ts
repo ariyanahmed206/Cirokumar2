@@ -175,10 +175,10 @@ async function compressDataUrl(
 
   // Step down quality first while keeping full target resolution crisp
   const qualitySteps = Array.from(
-    new Set([initialQuality, 0.72, 0.62, 0.52, 0.44].filter((q) => q <= initialQuality)),
+    new Set([initialQuality, 0.72, 0.64, 0.56, 0.48, 0.4].filter((q) => q <= initialQuality)),
   ).sort((a, b) => b - a);
 
-  let best = encodeFromRender(baseRender, qualitySteps[0] ?? 0.78);
+  let best = encodeFromRender(baseRender, qualitySteps[0] ?? 0.74);
   if (best.length <= targetChars) {
     return best;
   }
@@ -193,15 +193,15 @@ async function compressDataUrl(
     }
   }
 
-  // Only scale resolution gently if the file still exceeds the target byte ceiling
+  // Gently scale resolution down if the file still exceeds the ~100 KB target ceiling
   const naturalMax = Math.max(img.width, img.height);
   const clampedStart = Math.min(maxDim, naturalMax);
-  for (const scale of [0.8, 0.65]) {
-    const nextDim = Math.max(480, Math.round(clampedStart * scale));
+  for (const scale of [0.82, 0.68, 0.54]) {
+    const nextDim = Math.max(400, Math.round(clampedStart * scale));
     if (nextDim >= baseRender.canvas.width && nextDim >= baseRender.canvas.height) continue;
     const scaled = renderCanvasAtDim(img, nextDim);
     if (!scaled) continue;
-    for (const q of [0.6, 0.48]) {
+    for (const q of [0.64, 0.52, 0.42]) {
       const candidate = encodeFromRender(scaled, q);
       if (candidate.length < best.length) {
         best = candidate;
@@ -215,9 +215,9 @@ async function compressDataUrl(
   return best;
 }
 
-const SMART_HD_MAX_DIM = 1280;
-const SMART_HD_QUALITY = 0.84;
-const SMART_HD_TARGET_BYTES = 180_000;
+const SMART_HD_MAX_DIM = 960;
+const SMART_HD_QUALITY = 0.76;
+const SMART_HD_TARGET_BYTES = 95_000;
 
 export function readImageFile(
   file: File,
@@ -229,9 +229,9 @@ export function readImageFile(
   },
 ): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
   const isLegacyOriginal = Boolean(options?.preserveOriginal);
-  const maxDim = options?.maxDim ?? (isLegacyOriginal ? SMART_HD_MAX_DIM : 1200);
-  const quality = options?.quality ?? (isLegacyOriginal ? SMART_HD_QUALITY : 0.82);
-  const targetBytes = options?.targetBytes ?? (isLegacyOriginal ? SMART_HD_TARGET_BYTES : 140_000);
+  const maxDim = options?.maxDim ?? (isLegacyOriginal ? SMART_HD_MAX_DIM : 960);
+  const quality = options?.quality ?? (isLegacyOriginal ? SMART_HD_QUALITY : 0.76);
+  const targetBytes = options?.targetBytes ?? (isLegacyOriginal ? SMART_HD_TARGET_BYTES : 95_000);
   return new Promise((resolve) => {
     if (!isImageFile(file)) {
       resolve({ ok: false, error: 'অনুগ্রহ করে একটি বৈধ ছবি ফাইল নির্বাচন করুন' });
@@ -247,23 +247,23 @@ export function readImageFile(
         const raw = reader.result;
         const lowerType = (file.type || '').toLowerCase();
 
-        // Keep compact animated GIFs intact so animation plays properly
-        if (lowerType === 'image/gif' && raw.length <= 450_000) {
+        // Keep only tiny animated GIFs intact so large GIFs do not bloat storage
+        if (lowerType === 'image/gif' && raw.length <= 135_000) {
           resolve({ ok: true, dataUrl: raw });
           return;
         }
         // Keep tiny SVGs intact
-        if (lowerType === 'image/svg+xml' && raw.length <= 60_000) {
+        if (lowerType === 'image/svg+xml' && raw.length <= 45_000) {
           resolve({ ok: true, dataUrl: raw });
           return;
         }
 
-        // Always resize & compress to crisp HD WebP/JPEG so uploads are fast, lightweight & never hit 413 limits
+        // Always resize & compress down to ~95 KB WebP/JPEG to minimize storage & egress
         const output = await compressDataUrl(raw, maxDim, quality, targetBytes);
         const safeRaw =
           lowerType !== 'image/svg+xml' &&
           output.length >= raw.length &&
-          raw.length <= Math.round(targetBytes * 1.45) &&
+          raw.length <= Math.round(targetBytes * 1.38) &&
           /^data:image\/(jpeg|jpg|png|gif|webp);base64,/i.test(raw);
         resolve({ ok: true, dataUrl: safeRaw ? raw : output });
       } else {

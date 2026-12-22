@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Database,
   HardDrive,
+  ImageDown,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -73,6 +74,8 @@ export function AdminStoragePanel() {
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [pendingTarget, setPendingTarget] = useState<StorageCleanupOption | null>(null);
   const [cleaning, setCleaning] = useState<boolean>(false);
+  const [optimizing, setOptimizing] = useState<boolean>(false);
+  const [optimizeStatus, setOptimizeStatus] = useState<string>('');
 
   const loadStats = useCallback(
     async (days = retentionDays) => {
@@ -134,6 +137,66 @@ export function AdminStoragePanel() {
       showToast(err?.message || 'ক্লিনআপ ব্যর্থ হয়েছে', 'error');
     } finally {
       setCleaning(false);
+    }
+  };
+
+  const handleOptimizeAllImages = async () => {
+    if (optimizing) return;
+    setOptimizing(true);
+    let table: string | null = 'settings';
+    let offset = 0;
+    let totalScanned = 0;
+    let totalOptimized = 0;
+    let totalSaved = 0;
+    const tableLabels: Record<string, string> = {
+      settings: 'লোগো ও হিরো ছবি',
+      committees: 'কমিটির ছবি',
+      notices: 'নোটিশের ছবি',
+      events: 'ইভেন্টের ছবি',
+      news: 'নিউজের ছবি',
+      members: 'সদস্যদের ছবি',
+    };
+    try {
+      while (table) {
+        setOptimizeStatus(
+          `${tableLabels[table] || table} পরীক্ষা হচ্ছে... (এখন পর্যন্ত ${toBnDigits(totalOptimized)}টি ছোট হয়েছে, ${formatBytesBn(totalSaved)} বেঁচেছে)`,
+        );
+        const res: Response = await fetch('/api/admin/optimize-images', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders(),
+          },
+          body: JSON.stringify({ table, offset, batchSize: 8 }),
+        });
+        const data: Record<string, any> | null = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || 'ছবি ছোট করতে সমস্যা হয়েছে');
+        }
+        totalScanned += Number(data.scanned || 0);
+        totalOptimized += Number(data.optimized || 0);
+        totalSaved += Number(data.savedBytes || 0);
+        if (data.done || !data.nextTable) {
+          table = null;
+        } else {
+          table = String(data.nextTable);
+          offset = Number(data.nextOffset || 0);
+        }
+      }
+      const summary =
+        totalOptimized > 0
+          ? `সম্পন্ন! ${toBnDigits(totalScanned)}টি রেকর্ড পরীক্ষা করে ${toBnDigits(totalOptimized)}টি ছবি ~১০০ KB-তে ছোট করা হয়েছে (মোট ${formatBytesBn(totalSaved)} জায়গা বেঁচেছে)।`
+          : `সম্পন্ন! ${toBnDigits(totalScanned)}টি রেকর্ড পরীক্ষা করা হয়েছে — সব ছবি আগেই ~১০০ KB বা তার কম।`;
+      setOptimizeStatus(summary);
+      showToast(summary);
+      await loadStats(retentionDays);
+    } catch (err: any) {
+      const msg = err?.message || 'ছবি অপ্টিমাইজ ব্যর্থ হয়েছে';
+      setOptimizeStatus(msg);
+      showToast(msg, 'error');
+    } finally {
+      setOptimizing(false);
     }
   };
 
@@ -249,6 +312,43 @@ export function AdminStoragePanel() {
               </p>
             </div>
           </div>
+        ) : null}
+      </div>
+
+      {/* Image Size Optimizer (~100 KB) */}
+      <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-5 sm:p-6 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+              <ImageDown className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                সব ছবি ~১০০ KB-তে ছোট করুন
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                আগে আপলোড করা বড় সদস্য, নোটিশ, ইভেন্ট, নিউজ, কমিটি, লোগো ও হিরো ছবিগুলো এক ক্লিকে ~১০০ KB WebP-তে ছোট করে স্টোরেজ ও ইগ্রেস বাঁচান। নতুন আপলোডগুলোও এখন স্বয়ংক্রিয়ভাবে ~১০০ KB হয়ে জমা হবে।
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={optimizing}
+            onClick={() => void handleOptimizeAllImages()}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-60 cursor-pointer shrink-0"
+          >
+            {optimizing ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ImageDown className="w-4 h-4" />
+            )}
+            <span>{optimizing ? 'ছবি ছোট হচ্ছে...' : 'এখনই সব ছবি ছোট করুন'}</span>
+          </button>
+        </div>
+        {optimizeStatus ? (
+          <p className="text-xs font-medium text-blue-900 bg-white/80 border border-blue-200 rounded-lg px-3.5 py-2">
+            {optimizeStatus}
+          </p>
         ) : null}
       </div>
 
