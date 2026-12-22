@@ -217,6 +217,13 @@ interface StoreContextValue {
     id: string,
     reviewNote?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
+  bulkApproveMemberEditRequests: (
+    ids: string[],
+    reviewNote?: string,
+  ) => Promise<{ ok: boolean; approved?: number; skipped?: number; error?: string }>;
+  bulkDeleteMemberEditRequests: (
+    ids: string[],
+  ) => Promise<{ ok: boolean; deleted?: number; error?: string }>;
 
   // Member Authentication (MemberNo + Password / Default 1234, Email PIN Reset, Admin Reset)
   currentMemberAuth: Member | null;
@@ -235,6 +242,12 @@ interface StoreContextValue {
     memberId: string,
     payload: MemberCredentialUpdatePayload,
   ) => Promise<{ ok: boolean; member?: Member; emailed?: boolean; emailError?: string; usingDefaultPassword?: boolean; error?: string }>;
+  adminResetAllMemberPasswords: () => Promise<{
+    ok: boolean;
+    resetCount?: number;
+    affectedCount?: number;
+    error?: string;
+  }>;
   updateMemberShareUsername: (
     username: string | null,
   ) => Promise<{ ok: boolean; username?: string; member?: Member; error?: string }>;
@@ -431,9 +444,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
   const [moderatorActivities, setModeratorActivities] = useState<ModeratorActivity[]>([]);
   const [memberEditRequests, setMemberEditRequests] = useState<MemberEditRequest[]>([]);
-  // Keep admin & member session tokens strictly in memory (never in localStorage/sessionStorage)
+  // Keep admin token in memory; persist member bearer token in localStorage so mobile/iframe reloads never kick members out
   const adminTokenRef = useRef<string | null>(null);
-  const memberTokenRef = useRef<string | null>(null);
+  const memberTokenRef = useRef<string | null>(
+    (() => {
+      try {
+        return typeof window !== 'undefined'
+          ? window.localStorage.getItem('cksbd_member_token_v1')
+          : null;
+      } catch {
+        return null;
+      }
+    })(),
+  );
+  const persistMemberToken = useCallback((token: string | null) => {
+    memberTokenRef.current = token;
+    try {
+      if (typeof window === 'undefined') return;
+      if (token) {
+        window.localStorage.setItem('cksbd_member_token_v1', token);
+      } else {
+        window.localStorage.removeItem('cksbd_member_token_v1');
+      }
+    } catch {
+      // ignore storage quota / privacy mode errors
+    }
+  }, []);
   const [currentMemberAuth, setCurrentMemberAuth] = useState<Member | null>(null);
   const [memberUsingDefaultPassword, setMemberUsingDefaultPassword] = useState(false);
   const [isCheckingMemberAuth, setIsCheckingMemberAuth] = useState(true);
@@ -1201,11 +1237,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } | null;
         if (cancelled || !body || !body.configured) return;
         if (body.authenticated && body.member) {
-          if (body.token) memberTokenRef.current = body.token;
+          if (body.token) persistMemberToken(body.token);
           setCurrentMemberAuth(body.member);
           setMemberUsingDefaultPassword(Boolean(body.usingDefaultPassword));
         } else {
-          memberTokenRef.current = null;
+          persistMemberToken(null);
           setCurrentMemberAuth(null);
           setMemberUsingDefaultPassword(false);
         }
@@ -3214,17 +3250,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok || !body.ok || !body.member) {
         return { ok: false, error: body.error || 'সদস্য নম্বর বা পাসওয়ার্ড সঠিক নয়' };
       }
-      if (body.token) memberTokenRef.current = body.token;
+      if (body.token) persistMemberToken(body.token);
       setCurrentMemberAuth(body.member as Member);
       setMemberUsingDefaultPassword(Boolean(body.usingDefaultPassword));
       setIsCheckingMemberAuth(false);
       return { ok: true };
     },
-    [isCloudSynced],
+    [isCloudSynced, persistMemberToken],
   );
 
   const logoutMember = useCallback(() => {
-    memberTokenRef.current = null;
+    persistMemberToken(null);
     setCurrentMemberAuth(null);
     setMemberUsingDefaultPassword(false);
     setIsCheckingMemberAuth(false);
@@ -3232,7 +3268,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       fetch('/api/member-auth/logout', { method: 'POST', credentials: 'include', cache: 'no-store' })
         .catch(() => undefined);
     }
-  }, [isCloudSynced]);
+  }, [isCloudSynced, persistMemberToken]);
 
   const changeMemberPassword = useCallback(
     async (currentPassword: string, newPassword: string): Promise<{ ok: boolean; error?: string }> => {
@@ -3251,16 +3287,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
         if (res.status === 401 && !body.error?.includes('বর্তমান পাসওয়ার্ড')) {
-          memberTokenRef.current = null;
+          persistMemberToken(null);
           setCurrentMemberAuth(null);
         }
         return { ok: false, error: body.error || 'পাসওয়ার্ড পরিবর্তন করা যায়নি' };
       }
-      if (body.token) memberTokenRef.current = body.token;
+      if (body.token) persistMemberToken(body.token);
       setMemberUsingDefaultPassword(false);
       return { ok: true };
     },
-    [currentMemberAuth, isCloudSynced, memberAuthHeaders],
+    [currentMemberAuth, isCloudSynced, memberAuthHeaders, persistMemberToken],
   );
 
   const requestMemberPasswordReset = useCallback(
@@ -4265,6 +4301,88 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshMemberEditRequests, currentAdmin],
   );
 
+  const bulkApproveMemberEditRequests = useCallback(
+    async (
+      ids: string[],
+      reviewNote?: string,
+    ): Promise<{ ok: boolean; approved?: number; skipped?: number; error?: string }> => {
+      if (ids.length === 0) return { ok: false, error: 'অন্তত একটি আবেদন নির্বাচন করুন' };
+      if (isCloudSynced) {
+        const res = await fetch('/api/admin/member-edit-requests/bulk-approve', {
+          method: 'POST',
+          headers: authHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ ids, reviewNote }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.ok) {
+          return { ok: false, error: body.error || 'একসাথে অনুমোদন করা যায়নি' };
+        }
+        await Promise.all([refreshFromServer(), refreshMemberEditRequests()]);
+        return { ok: true, approved: Number(body.approved || 0), skipped: Number(body.skipped || 0) };
+      }
+      let approved = 0;
+      for (const id of ids) {
+        const r = await approveMemberEditRequest(id, reviewNote);
+        if (r.ok) approved += 1;
+      }
+      return { ok: true, approved, skipped: ids.length - approved };
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, refreshMemberEditRequests, approveMemberEditRequest],
+  );
+
+  const bulkDeleteMemberEditRequests = useCallback(
+    async (ids: string[]): Promise<{ ok: boolean; deleted?: number; error?: string }> => {
+      if (ids.length === 0) return { ok: false, error: 'অন্তত একটি আবেদন নির্বাচন করুন' };
+      if (isCloudSynced) {
+        const res = await fetch('/api/admin/member-edit-requests/bulk-delete', {
+          method: 'POST',
+          headers: authHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ ids }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.ok) {
+          return { ok: false, error: body.error || 'নির্বাচিত আবেদনগুলো মুছা যায়নি' };
+        }
+        await refreshMemberEditRequests();
+        return { ok: true, deleted: Number(body.deleted || ids.length) };
+      }
+      const idSet = new Set(ids);
+      setState((prev) => ({
+        ...prev,
+        memberEditRequests: (prev.memberEditRequests || []).filter((r) => !idSet.has(r.id)),
+      }));
+      return { ok: true, deleted: ids.length };
+    },
+    [isCloudSynced, authHeaders, refreshMemberEditRequests],
+  );
+
+  const adminResetAllMemberPasswords = useCallback(async (): Promise<{
+    ok: boolean;
+    resetCount?: number;
+    affectedCount?: number;
+    error?: string;
+  }> => {
+    if (!isCloudSynced) {
+      return { ok: true, resetCount: stateRef.current.members.length, affectedCount: stateRef.current.members.length };
+    }
+    const res = await fetch('/api/admin/members/reset-all-passwords', {
+      method: 'POST',
+      headers: authHeaders(),
+      credentials: 'include',
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.ok) {
+      return { ok: false, error: body.error || 'সবার পাসওয়ার্ড রিসেট করা যায়নি' };
+    }
+    return {
+      ok: true,
+      resetCount: Number(body.resetCount || 0),
+      affectedCount: Number(body.affectedCount || 0),
+    };
+  }, [isCloudSynced, authHeaders]);
+
   // Auto-load staff accounts, moderator activities (admin only) & member edit requests (admin + moderator)
   useEffect(() => {
     if (currentAdmin) {
@@ -4448,6 +4566,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       submitMemberEditRequest,
       approveMemberEditRequest,
       rejectMemberEditRequest,
+      bulkApproveMemberEditRequests,
+      bulkDeleteMemberEditRequests,
       importBackupJson,
       resetAllData,
       getAuthHeaders: authHeaders,
@@ -4460,6 +4580,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       changeMemberPassword,
       requestMemberPasswordReset,
       adminUpdateMemberCredentials,
+      adminResetAllMemberPasswords,
       updateMemberShareUsername,
       fetchMemberInboxThreads,
       fetchMemberConversation,
@@ -4548,6 +4669,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       submitMemberEditRequest,
       approveMemberEditRequest,
       rejectMemberEditRequest,
+      bulkApproveMemberEditRequests,
+      bulkDeleteMemberEditRequests,
       importBackupJson,
       resetAllData,
       authHeaders,
@@ -4560,6 +4683,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       changeMemberPassword,
       requestMemberPasswordReset,
       adminUpdateMemberCredentials,
+      adminResetAllMemberPasswords,
       updateMemberShareUsername,
       fetchMemberInboxThreads,
       fetchMemberConversation,

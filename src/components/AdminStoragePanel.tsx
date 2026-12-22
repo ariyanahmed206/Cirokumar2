@@ -14,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { toBnDigits } from '../utils/bengali';
+import { downloadMembersCsv, toBnDigits } from '../utils/bengali';
 import { exportFullDatabaseBackup, importFullDatabaseBackup } from '../utils/fullBackup';
 import { ConfirmActionModal } from './ConfirmActionModal';
 
@@ -73,7 +73,7 @@ function formatBytesBn(bytes: number): string {
 }
 
 export function AdminStoragePanel() {
-  const { getAuthHeaders, showToast } = useStore();
+  const { state, getAuthHeaders, showToast } = useStore();
   const [retentionDays, setRetentionDays] = useState<number>(30);
   const [stats, setStats] = useState<StorageStatsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -426,15 +426,15 @@ export function AdminStoragePanel() {
         ) : null}
       </div>
 
-      {/* Full Database Migration Backup & Restore (includes ALL photos) */}
+      {/* Unified Full Backup & Restore (includes ALL photos + CSV) */}
       <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-5 sm:p-6 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <h3 className="text-sm sm:text-base font-bold text-slate-900">
-              সম্পূর্ণ ব্যাকআপ ও ডাটাবেজ পরিবর্তন (ছবিসহ)
+              সম্পূর্ণ ব্যাকআপ ও রিস্টোর (ছবিসহ)
             </h3>
             <p className="text-xs text-slate-600">
-              ডাটাবেজ পরিবর্তনের আগে সব সদস্য, প্রোফাইল তথ্য, আসল প্রোফাইল ছবি, কমিটি, নোটিশ, ইভেন্ট, নিউজ, লোগো ও হিরো ব্যানার এক ফাইলে ডাউনলোড করে রাখুন। নতুন Supabase কানেক্ট করার পর সেই ফাইলটি এখানে আপলোড করলেই সবকিছু ফিরে আসবে।
+              সকল সদস্য, প্রোফাইল তথ্য, আসল প্রোফাইল ছবি, কমিটি, নোটিশ, ইভেন্ট, নিউজ, লোগো ও হিরো ব্যানার এক ফাইলে (ছবিসহ JSON) ডাউনলোড বা নতুন ডাটাবেজে (Cloudflare D1 / Supabase) রিস্টোর করুন।
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -450,6 +450,18 @@ export function AdminStoragePanel() {
                 <Download className="w-3.5 h-3.5" />
               )}
               <span>{backupBusy === 'export' ? 'সেভ হচ্ছে...' : 'ছবিসহ ব্যাকআপ ডাউনলোড'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(backupBusy)}
+              onClick={() => {
+                downloadMembersCsv(state.members);
+                showToast('সদস্য তালিকা CSV ডাউনলোড হয়েছে');
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-60 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>সদস্য তালিকা (CSV)</span>
             </button>
             <input
               ref={backupInputRef}

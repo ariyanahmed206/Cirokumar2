@@ -14,6 +14,7 @@ import {
   Globe,
   History,
   Image as ImageIcon,
+  KeyRound,
   Layers,
   Link2,
   Loader2,
@@ -41,7 +42,6 @@ import {
 import { useStore } from '../context/StoreContext';
 import { BLOOD_GROUPS, Member, PaymentAccountType, PaymentMethod, StaffRole } from '../types';
 import {
-  downloadFullBackupJson,
   downloadMembersCsv,
   formatBnDate,
   getInitials,
@@ -51,7 +51,6 @@ import {
   readPdfFile,
   toBnDigits,
 } from '../utils/bengali';
-import { exportFullDatabaseBackup, importFullDatabaseBackup } from '../utils/fullBackup';
 import {
   findAvailableGapMemberNos,
   findDuplicateMemberGroups,
@@ -123,7 +122,7 @@ const TABS: {
   { id: 'notifications', label: 'বিজ্ঞপ্তি ও বার্তা', icon: Bell },
   { id: 'donations', label: 'ডোনেশন ব্যবস্থাপনা', icon: CreditCard, adminOnly: true },
   { id: 'activities', label: 'মডারেটর অ্যাক্টিভিটি', icon: History, adminOnly: true },
-  { id: 'storage', label: 'ডাটাবেজ স্টোরেজ', icon: Database, adminOnly: true },
+  { id: 'storage', label: 'স্টোরেজ ও ব্যাকআপ', icon: Database, adminOnly: true },
   { id: 'admins', label: 'এডমিন সেটিংস', icon: ShieldCheck, adminOnly: true },
   { id: 'settings', label: 'সাইট সেটিংস', icon: Globe, adminOnly: true },
 ];
@@ -171,6 +170,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     refreshModeratorActivities,
     refreshMemberEditRequests,
     adminUpdateMemberCredentials,
+    adminResetAllMemberPasswords,
     importBackupJson,
     resetAllData,
     getAuthHeaders,
@@ -350,12 +350,6 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [savingConstitution, setSavingConstitution] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const logoRef = useRef<HTMLInputElement | null>(null);
-  const backupRef = useRef<HTMLInputElement | null>(null);
-  const [backupBusy, setBackupBusy] = useState<'export' | 'import' | null>(null);
-  const [backupStatus, setBackupStatus] = useState<string>('');
-  const [backupMergeMode, setBackupMergeMode] = useState<'append_keep_existing' | 'upsert'>(
-    'append_keep_existing',
-  );
   const csvRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -1502,6 +1496,37 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                                 </span>
                               ) : null}
                             </button>
+                            {isSuperAdmin ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingConfirm({
+                                    title: 'সবার পাসওয়ার্ড ডিফল্ট করুন',
+                                    message:
+                                      'আপনি কি সকল সদস্যের পাসওয়ার্ড এক ক্লিকে ডিফল্ট (1234) করে দিতে চান? পুরোনো কাস্টম পাসওয়ার্ডগুলো মুছে যাবে এবং সকল সদস্যকে পুনরায় 1234 দিয়ে লগইন করতে হবে।',
+                                    confirmLabel: 'হ্যাঁ, সবার পাসওয়ার্ড 1234 করুন',
+                                    tone: 'danger',
+                                    busyLabel: 'রিসেট হচ্ছে...',
+                                    action: async () => {
+                                      const res = await adminResetAllMemberPasswords();
+                                      if (!res.ok) {
+                                        showToast(res.error || 'পাসওয়ার্ড রিসেট করা যায়নি', 'error');
+                                        return;
+                                      }
+                                      showToast(
+                                        res.resetCount && res.resetCount > 0
+                                          ? `${toBnDigits(res.resetCount)} জন সদস্যের পাসওয়ার্ড ডিফল্ট (1234) করা হয়েছে`
+                                          : 'সব সদস্যের পাসওয়ার্ড ইতিমধ্যেই ডিফল্ট (1234) অবস্থায় আছে',
+                                      );
+                                    },
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-md border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-xs font-semibold transition-colors cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                                <span>সবার পাসওয়ার্ড ডিফল্ট (১২৩৪)</span>
+                              </button>
+                            ) : null}
                             <span className="inline-flex items-center gap-1.5 text-xs text-amber-700">
                               <span className="w-2 h-2 rounded-full bg-amber-500" />
                               <span>কমিটিতে যুক্ত সদস্য</span>
@@ -3670,7 +3695,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         {
                           id: 'backup',
                           label: 'ডেটা ব্যাকআপ ও রিস্টোর',
-                          meta: 'JSON / CSV ডাউনলোড ও রিস্টোর',
+                          meta: 'স্টোরেজ ও ব্যাকআপ ট্যাবে যান',
                           icon: Database,
                         },
                         ...(!isCloudSynced
@@ -3695,7 +3720,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         <button
                           key={card.id}
                           type="button"
-                          onClick={() => setSettingsSection(card.id)}
+                          onClick={() => {
+                            if (card.id === 'backup') {
+                              setSettingsSection(null);
+                              setTab('storage');
+                              return;
+                            }
+                            setSettingsSection(card.id);
+                          }}
                           className={`group flex flex-col justify-between gap-2.5 p-4 min-h-[104px] rounded-xl border bg-white text-slate-900 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-700 ${
                             card.id === 'reset'
                               ? 'border-red-200 hover:border-red-400 hover:bg-red-50/40'
@@ -3922,162 +3954,26 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   ) : null}
 
                   {settingsSection === 'backup' ? (
-                    <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-                      <div>
-                        <h2 className="text-base font-bold text-slate-900">ডেটা ব্যাকআপ ও রিস্টোর</h2>
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <h2 className="text-base font-bold text-slate-900">
+                          ব্যাকআপ ও রিস্টোর এখন এক জায়গায়
+                        </h2>
                         <p className="text-xs text-slate-600">
-                          ডাটাবেজ পরিবর্তনের আগে সকল সদস্য, প্রোফাইল তথ্য, আসল প্রোফাইল ছবি, নোটিশ, ইভেন্ট, নিউজ, কমিটি, লোগো ও হিরো ব্যানার সম্পূর্ণভাবে JSON ফাইলে সেভ বা নতুন ডাটাবেজে রিস্টোর করুন।
+                          ছবিসহ সম্পূর্ণ JSON ব্যাকআপ, CSV ডাউনলোড এবং রিস্টোর এখন <strong>স্টোরেজ ও ব্যাকআপ</strong> ট্যাবে একত্রিত করা হয়েছে।
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <button
-                          type="button"
-                          disabled={Boolean(backupBusy)}
-                          onClick={async () => {
-                            if (isCloudSynced) {
-                              setBackupBusy('export');
-                              setBackupStatus('সম্পূর্ণ ব্যাকআপ তৈরি হচ্ছে...');
-                              const res = await exportFullDatabaseBackup(getAuthHeaders, (p) =>
-                                setBackupStatus(p.message),
-                              );
-                              setBackupBusy(null);
-                              if (!res.ok) {
-                                setBackupStatus(res.error);
-                                showToast(res.error, 'error');
-                                return;
-                              }
-                              const msg = `${toBnDigits(res.memberCount)} জন সদস্য ও ${toBnDigits(res.photoCount)} টি প্রোফাইল ছবিসহ ব্যাকআপ ডাউনলোড হয়েছে!`;
-                              setBackupStatus(msg);
-                              showToast(msg);
-                            } else {
-                              const { admins: _admins, ...exportable } = state;
-                              downloadFullBackupJson(exportable);
-                              showToast('সম্পূর্ণ JSON ব্যাকআপ ডাউনলোড হয়েছে');
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>
-                            {backupBusy === 'export' ? 'ছবিসহ সেভ হচ্ছে...' : 'সম্পূর্ণ ব্যাকআপ (ছবিসহ JSON)'}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            downloadMembersCsv(state.members);
-                            showToast('সদস্য তালিকা CSV ডাউনলোড হয়েছে');
-                          }}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>সদস্য তালিকা (CSV)</span>
-                        </button>
-                        <input
-                          ref={backupRef}
-                          type="file"
-                          accept="application/json,.json"
-                          className="hidden"
-                          onChange={async (e) => {
-                            const file = e.target.files?.[0];
-                            if (!file) return;
-                            setBackupBusy('import');
-                            setBackupStatus('ব্যাকআপ ফাইল পড়া হচ্ছে...');
-                            try {
-                              const rawText = await file.text();
-                              if (isCloudSynced) {
-                                const res = await importFullDatabaseBackup(
-                                  rawText,
-                                  getAuthHeaders,
-                                  (p) => setBackupStatus(p.message),
-                                  { mergeMode: backupMergeMode },
-                                );
-                                if (!res.ok) {
-                                  setBackupStatus(res.error);
-                                  showToast(res.error || 'রিস্টোর ব্যর্থ হয়েছে', 'error');
-                                } else {
-                                  const msg =
-                                    backupMergeMode === 'append_keep_existing'
-                                      ? `সম্পন্ন! ${toBnDigits(res.insertedCount)} জন নতুন সদস্য আগেরগুলোর সাথে যুক্ত হয়েছে (${toBnDigits(res.skippedCount)} জন আগে থেকেই ছিল, তাই বদলানো হয়নি)। ফাইলে মোট ${toBnDigits(res.photoCount)} টি ছবি ছিল।`
-                                      : `${toBnDigits(res.memberCount)} জন সদস্য ও ${toBnDigits(res.photoCount)} টি ছবি সফলভাবে আপডেট/রিস্টোর হয়েছে!`;
-                                  setBackupStatus(msg);
-                                  showToast(msg);
-                                }
-                              } else {
-                                const res = await importBackupJson(rawText);
-                                if (!res.ok) {
-                                  showToast(res.error || 'রিস্টোর ব্যর্থ হয়েছে', 'error');
-                                } else {
-                                  showToast('ব্যাকআপ সফলভাবে রিস্টোর হয়েছে!');
-                                }
-                              }
-                            } finally {
-                              setBackupBusy(null);
-                              if (backupRef.current) backupRef.current.value = '';
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          disabled={Boolean(backupBusy)}
-                          onClick={() => backupRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded-lg hover:bg-blue-100 disabled:opacity-60 cursor-pointer"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>
-                            {backupBusy === 'import' ? 'রিস্টোর হচ্ছে...' : 'ব্যাকআপ রিস্টোর (ছবিসহ JSON)'}
-                          </span>
-                        </button>
-                      </div>
-                      <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2">
-                        <p className="text-[11px] font-semibold text-slate-700">
-                          আপলোডের সময় মার্জ মোড বেছে নিন:
-                        </p>
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <label
-                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition ${
-                              backupMergeMode === 'append_keep_existing'
-                                ? 'border-emerald-500 bg-emerald-50 text-emerald-900 font-semibold'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="settingsBackupMergeMode"
-                              value="append_keep_existing"
-                              checked={backupMergeMode === 'append_keep_existing'}
-                              onChange={() => setBackupMergeMode('append_keep_existing')}
-                              className="accent-emerald-700"
-                            />
-                            <span>আগেরগুলোর সাথে যুক্ত করুন (নিরাপদ মার্জ — সুপারিশকৃত)</span>
-                          </label>
-                          <label
-                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition ${
-                              backupMergeMode === 'upsert'
-                                ? 'border-amber-500 bg-amber-50 text-amber-900 font-semibold'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="settingsBackupMergeMode"
-                              value="upsert"
-                              checked={backupMergeMode === 'upsert'}
-                              onChange={() => setBackupMergeMode('upsert')}
-                              className="accent-amber-600"
-                            />
-                            <span>একই আইডি আপডেট/ওভাররাইট করুন</span>
-                          </label>
-                        </div>
-                        <p className="text-[11px] text-slate-500">
-                          নিরাপদ মার্জ চালু থাকলে বর্তমান ডাটাবেজের ৪০০+ বা অন্য কোনো বিদ্যমান সদস্য মুছবে বা বদলাবে না—কেবল নতুন সদস্যরা (আইডি বা নাম+ফোন অনুযায়ী আলাদা) ছবিসহ যুক্ত হবে।
-                        </p>
-                      </div>
-                      {backupStatus ? (
-                        <p className="text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2">
-                          {backupStatus}
-                        </p>
-                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsSection(null);
+                          setTab('storage');
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer shrink-0"
+                      >
+                        <Database className="w-3.5 h-3.5" />
+                        <span>স্টোরেজ ও ব্যাকআপ খুলুন</span>
+                      </button>
                     </div>
                   ) : null}
 

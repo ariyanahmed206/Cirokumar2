@@ -443,13 +443,19 @@ async function resolveMemberSessionWithMeta(req: Request): Promise<{
   ) {
     return null;
   }
-  const [memberRes, extras] = await Promise.all([
+  const [memberRes, initialExtras] = await Promise.all([
     supabase.from('members').select('*').eq('id', extracted.memberId).maybeSingle(),
     loadSiteExtras(),
   ]);
   if (memberRes.error || !memberRes.data) return null;
-  const currentVer = Number(extras.memberAuthVersions?.[extracted.memberId] || 1);
-  if (extracted.ver !== currentVer) return null;
+  let extras = initialExtras;
+  let currentVer = Number(extras.memberAuthVersions?.[extracted.memberId] || 1);
+  if (extracted.ver !== currentVer) {
+    // Retry once against fresh DB state so a stale in-memory cache never kicks out a valid member session
+    extras = await loadSiteExtras(true);
+    currentVer = Number(extras.memberAuthVersions?.[extracted.memberId] || 1);
+    if (extracted.ver !== currentVer) return null;
+  }
   const usingDefaultPassword = !extras.memberAuthHashes?.[extracted.memberId];
   return {
     memberRow: memberRes.data as Record<string, any>,
@@ -3980,6 +3986,22 @@ app.get('/api/media-manifest', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(503).json({ transient: true, error: 'মিডিয়া তালিকা সাময়িকভাবে ব্যস্ত' });
     return;
+  }
+
+  // Self-heal stale thumb_bundle whenever live manifest has more public photos or a logo
+  const nowManifestCheck = Date.now();
+  const manifestMemberCount = Object.keys(entry.publicManifest.members || {}).length;
+  const manifestHasLogo = Boolean(entry.publicManifest.settings?.logoUrl);
+  if (
+    thumbBundleState.loadedFromDb &&
+    !thumbBundleBuildPromise &&
+    nowManifestCheck - lastThumbBuildAttemptAt > 60_000 &&
+    (manifestMemberCount > Object.keys(thumbBundleState.members).length ||
+      (manifestHasLogo && !thumbBundleState.logo))
+  ) {
+    thumbBundleState.complete = false;
+    lastThumbBuildAttemptAt = nowManifestCheck;
+    void buildMissingThumbsStep(12).catch(() => undefined);
   }
 
   if (!isStaff && !hasAuthAttempt) {
@@ -8031,6 +8053,203 @@ app.get('/api/admin/member-edit-requests', requireSupabase, requireStaff, async 
 });
 
 app.post(
+  '/api/admin/member-edit-requests/bulk-approve',
+  requireSupabase,
+  requireStaff,
+  async (req, res) => {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = Array.from(
+      new Set(
+        rawIds
+          .map((v: unknown) => cleanText(v, 80))
+          .filter((v: string): v is string => v.length > 0),
+      ),
+    ).slice(0, 100);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'অনুমোদনের জন্য অন্তত একটি আবেদন নির্বাচন করুন' });
+      return;
+    }
+    const adminUsername = res.locals.adminUser as string;
+    const reviewNote = cleanText(req.body?.reviewNote, 300) || null;
+    const nowIso = new Date().toISOString();
+    let approved = 0;
+    let skipped = 0;
+
+    for (const id of ids) {
+      const { data: primaryRow, error: pErr } = await supabase!
+        .from('member_edit_requests')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+
+      let source: 'primary' | 'fallback' | null = null;
+      let memberId = '';
+      let status = '';
+      let proposedData: Record<string, any> = {};
+      let fallbackRow: Record<string, any> | null = null;
+
+      if (!pErr && primaryRow) {
+        source = 'primary';
+        memberId = primaryRow.member_id;
+        status = primaryRow.status;
+        proposedData = primaryRow.proposed_data || {};
+      } else {
+        const { data: fbRow } = await supabase!
+          .from('moderator_activities')
+          .select('*')
+          .eq('id', id)
+          .eq('entity_type', 'member_edit_request')
+          .maybeSingle();
+        if (fbRow) {
+          source = 'fallback';
+          fallbackRow = fbRow;
+          memberId = fbRow.entity_id;
+          status = fbRow.after_data?.status || 'pending';
+          proposedData = fbRow.after_data?.proposedData || {};
+        }
+      }
+
+      if (!source || status !== 'pending') {
+        skipped += 1;
+        continue;
+      }
+
+      const memberUpdates: Record<string, any> = {};
+      if (proposedData.name !== undefined) memberUpdates.name = proposedData.name;
+      if (proposedData.age !== undefined) memberUpdates.age = Number(proposedData.age);
+      if (proposedData.profession !== undefined) memberUpdates.profession = proposedData.profession;
+      if (proposedData.area !== undefined) memberUpdates.area = proposedData.area;
+      if (proposedData.bloodGroup !== undefined)
+        memberUpdates.blood_group = proposedData.bloodGroup || null;
+      if (proposedData.education !== undefined) memberUpdates.education = proposedData.education || null;
+      if (proposedData.phone !== undefined) memberUpdates.phone = proposedData.phone || null;
+      if (proposedData.email !== undefined) memberUpdates.email = proposedData.email || null;
+      if (proposedData.hobbies !== undefined) memberUpdates.hobbies = proposedData.hobbies || null;
+      if (proposedData.about !== undefined) memberUpdates.about = proposedData.about || null;
+      if (proposedData.photoVisible !== undefined)
+        memberUpdates.photo_visible = Boolean(proposedData.photoVisible);
+      if (proposedData.photoUrl !== undefined) memberUpdates.photo_url = proposedData.photoUrl || null;
+
+      if (proposedData.bloodGroup !== undefined) {
+        await saveMemberBloodGroupExtra(memberId, proposedData.bloodGroup || null);
+      }
+
+      if (Object.keys(memberUpdates).length > 0) {
+        let { error: updMemErr } = await supabase!
+          .from('members')
+          .update(memberUpdates)
+          .eq('id', memberId);
+        if (updMemErr && isMissingSchemaError(updMemErr) && 'blood_group' in memberUpdates) {
+          const { blood_group: _ignore, ...fallbackUpdates } = memberUpdates;
+          if (Object.keys(fallbackUpdates).length > 0) {
+            const retry = await supabase!.from('members').update(fallbackUpdates).eq('id', memberId);
+            updMemErr = retry.error;
+          } else {
+            updMemErr = null;
+          }
+        }
+        if (updMemErr) {
+          skipped += 1;
+          continue;
+        }
+      }
+
+      if (source === 'primary') {
+        await supabase!
+          .from('member_edit_requests')
+          .update({
+            status: 'approved',
+            reviewed_at: nowIso,
+            reviewed_by: adminUsername,
+            review_note: reviewNote,
+          })
+          .eq('id', id);
+      } else if (fallbackRow) {
+        await supabase!
+          .from('moderator_activities')
+          .update({
+            after_data: {
+              ...(fallbackRow.after_data || {}),
+              status: 'approved',
+              reviewedAt: nowIso,
+              reviewedBy: adminUsername,
+              reviewNote,
+            },
+          })
+          .eq('id', id);
+      }
+      approved += 1;
+    }
+
+    if (approved > 0) {
+      invalidateBootstrapCache({ mediaChanged: true });
+    }
+    res.json({ ok: true, approved, skipped });
+  },
+);
+
+app.post(
+  '/api/admin/member-edit-requests/bulk-delete',
+  requireSupabase,
+  requireStaff,
+  async (req, res) => {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = Array.from(
+      new Set(
+        rawIds
+          .map((v: unknown) => cleanText(v, 80))
+          .filter((v: string): v is string => v.length > 0),
+      ),
+    ).slice(0, 200);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'মুছে ফেলার জন্য অন্তত একটি আবেদন নির্বাচন করুন' });
+      return;
+    }
+
+    let deleted = 0;
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      const { error: pErr } = await supabase!
+        .from('member_edit_requests')
+        .delete()
+        .in('id', chunk);
+      if (!pErr) {
+        deleted += chunk.length;
+      }
+      await supabase!
+        .from('moderator_activities')
+        .delete()
+        .eq('entity_type', 'member_edit_request')
+        .in('id', chunk);
+    }
+
+    res.json({ ok: true, deleted });
+  },
+);
+
+app.delete(
+  '/api/admin/member-edit-requests/:id',
+  requireSupabase,
+  requireStaff,
+  async (req, res) => {
+    const id = cleanText(req.params.id, 80);
+    if (!id) {
+      res.status(400).json({ error: 'সঠিক আবেদন আইডি দিন' });
+      return;
+    }
+    await Promise.all([
+      supabase!.from('member_edit_requests').delete().eq('id', id),
+      supabase!
+        .from('moderator_activities')
+        .delete()
+        .eq('entity_type', 'member_edit_request')
+        .eq('id', id),
+    ]);
+    res.json({ ok: true });
+  },
+);
+
+app.post(
   '/api/admin/member-edit-requests/:id/approve',
   requireSupabase,
   requireStaff,
@@ -9602,6 +9821,7 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
 
     if (!isChunkMode || b.finalize) {
       invalidateBootstrapCache({ mediaChanged: true });
+      void buildMissingThumbsStep(20, true).catch(() => undefined);
     }
     res.json({ ok: true, inserted: insertedCount, skipped: skippedCount });
   } catch (err) {
@@ -11878,7 +12098,7 @@ app.post(
       return;
     }
 
-    const extras = await loadSiteExtras();
+    const extras = await loadSiteExtras(true);
     const memberId = String(memberRow.id);
     const check = verifyMemberPassword(memberId, passwordInput, extras);
     if (!check.valid) {
@@ -12084,6 +12304,46 @@ app.post(
     res.status(410).json({
       error: 'পিন যাচাইয়ের প্রয়োজন নেই — পাসওয়ার্ড রিসেট থেকে সরাসরি ইমেইলে নতুন পাসওয়ার্ড নিন।',
     });
+  },
+);
+
+// Super Admin: Reset ALL members' passwords to default (1234) in one click
+app.post(
+  '/api/admin/members/reset-all-passwords',
+  requireSupabase,
+  requireSuperAdmin,
+  async (_req, res) => {
+    const extras = await loadSiteExtras(true);
+    const oldHashes = extras.memberAuthHashes || {};
+    const oldVersions = extras.memberAuthVersions || {};
+    const oldResets = extras.memberPinResets || {};
+    const affectedIds = Array.from(
+      new Set([...Object.keys(oldHashes), ...Object.keys(oldVersions), ...Object.keys(oldResets)]),
+    );
+    const resetCount = Object.keys(oldHashes).length;
+    const nextVersions: Record<string, number> = { ...oldVersions };
+    for (const mid of affectedIds) {
+      nextVersions[mid] = Number(nextVersions[mid] || 1) + 1;
+    }
+
+    const saved = await saveSiteExtras({
+      memberAuthHashes: {},
+      memberAuthVersions: nextVersions,
+      memberPinResets: {},
+    });
+    if (!saved) {
+      res.status(500).json({ error: 'সবার পাসওয়ার্ড রিসেট সংরক্ষণ করা যায়নি' });
+      return;
+    }
+
+    await recordModeratorActivity(res, {
+      action: 'update',
+      entityType: 'member',
+      entityId: 'all_members',
+      summary: `সব সদস্যের পাসওয়ার্ড ডিফল্ট (১২৩৪)-এ রিসেট করেছেন (${resetCount} জনের কাস্টম পাসওয়ার্ড ছিল)`,
+    });
+
+    res.json({ ok: true, resetCount, affectedCount: affectedIds.length });
   },
 );
 
@@ -16003,6 +16263,24 @@ async function startServer() {
         }
       })()
         .then(() => warmMediaManifestCache())
+        .then(async (entry) => {
+          await loadThumbBundleFromDb();
+          const targetCount = Object.keys(entry?.publicManifest?.members || {}).length;
+          const targetLogo = Boolean(entry?.publicManifest?.settings?.logoUrl);
+          const needsHeal =
+            !thumbBundleState.complete ||
+            targetCount > Object.keys(thumbBundleState.members).length ||
+            (targetLogo && !thumbBundleState.logo);
+          if (!needsHeal) return;
+          console.log(
+            `Healing stale thumb-bundle (have ${Object.keys(thumbBundleState.members).length}/${targetCount}, logo=${Boolean(thumbBundleState.logo)}/${targetLogo})...`,
+          );
+          for (let step = 0; step < 15; step += 1) {
+            const res = await buildMissingThumbsStep(12);
+            console.log(`thumb-bundle heal step ${step + 1}:`, res);
+            if (res.complete || res.missing === 0 || res.built === 0) break;
+          }
+        })
         .then(() => fetch(`http://127.0.0.1:${PORT}/api/bootstrap`).catch(() => undefined))
         .catch(() => undefined);
     }
