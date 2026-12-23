@@ -12,6 +12,7 @@ import {
   FileText,
   HeartHandshake,
   Home,
+  ImagePlus,
   Info,
   Mail,
   Menu,
@@ -49,6 +50,7 @@ interface LayoutProps {
 const PRIMARY_NAV = [
   { label: 'হোম', path: '/' },
   { label: 'সদস্য', path: '/members' },
+  { label: 'ফটোকার্ড বানান', path: '/photocard' },
   { label: 'রক্ত সন্ধান', path: '/blood-search' },
   { label: 'গঠনতন্ত্র', path: '/constitution' },
   { label: 'কমিটি', path: '/committees' },
@@ -67,6 +69,13 @@ interface MenuCardItem {
 const MENU_CARDS: MenuCardItem[] = [
   { label: 'হোম', subtitle: 'প্রধান পাতা ও সারসংক্ষেপ', path: '/', icon: Home },
   { label: 'সদস্য প্রোফাইল', subtitle: 'সকল নিবন্ধিত সদস্য', path: '/members', icon: Users },
+  {
+    label: 'ফটোকার্ড বানান',
+    subtitle: 'নাম ও ছবি দিয়ে কার্ড তৈরি',
+    path: '/photocard',
+    icon: ImagePlus,
+    accent: 'blue',
+  },
   {
     label: 'জরুরি রক্ত সন্ধান',
     subtitle: 'রক্তদাতা খুঁজুন ও গ্রুপ যোগ',
@@ -178,7 +187,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
           </a>
 
           {/* Zone 2: concise single-line nav links */}
-          <nav aria-label="প্রধান মেনু" className="hidden lg:flex items-center gap-4 xl:gap-5 text-sm font-medium">
+          <nav aria-label="প্রধান মেনু" className="hidden lg:flex items-center gap-3 xl:gap-5 text-[13px] xl:text-sm font-medium">
             {PRIMARY_NAV.map((item) => {
               const active = isActive(item.path);
               return (

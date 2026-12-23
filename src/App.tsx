@@ -145,6 +145,7 @@ const loadAdminLoginPage = () => import('./pages/AdminLoginPage');
 const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
 const loadMemberDashboardPage = () => import('./pages/MemberDashboardPage');
 const loadReferralRankingPage = () => import('./pages/ReferralRankingPage');
+const loadPhotocardPage = () => import('./pages/PhotocardPage');
 
 const MembersPage = lazyNamed<typeof import('./pages/MembersPage').MembersPage>(
   loadMembersPage,
@@ -226,6 +227,10 @@ const MemberDashboardPage = lazyNamed<
 const ReferralRankingPage = lazyNamed<
   typeof import('./pages/ReferralRankingPage').ReferralRankingPage
 >(loadReferralRankingPage, 'ReferralRankingPage');
+const PhotocardPage = lazyNamed<typeof import('./pages/PhotocardPage').PhotocardPage>(
+  loadPhotocardPage,
+  'PhotocardPage',
+);
 
 const prefetchedPaths = new Set<string>();
 
@@ -258,6 +263,7 @@ export function preloadRoute(rawPath: string) {
   else if (path === '/donate') void loadDonatePage();
   else if (path === '/contact') void loadContactPage();
   else if (path === '/blood-search') void loadBloodSearchPage();
+  else if (path === '/photocard' || path === '/photocard-maker') void loadPhotocardPage();
   else if (path === '/constitution') void loadConstitutionPage();
   else if (
     path === '/referral-ranking' ||
@@ -526,6 +532,7 @@ function getTitleForPath(path: string): string {
   if (lower === '/donate') return `ডোনেট ও সহযোগিতা — ${brand}`;
   if (lower === '/contact') return `যোগাযোগ — ${brand}`;
   if (lower === '/blood-search') return `জরুরি রক্ত সন্ধান — ${brand}`;
+  if (lower === '/photocard' || lower === '/photocard-maker') return `ফটোকার্ড বানান — ${brand}`;
   if (lower === '/constitution') return `গঠনতন্ত্র — ${brand}`;
   if (
     lower === '/referral-ranking' ||
@@ -763,6 +770,9 @@ function AppRoutes() {
     if (lower === '/donate') return <DonatePage />;
     if (lower === '/contact') return <ContactPage />;
     if (lower === '/blood-search') return <BloodSearchPage navigate={navigate} />;
+    if (lower === '/photocard' || lower === '/photocard-maker') {
+      return <PhotocardPage navigate={navigate} />;
+    }
     if (lower === '/constitution') return <ConstitutionPage />;
     if (
       lower === '/referral-ranking' ||
