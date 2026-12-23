@@ -42,6 +42,30 @@ const PILL_H = 84;
 const PILL_R = 14;
 const MOTTO_TEXT = 'সিঙ্গেল আছি, থাকবো, পুঁজিবাদী প্রেমের বিরুদ্ধে লড়বো।';
 
+// Unified general-member photocard template (matches /photocard 1024x1024 exactly)
+const GENERAL_TEMPLATE_SRC = '/assets/aistudio/1797996885777_1dbee6e2.jpg';
+const GENERAL_CANVAS_SIZE = 1024;
+const GENERAL_PHOTO_SLOT = {
+  x: 276,
+  y: 258,
+  w: 471,
+  h: 470,
+  radius: 28,
+  borderColor: '#E0C98E',
+  borderWidth: 5,
+  bgColor: '#FBF7EB',
+};
+const GENERAL_NAME_PILL = {
+  baseW: 484,
+  maxW: 760,
+  h: 80,
+  y: 749,
+  radius: 20,
+  bgColor: '#072D50',
+  textColor: '#FFFFFF',
+  paddingX: 34,
+};
+
 interface CommitteeRoleEntry {
   committeeId: string;
   committeeName: string;
@@ -127,6 +151,7 @@ export function DigitalIdCardModal({
   const [templateImg, setTemplateImg] = useState<HTMLImageElement | null>(() =>
     getCachedTemplateImage(),
   );
+  const [generalTemplateImg, setGeneralTemplateImg] = useState<HTMLImageElement | null>(null);
   const [fontReady, setFontReady] = useState(false);
   const [photoImg, setPhotoImg] = useState<HTMLImageElement | null>(() =>
     getCachedMemberPhotoImage(member),
@@ -155,10 +180,15 @@ export function DigitalIdCardModal({
   const [defaultLogoImg, setDefaultLogoImg] = useState<HTMLImageElement | null>(null);
   const logoSourceUrl = state.settings.logoUrl || ASSETS.crest;
 
-  // Load blank photocard template & HindSiliguri-Regular.ttf font (instant if prewarmed)
+  // Load blank photocard templates & fonts (committee template stays unchanged; general template matches /photocard)
   useEffect(() => {
     let active = true;
-    void ensureCardFontLoaded().then(() => {
+    void Promise.all([
+      ensureCardFontLoaded(),
+      typeof document !== 'undefined' && document.fonts?.load
+        ? document.fonts.load('700 44px "LiShadhinata2Site"').catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]).then(() => {
       if (active) setFontReady(true);
     });
     if (!templateImg) {
@@ -167,13 +197,34 @@ export function DigitalIdCardModal({
           if (active) setTemplateImg(img);
         })
         .catch(() => {
-          if (active) setStatusNote('ফটোকার্ড টেমপ্লেট লোড করা যায়নি');
+          if (active && activeCommittee) setStatusNote('ফটোকার্ড টেমপ্লেট লোড করা যায়নি');
         });
     }
     return () => {
       active = false;
     };
-  }, [templateImg]);
+  }, [templateImg, activeCommittee]);
+
+  useEffect(() => {
+    if (generalTemplateImg) return;
+    let active = true;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (active) setGeneralTemplateImg(img);
+    };
+    img.onerror = () => {
+      if (active && !activeCommittee) {
+        setStatusNote('সাধারণ সদস্য ফটোকার্ড টেমপ্লেট লোড করা যায়নি');
+      }
+    };
+    img.src = GENERAL_TEMPLATE_SRC;
+    return () => {
+      active = false;
+    };
+  }, [generalTemplateImg, activeCommittee]);
+
+  const activeTemplateReady = activeCommittee ? Boolean(templateImg) : Boolean(generalTemplateImg);
 
   // Preload official Chirokumar logo for cards where member has no uploaded photo
   useEffect(() => {
@@ -348,9 +399,169 @@ export function DigitalIdCardModal({
 
   const drawCardToCanvas = useCallback(
     (canvas: HTMLCanvasElement, targetPhotoImg: HTMLImageElement | null, scale = 1) => {
-      if (!templateImg) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+
+      // General members (!activeCommittee): render the EXACT /photocard 1024x1024 design
+      if (!activeCommittee) {
+        if (!generalTemplateImg) return;
+        const pixelSize = Math.round(GENERAL_CANVAS_SIZE * scale);
+        if (canvas.width !== pixelSize) canvas.width = pixelSize;
+        if (canvas.height !== pixelSize) canvas.height = pixelSize;
+
+        ctx.save();
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.clearRect(0, 0, GENERAL_CANVAS_SIZE, GENERAL_CANVAS_SIZE);
+        ctx.drawImage(generalTemplateImg, 0, 0, GENERAL_CANVAS_SIZE, GENERAL_CANVAS_SIZE);
+
+        // Rounded gold-bordered photo frame (matches /photocard)
+        ctx.save();
+        drawRoundedRect(
+          ctx,
+          GENERAL_PHOTO_SLOT.x,
+          GENERAL_PHOTO_SLOT.y,
+          GENERAL_PHOTO_SLOT.w,
+          GENERAL_PHOTO_SLOT.h,
+          GENERAL_PHOTO_SLOT.radius,
+        );
+        ctx.clip();
+        ctx.fillStyle = GENERAL_PHOTO_SLOT.bgColor;
+        ctx.fillRect(
+          GENERAL_PHOTO_SLOT.x,
+          GENERAL_PHOTO_SLOT.y,
+          GENERAL_PHOTO_SLOT.w,
+          GENERAL_PHOTO_SLOT.h,
+        );
+
+        if (targetPhotoImg) {
+          const iw = targetPhotoImg.naturalWidth || targetPhotoImg.width;
+          const ih = targetPhotoImg.naturalHeight || targetPhotoImg.height;
+          const baseSide = Math.min(iw, ih);
+          const cropSide = baseSide / Math.max(0.85, zoom);
+
+          const targetCx = (cx / 1000) * iw;
+          const targetCy = (cy / 1000) * ih;
+
+          const maxSx = Math.max(0, iw - cropSide);
+          const maxSy = Math.max(0, ih - cropSide);
+          const sx = Math.min(maxSx, Math.max(0, targetCx - cropSide / 2));
+          const sy = Math.min(maxSy, Math.max(0, targetCy - cropSide / 2));
+          const sw = Math.min(iw, cropSide);
+          const sh = Math.min(ih, cropSide);
+
+          ctx.drawImage(
+            targetPhotoImg,
+            sx,
+            sy,
+            sw,
+            sh,
+            GENERAL_PHOTO_SLOT.x,
+            GENERAL_PHOTO_SLOT.y,
+            GENERAL_PHOTO_SLOT.w,
+            GENERAL_PHOTO_SLOT.h,
+          );
+        } else if (defaultLogoImg) {
+          const iw = defaultLogoImg.naturalWidth || defaultLogoImg.width || 1;
+          const ih = defaultLogoImg.naturalHeight || defaultLogoImg.height || 1;
+          const pad = 34;
+          const maxW = GENERAL_PHOTO_SLOT.w - pad * 2;
+          const maxH = GENERAL_PHOTO_SLOT.h - pad * 2;
+          const fit = Math.min(maxW / iw, maxH / ih);
+          const drawW = iw * fit;
+          const drawH = ih * fit;
+          ctx.drawImage(
+            defaultLogoImg,
+            GENERAL_PHOTO_SLOT.x + (GENERAL_PHOTO_SLOT.w - drawW) / 2,
+            GENERAL_PHOTO_SLOT.y + (GENERAL_PHOTO_SLOT.h - drawH) / 2,
+            drawW,
+            drawH,
+          );
+        } else {
+          const grad = ctx.createRadialGradient(
+            GENERAL_PHOTO_SLOT.x + GENERAL_PHOTO_SLOT.w / 2,
+            GENERAL_PHOTO_SLOT.y + GENERAL_PHOTO_SLOT.h / 2 - 40,
+            30,
+            GENERAL_PHOTO_SLOT.x + GENERAL_PHOTO_SLOT.w / 2,
+            GENERAL_PHOTO_SLOT.y + GENERAL_PHOTO_SLOT.h / 2,
+            GENERAL_PHOTO_SLOT.w * 0.65,
+          );
+          grad.addColorStop(0, '#1e4e79');
+          grad.addColorStop(1, '#0f2d4a');
+          ctx.fillStyle = grad;
+          ctx.fillRect(
+            GENERAL_PHOTO_SLOT.x,
+            GENERAL_PHOTO_SLOT.y,
+            GENERAL_PHOTO_SLOT.w,
+            GENERAL_PHOTO_SLOT.h,
+          );
+          ctx.fillStyle = 'rgba(255,255,255,0.92)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '700 160px "LiShadhinata2Site", system-ui, sans-serif';
+          ctx.fillText(
+            getInitials(member.name),
+            GENERAL_PHOTO_SLOT.x + GENERAL_PHOTO_SLOT.w / 2,
+            GENERAL_PHOTO_SLOT.y + GENERAL_PHOTO_SLOT.h / 2 + 8,
+          );
+        }
+        ctx.restore();
+
+        // Crisp golden border around rounded photo frame
+        ctx.save();
+        drawRoundedRect(
+          ctx,
+          GENERAL_PHOTO_SLOT.x,
+          GENERAL_PHOTO_SLOT.y,
+          GENERAL_PHOTO_SLOT.w,
+          GENERAL_PHOTO_SLOT.h,
+          GENERAL_PHOTO_SLOT.radius,
+        );
+        ctx.lineWidth = GENERAL_PHOTO_SLOT.borderWidth;
+        ctx.strokeStyle = GENERAL_PHOTO_SLOT.borderColor;
+        ctx.stroke();
+        ctx.restore();
+
+        // Dark navy name pill & centered bold white Bengali name (matches /photocard)
+        const displayName = member.name.trim() || 'সদস্য';
+        let fontSize = 44;
+        const maxTextWidth = GENERAL_NAME_PILL.maxW - GENERAL_NAME_PILL.paddingX * 2;
+        ctx.save();
+        while (fontSize > 24) {
+          ctx.font = `700 ${fontSize}px "LiShadhinata2Site", system-ui, sans-serif`;
+          if (ctx.measureText(displayName).width <= maxTextWidth) break;
+          fontSize -= 2;
+        }
+        const measuredW = ctx.measureText(displayName).width;
+        const pillW = Math.max(
+          GENERAL_NAME_PILL.baseW,
+          Math.min(GENERAL_NAME_PILL.maxW, measuredW + GENERAL_NAME_PILL.paddingX * 2),
+        );
+        const pillX = (GENERAL_CANVAS_SIZE - pillW) / 2;
+        const pillY = GENERAL_NAME_PILL.y;
+
+        ctx.save();
+        ctx.shadowColor = 'rgba(4, 21, 41, 0.35)';
+        ctx.shadowBlur = 16;
+        ctx.shadowOffsetY = 6;
+        drawRoundedRect(ctx, pillX, pillY, pillW, GENERAL_NAME_PILL.h, GENERAL_NAME_PILL.radius);
+        ctx.fillStyle = GENERAL_NAME_PILL.bgColor;
+        ctx.fill();
+        ctx.restore();
+
+        ctx.font = `700 ${fontSize}px "LiShadhinata2Site", system-ui, sans-serif`;
+        ctx.fillStyle = GENERAL_NAME_PILL.textColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(displayName, GENERAL_CANVAS_SIZE / 2, pillY + GENERAL_NAME_PILL.h / 2 + 2);
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
+      // Committee members (activeCommittee): keep existing committee photocard design 100% unchanged
+      if (!templateImg) return;
 
       const fontStack = `"${CARD_FONT_FAMILY}", "LiShadhinata2Site", sans-serif`;
       const pixelSize = Math.round(CARD_SIZE * scale);
@@ -560,13 +771,13 @@ export function DigitalIdCardModal({
       ctx.restore();
       ctx.restore();
     },
-    [templateImg, defaultLogoImg, member.name, activeCommittee, cx, cy, zoom],
+    [templateImg, generalTemplateImg, defaultLogoImg, member.name, activeCommittee, cx, cy, zoom],
   );
 
-  // Render crisp 960x960 photocard on canvas without blocking main thread on PNG encoding
+  // Render crisp photocard on canvas without blocking main thread on PNG encoding
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !templateImg) return;
+    if (!canvas || !activeTemplateReady) return;
 
     let cancelled = false;
     const render = async () => {
@@ -581,7 +792,7 @@ export function DigitalIdCardModal({
     return () => {
       cancelled = true;
     };
-  }, [templateImg, fontReady, activePhotoImg, drawCardToCanvas]);
+  }, [activeTemplateReady, fontReady, activePhotoImg, drawCardToCanvas]);
 
   const handleRunEnhance = async (preset: PhotoEnhancePreset = enhancePreset) => {
     if (!photoImg) return;
@@ -624,7 +835,7 @@ export function DigitalIdCardModal({
 
   const handleDownloadPng = async () => {
     const canvas = canvasRef.current;
-    if (!canvas || !templateImg || downloadingCard) return;
+    if (!canvas || !activeTemplateReady || downloadingCard) return;
 
     setDownloadingCard(true);
     try {
@@ -686,7 +897,7 @@ export function DigitalIdCardModal({
   };
 
   const handlePrintCard = () => {
-    if (templateImg) {
+    if (activeTemplateReady) {
       try {
         const exportCanvas = document.createElement('canvas');
         drawCardToCanvas(exportCanvas, activePhotoImg, 2);
@@ -702,7 +913,7 @@ export function DigitalIdCardModal({
 
   const handleShareCard = async () => {
     const canvas = canvasRef.current;
-    if (!canvas || !templateImg) return;
+    if (!canvas || !activeTemplateReady) return;
     const filename = buildDownloadFilename();
     const profileUrl = isExternal
       ? buildShareUrl(
@@ -1121,7 +1332,7 @@ export function DigitalIdCardModal({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               <button
                 type="button"
-                disabled={!templateImg || loadingPhoto || downloadingCard}
+                disabled={!activeTemplateReady || loadingPhoto || downloadingCard}
                 onClick={() => void handleDownloadPng()}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
@@ -1134,7 +1345,7 @@ export function DigitalIdCardModal({
               </button>
               <button
                 type="button"
-                disabled={!templateImg || loadingPhoto}
+                disabled={!activeTemplateReady || loadingPhoto}
                 onClick={handlePrintCard}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
@@ -1143,7 +1354,7 @@ export function DigitalIdCardModal({
               </button>
               <button
                 type="button"
-                disabled={!templateImg || loadingPhoto}
+                disabled={!activeTemplateReady || loadingPhoto}
                 onClick={handleShareCard}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-sm font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >

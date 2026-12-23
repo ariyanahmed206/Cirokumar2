@@ -6,7 +6,11 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { createD1SupabaseAdapter } from './d1Adapter.ts';
+import {
+  createD1SupabaseAdapter,
+  createFailoverD1SupabaseAdapter,
+  type D1FailoverStatus,
+} from './d1Adapter.ts';
 import * as webPush from 'web-push';
 import nodemailer from 'nodemailer';
 import sharp from 'sharp';
@@ -39,6 +43,16 @@ const CLOUDFLARE_API_TOKEN = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
 const HAS_CLOUDFLARE_D1 = Boolean(
   CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_D1_DATABASE_ID && CLOUDFLARE_API_TOKEN,
 );
+const CLOUDFLARE_BACKUP_ACCOUNT_ID = (process.env.CLOUDFLARE_BACKUP_ACCOUNT_ID || '').trim();
+const CLOUDFLARE_BACKUP_D1_DATABASE_ID = (
+  process.env.CLOUDFLARE_BACKUP_D1_DATABASE_ID || ''
+).trim();
+const CLOUDFLARE_BACKUP_API_TOKEN = (process.env.CLOUDFLARE_BACKUP_API_TOKEN || '').trim();
+const HAS_CLOUDFLARE_D1_BACKUP = Boolean(
+  CLOUDFLARE_BACKUP_ACCOUNT_ID &&
+    CLOUDFLARE_BACKUP_D1_DATABASE_ID &&
+    CLOUDFLARE_BACKUP_API_TOKEN,
+);
 const DB_PROVIDER: 'd1' | 'supabase' | 'none' = HAS_CLOUDFLARE_D1
   ? 'd1'
   : SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
@@ -58,21 +72,56 @@ const SESSION_SECRET =
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 const SESSION_COOKIE_NAME = 'cksb_admin_session';
 
-const supabase: SupabaseClient | null =
-  DB_PROVIDER === 'd1'
-    ? createD1SupabaseAdapter({
-        accountId: CLOUDFLARE_ACCOUNT_ID,
-        databaseId: CLOUDFLARE_D1_DATABASE_ID,
-        apiToken: CLOUDFLARE_API_TOKEN,
-        timeoutMs: 15_000,
-      })
-    : DB_PROVIDER === 'supabase'
-      ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-          auth: { persistSession: false, autoRefreshToken: false },
-        })
-      : null;
+const d1FailoverController =
+  DB_PROVIDER === 'd1' && HAS_CLOUDFLARE_D1_BACKUP
+    ? createFailoverD1SupabaseAdapter(
+        {
+          accountId: CLOUDFLARE_ACCOUNT_ID,
+          databaseId: CLOUDFLARE_D1_DATABASE_ID,
+          apiToken: CLOUDFLARE_API_TOKEN,
+          timeoutMs: 15_000,
+        },
+        {
+          accountId: CLOUDFLARE_BACKUP_ACCOUNT_ID,
+          databaseId: CLOUDFLARE_BACKUP_D1_DATABASE_ID,
+          apiToken: CLOUDFLARE_BACKUP_API_TOKEN,
+          timeoutMs: 15_000,
+        },
+      )
+    : null;
 
-if (DB_PROVIDER === 'd1') {
+const getD1FailoverStatus = (): D1FailoverStatus =>
+  d1FailoverController
+    ? d1FailoverController.getStatus()
+    : {
+        hasBackup: false,
+        activeSource: 'primary',
+        primaryQuotaBlocked: false,
+        backupQuotaBlocked: false,
+        backupSchemaReady: false,
+        lastFailoverAt: null,
+        lastFailoverReason: null,
+      };
+
+const supabase: SupabaseClient | null =
+  d1FailoverController
+    ? d1FailoverController.client
+    : DB_PROVIDER === 'd1'
+      ? createD1SupabaseAdapter({
+          accountId: CLOUDFLARE_ACCOUNT_ID,
+          databaseId: CLOUDFLARE_D1_DATABASE_ID,
+          apiToken: CLOUDFLARE_API_TOKEN,
+          timeoutMs: 15_000,
+        })
+      : DB_PROVIDER === 'supabase'
+        ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          })
+        : null;
+
+if (DB_PROVIDER === 'd1' && HAS_CLOUDFLARE_D1_BACKUP) {
+  console.log('Database provider: Cloudflare D1 (Primary + Automatic Backup Failover)');
+} else if (DB_PROVIDER === 'd1') {
   console.log('Database provider: Cloudflare D1');
 } else if (DB_PROVIDER === 'supabase') {
   console.log('Database provider: Supabase');
@@ -577,6 +626,18 @@ function isInvalidApiKeyError(err: { code?: string; message?: string } | null | 
   );
 }
 
+function isD1QuotaError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === 'D1_QUOTA_EXCEEDED' ||
+    msg.includes('daily row read limit') ||
+    msg.includes('daily row write limit') ||
+    msg.includes('exceeded d1')
+  );
+}
+
 function summarizeUpstreamError(err: { code?: string; message?: string } | null | undefined): string {
   if (!err) return 'unknown error';
   const code = err.code ? String(err.code) : '';
@@ -908,6 +969,29 @@ function resolveIncomingSingleImage(val: unknown, existingRaw?: string | null): 
 const STORAGE_IMAGE_TARGET_BYTES = 100_000;
 const STORAGE_IMAGE_SKIP_CHARS = 136_000; // ~100 KB binary in base64
 
+function isUnsupportedSharpHeif(buf: Buffer | null, mime?: string): boolean {
+  const lower = (mime || '').toLowerCase();
+  if (
+    lower === 'image/heic' ||
+    lower === 'image/heif' ||
+    lower === 'image/heic-sequence' ||
+    lower === 'image/heif-sequence'
+  ) {
+    return true;
+  }
+  if (buf && buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (
+      ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'].includes(
+        brand,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Server-side iterative resize & compression safety net.
  * Shrinks any oversized uploaded data URI down to <= ~100 KB crisp WebP
@@ -932,6 +1016,7 @@ async function normalizeUploadedImageForStorage(
   try {
     const inputBuf = Buffer.from(dataMatch[2], 'base64');
     if (inputBuf.length === 0) return raw;
+    if (isUnsupportedSharpHeif(inputBuf, mime)) return raw;
     if (inputBuf.length <= maxBytes && (mime === 'image/webp' || mime === 'image/jpeg')) return raw;
 
     let bestBuf: Buffer | null = null;
@@ -1329,8 +1414,12 @@ async function generateMediaVariantBuffer(
 ): Promise<{ buf: Buffer; contentType: string } | null> {
   if (!entry.buf || !entry.contentType) return null;
   const lowerCt = entry.contentType.toLowerCase();
-  // Keep animated GIFs and vector SVGs untouched so quality & animation are preserved
-  if (lowerCt === 'image/gif' || lowerCt === 'image/svg+xml') {
+  // Keep animated GIFs, vector SVGs, and unsupported HEIF/HEIC untouched (prebuilt sharp lacks libde265)
+  if (
+    lowerCt === 'image/gif' ||
+    lowerCt === 'image/svg+xml' ||
+    isUnsupportedSharpHeif(entry.buf, lowerCt)
+  ) {
     return { buf: entry.buf, contentType: entry.contentType };
   }
   const hash = entry.hash || shortMediaHash(entry.buf.toString('base64').slice(0, 200));
@@ -1494,7 +1583,7 @@ let syncRevFetchInFlight: Promise<string> | null = null;
 async function readSharedSyncRevision(): Promise<string> {
   if (!supabase) return currentSyncRev;
   const now = Date.now();
-  const ttlMs = IS_SERVERLESS ? 8_000 : 15_000;
+  const ttlMs = IS_SERVERLESS ? 45_000 : 90_000;
   if (lastSyncRevFetchAt > 0 && now - lastSyncRevFetchAt < ttlMs) {
     return currentSyncRev;
   }
@@ -2105,6 +2194,19 @@ interface StoredSiteExtras {
   memberAuthHashes?: Record<string, string>;
   memberAuthVersions?: Record<string, number>;
   memberPinResets?: Record<string, MemberPinResetRecord>;
+  passwordResetRequests?: Array<{
+    id: string;
+    memberId?: string;
+    memberNo?: string;
+    name?: string;
+    email?: string;
+    source: 'login' | 'live_chat';
+    note?: string;
+    createdAt: string;
+    status: 'pending' | 'resolved';
+    resolvedAt?: string;
+    resolvedBy?: string;
+  }>;
   liveChatThreadMeta?: Record<string, LiveChatThreadMeta>;
   memberDmThreadStates?: Record<string, StoredDmThreadState>;
   memberReferrals?: Record<string, StoredMemberReferral>;
@@ -2608,6 +2710,21 @@ async function fetchFreshBootstrapPayload(options: {
       contactRes.error;
 
     if (firstCoreError) {
+      if (isD1QuotaError(firstCoreError)) {
+        console.error('D1 quota exceeded during bootstrap:', summarizeUpstreamError(firstCoreError));
+        const fallback = returnStaleOrTransient(firstCoreError);
+        if (fallback.kind === 'ok' || fallback.status === 200) return fallback;
+        return {
+          kind: 'error',
+          status: 503,
+          body: {
+            configured: true,
+            quotaExceeded: true,
+            error:
+              'Cloudflare D1 ফ্রি প্ল্যানের দৈনিক Row Read সীমা শেষ হয়ে গেছে। রাত ১২:০০ UTC-তে (বাংলাদেশ সময় সকাল ৬:০০টা) সীমা রিসেট হবে অথবা Cloudflare ড্যাশবোর্ড থেকে প্ল্যান আপগ্রেড করুন।',
+          },
+        };
+      }
       if (isTransientUpstreamError(firstCoreError)) {
         return returnStaleOrTransient(firstCoreError);
       }
@@ -2951,6 +3068,13 @@ async function resolveBootstrapState(
 }
 
 // Health / bootstrap (text & structure first — zero image blobs queried from DB)
+app.get('/api/db-status', (_req, res) => {
+  res.json({
+    provider: DB_PROVIDER,
+    ...getD1FailoverStatus(),
+  });
+});
+
 app.get('/api/bootstrap', async (req, res) => {
   const result = await resolveBootstrapState(req, res);
   if (result.kind === 'error') {
@@ -3344,7 +3468,12 @@ async function makeCompactThumbDataUrl(
         if (resp.ok) {
           const arrBuf = await resp.arrayBuffer();
           const inputBuf = Buffer.from(arrBuf);
-          if (inputBuf.length > 0 && inputBuf.length <= 2 * 1024 * 1024) {
+          const respCt = resp.headers.get('content-type') || undefined;
+          if (
+            inputBuf.length > 0 &&
+            inputBuf.length <= 2 * 1024 * 1024 &&
+            !isUnsupportedSharpHeif(inputBuf, respCt)
+          ) {
             const sharpImg = sharp(inputBuf).rotate();
             const outBuf =
               mode === 'logo'
@@ -3394,6 +3523,9 @@ async function makeCompactThumbDataUrl(
   try {
     const inputBuf = Buffer.from(dataMatch[2], 'base64');
     if (inputBuf.length === 0) return null;
+    if (isUnsupportedSharpHeif(inputBuf, mime)) {
+      return null;
+    }
     const sharpImg = sharp(inputBuf).rotate();
     const outBuf =
       mode === 'logo'
@@ -3423,7 +3555,10 @@ async function makeCompactThumbDataUrl(
     }
     return `data:image/webp;base64,${outBuf.toString('base64')}`;
   } catch (err) {
-    console.warn('thumb-bundle resize failed:', (err as Error)?.message);
+    const msg = (err as Error)?.message || '';
+    if (!/heif|heic|hevc|libde265/i.test(msg)) {
+      console.warn('thumb-bundle resize failed:', msg);
+    }
     return null;
   }
 }
@@ -3995,13 +4130,13 @@ app.get('/api/media-manifest', async (req, res) => {
   if (
     thumbBundleState.loadedFromDb &&
     !thumbBundleBuildPromise &&
-    nowManifestCheck - lastThumbBuildAttemptAt > 60_000 &&
+    nowManifestCheck - lastThumbBuildAttemptAt > 600_000 &&
     (manifestMemberCount > Object.keys(thumbBundleState.members).length ||
       (manifestHasLogo && !thumbBundleState.logo))
   ) {
     thumbBundleState.complete = false;
     lastThumbBuildAttemptAt = nowManifestCheck;
-    void buildMissingThumbsStep(12).catch(() => undefined);
+    void buildMissingThumbsStep(10).catch(() => undefined);
   }
 
   if (!isStaff && !hasAuthAttempt) {
@@ -9458,17 +9593,35 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
       let existingIds = new Set<string>();
       let existingNamePhones = new Set<string>();
       if (mergeMode === 'append_keep_existing') {
-        const { data: exRows } = await supabase!
-          .from('members')
-          .select('id, name, phone')
-          .limit(5000);
-        if (Array.isArray(exRows)) {
-          for (const r of exRows) {
-            if (r?.id) existingIds.add(String(r.id));
-            const nm = String(r?.name || '').trim().toLowerCase();
-            const ph = String(r?.phone || '').replace(/\D+/g, '');
-            if (nm && ph.length >= 6) {
-              existingNamePhones.add(`${nm}|${ph}`);
+        const incomingIds = b.members
+          .slice(0, 2000)
+          .map((m: any) => cleanText(m?.id, 80))
+          .filter(Boolean);
+        // Use PK-indexed .in('id', ...) instead of full-table scan per chunk to save 100x+ D1 reads
+        if (incomingIds.length > 0) {
+          for (let k = 0; k < incomingIds.length; k += 80) {
+            const slice = incomingIds.slice(k, k + 80);
+            const { data: exRows, error: exErr } = await supabase!
+              .from('members')
+              .select('id, name, phone')
+              .in('id', slice);
+            if (exErr && isD1QuotaError(exErr)) {
+              res.status(503).json({
+                quotaExceeded: true,
+                error:
+                  'Cloudflare D1 ফ্রি প্ল্যানের দৈনিক Row Read সীমা শেষ হয়ে গেছে। রাত ১২:০০ UTC-তে রিসেট হলে আবার চেষ্টা করুন।',
+              });
+              return;
+            }
+            if (Array.isArray(exRows)) {
+              for (const r of exRows) {
+                if (r?.id) existingIds.add(String(r.id));
+                const nm = String(r?.name || '').trim().toLowerCase();
+                const ph = String(r?.phone || '').replace(/\D+/g, '');
+                if (nm && ph.length >= 6) {
+                  existingNamePhones.add(`${nm}|${ph}`);
+                }
+              }
             }
           }
         }
@@ -9531,8 +9684,16 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
           ({ error } = await supabase!.from('members').upsert(fallbackRows));
         }
         if (error) {
+          if (isD1QuotaError(error)) {
+            res.status(503).json({
+              quotaExceeded: true,
+              error:
+                'Cloudflare D1 ফ্রি প্ল্যানের দৈনিক সীমা শেষ হয়ে গেছে। রাত ১২:০০ UTC-তে রিসেট হলে আবার চেষ্টা করুন।',
+            });
+            return;
+          }
           console.error('Import members error:', error.code, error.message);
-          res.status(500).json({ error: 'সদস্যদের তথ্য ইমপোর্ট ব্যর্থ হয়েছে' });
+          res.status(500).json({ error: `সদস্যদের তথ্য ইমপোর্ট ব্যর্থ হয়েছে: ${error.message || error.code || ''}`.trim() });
           return;
         }
         insertedCount += normalizedMembers.length;
@@ -9544,8 +9705,15 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
       rows: Array<Record<string, any>>,
     ): Promise<Array<Record<string, any>>> => {
       if (mergeMode !== 'append_keep_existing' || rows.length === 0) return rows;
-      const { data: ex } = await supabase!.from(table).select('id').limit(2000);
-      const exSet = new Set<string>(Array.isArray(ex) ? ex.map((r: any) => String(r.id)) : []);
+      const ids = rows.map((r) => String(r.id)).filter(Boolean);
+      if (ids.length === 0) return rows;
+      const exSet = new Set<string>();
+      for (let k = 0; k < ids.length; k += 80) {
+        const { data: ex } = await supabase!.from(table).select('id').in('id', ids.slice(k, k + 80));
+        if (Array.isArray(ex)) {
+          for (const r of ex) exSet.add(String(r.id));
+        }
+      }
       return rows.filter((r) => !exSet.has(String(r.id)));
     };
 
@@ -11048,6 +11216,54 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
   };
   await chatInsertMessage(msg);
 
+  // Auto-log password reset requests sent from Live Chat into Admin's Password Reset tab
+  if (
+    rawMessageText &&
+    /(পাসওয়ার্ড|পাসওয়ার্ড|password|পাস\s*রিসেট|reset|ভুলে\s*গেছ|ভুলে\s*গিয়েছ|লগইন\s*হচ্ছে\s*না|লগইন\s*করতে\s*পারছ)/i.test(
+      rawMessageText,
+    )
+  ) {
+    try {
+      const existingReqs = Array.isArray(extras.passwordResetRequests)
+        ? extras.passwordResetRequests
+        : [];
+      const extractedNo =
+        authMemberNo ||
+        incomingMemberNo ||
+        (rawMessageText.match(/CKS[-\s]?\d{2,6}/i)?.[0] || '').toUpperCase().replace(/\s+/g, '-') ||
+        undefined;
+      const extractedEmail =
+        rawMessageText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0]?.toLowerCase() || undefined;
+      const isRecentDuplicate = existingReqs.some(
+        (r) =>
+          r.status === 'pending' &&
+          r.source === 'live_chat' &&
+          ((authMemberId && r.memberId === authMemberId) ||
+            (extractedNo && r.memberNo === extractedNo) ||
+            r.note === rawMessageText.slice(0, 300)) &&
+          Date.now() - new Date(r.createdAt).getTime() < 30 * 60_000,
+      );
+      if (!isRecentDuplicate) {
+        const nextReq = {
+          id: makeId('pwr'),
+          memberId: authMemberId || undefined,
+          memberNo: extractedNo,
+          name: authMemberName || incomingName || thread.visitorName || 'সদস্য',
+          email: extractedEmail,
+          source: 'live_chat' as const,
+          note: rawMessageText.slice(0, 300),
+          createdAt: now,
+          status: 'pending' as const,
+        };
+        await saveSiteExtras({
+          passwordResetRequests: [nextReq, ...existingReqs].slice(0, 200),
+        });
+      }
+    } catch {
+      // Never block chat delivery if reset-log save fails
+    }
+  }
+
   // Forward to linked Facebook Page Inbox
   let fbForwarded = false;
   const cfg = await getFbBridgeConfig();
@@ -12307,6 +12523,222 @@ app.post(
   },
 );
 
+// Public: Look up member number by exact email address (rate-limited, minimal safe response)
+app.post(
+  '/api/member-auth/find-member-by-email',
+  requireSupabase,
+  rateLimit('member_find_email', 10, 10 * 60_000),
+  async (req, res) => {
+    const emailInput = cleanText(req.body?.email, 160).toLowerCase();
+    if (!emailInput || !isValidEmail(emailInput)) {
+      res.status(400).json({ error: 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন' });
+      return;
+    }
+
+    const { data: rows, error } = await supabase!
+      .from('members')
+      .select('id, member_no, name, email')
+      .ilike('email', emailInput)
+      .limit(5);
+
+    if (error) {
+      if (isD1QuotaError(error)) {
+        res.status(503).json({
+          quotaExceeded: true,
+          error:
+            'Cloudflare D1 ফ্রি প্ল্যানের দৈনিক সীমা শেষ হয়ে গেছে। রাত ১২:০০ UTC-তে রিসেট হলে আবার চেষ্টা করুন।',
+        });
+        return;
+      }
+      res.status(500).json({ error: 'ইমেইল যাচাই করা যায়নি, একটু পর চেষ্টা করুন' });
+      return;
+    }
+
+    const matches = (rows || [])
+      .filter((r: any) => String(r?.email || '').trim().toLowerCase() === emailInput)
+      .map((r: any) => ({
+        memberNo: String(r.member_no || ''),
+        name: String(r.name || ''),
+      }))
+      .filter((m) => m.memberNo);
+
+    if (matches.length === 0) {
+      res.status(404).json({
+        error:
+          'এই ইমেইল ঠিকানায় কোনো সদস্য পাওয়া যায়নি। আপনি যদি অন্য ইমেইল ব্যবহার করে থাকেন তা দিয়ে চেষ্টা করুন অথবা লাইভ চ্যাটে এডমিনকে জানান।',
+      });
+      return;
+    }
+
+    res.json({ ok: true, matches });
+  },
+);
+
+// Public: Submit a password reset request for Admin's Password Reset Center tab
+app.post(
+  '/api/member-auth/request-admin-reset',
+  requireSupabase,
+  rateLimit('member_admin_reset_req', 8, 10 * 60_000),
+  async (req, res) => {
+    const memberNoInput = cleanText(req.body?.memberNo, 40);
+    const emailInput = cleanText(req.body?.email, 160).toLowerCase();
+    const note = cleanText(req.body?.note, 300);
+
+    if (!memberNoInput && !emailInput) {
+      res.status(400).json({ error: 'অনুগ্রহ করে আপনার সদস্য নম্বর অথবা ইমেইল লিখুন' });
+      return;
+    }
+
+    let memberRow: Record<string, any> | null = null;
+    if (memberNoInput) {
+      memberRow = await findMemberByMemberNoInput(memberNoInput);
+    }
+    if (!memberRow && emailInput && isValidEmail(emailInput)) {
+      const { data: emailRows } = await supabase!
+        .from('members')
+        .select('id, member_no, name, email')
+        .ilike('email', emailInput)
+        .limit(1);
+      if (Array.isArray(emailRows) && emailRows[0]) {
+        memberRow = emailRows[0] as Record<string, any>;
+      }
+    }
+
+    const extras = await loadSiteExtras(true);
+    const existing = Array.isArray(extras.passwordResetRequests) ? extras.passwordResetRequests : [];
+    const reqEntry = {
+      id: makeId('pwr'),
+      memberId: memberRow?.id ? String(memberRow.id) : undefined,
+      memberNo: memberRow?.member_no ? String(memberRow.member_no) : memberNoInput || undefined,
+      name: memberRow?.name ? String(memberRow.name) : cleanText(req.body?.name, 80) || 'সদস্য',
+      email: emailInput || (memberRow?.email ? String(memberRow.email) : undefined),
+      source: 'login' as const,
+      note: note || 'লগইন পেজ থেকে পাসওয়ার্ড রিসেটের আবেদন',
+      createdAt: new Date().toISOString(),
+      status: 'pending' as const,
+    };
+
+    const saved = await saveSiteExtras({
+      passwordResetRequests: [reqEntry, ...existing].slice(0, 200),
+    });
+    if (!saved) {
+      res.status(500).json({ error: 'আবেদন সংরক্ষণ করা যায়নি, একটু পর চেষ্টা করুন' });
+      return;
+    }
+
+    res.json({ ok: true, id: reqEntry.id, foundMemberNo: memberRow?.member_no || null });
+  },
+);
+
+// Super Admin: Get password reset requests list (from Login & Live Chat)
+app.get(
+  '/api/admin/password-reset-requests',
+  requireSupabase,
+  requireSuperAdmin,
+  async (_req, res) => {
+    const extras = await loadSiteExtras(true);
+    const requests = Array.isArray(extras.passwordResetRequests)
+      ? extras.passwordResetRequests
+      : [];
+    const customPasswordMemberIds = Object.keys(extras.memberAuthHashes || {});
+    res.json({ ok: true, requests, customPasswordMemberIds });
+  },
+);
+
+// Super Admin: Delete selected password reset request records
+app.post(
+  '/api/admin/password-reset-requests/delete',
+  requireSupabase,
+  requireSuperAdmin,
+  async (req, res) => {
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.map((x: unknown) => cleanText(x, 80)).filter(Boolean)
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'কোনো আবেদন নির্বাচন করা হয়নি' });
+      return;
+    }
+    const idSet = new Set(ids);
+    const extras = await loadSiteExtras(true);
+    const existing = Array.isArray(extras.passwordResetRequests) ? extras.passwordResetRequests : [];
+    const nextList = existing.filter((r) => !idSet.has(r.id));
+    const saved = await saveSiteExtras({ passwordResetRequests: nextList });
+    if (!saved) {
+      res.status(500).json({ error: 'আবেদন মুছে ফেলা যায়নি' });
+      return;
+    }
+    res.json({ ok: true, deleted: existing.length - nextList.length });
+  },
+);
+
+// Super Admin: Bulk reset selected members' passwords to default (1234) & optionally resolve linked requests
+app.post(
+  '/api/admin/members/bulk-reset-passwords',
+  requireSupabase,
+  requireSuperAdmin,
+  async (req, res) => {
+    const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+    const memberIds = Array.from(
+      new Set<string>(rawMemberIds.map((x: unknown) => cleanText(x, 80)).filter(Boolean)),
+    ).slice(0, 1000);
+    const rawReqIds = Array.isArray(req.body?.resolveRequestIds) ? req.body.resolveRequestIds : [];
+    const resolveReqSet = new Set<string>(
+      rawReqIds.map((x: unknown) => cleanText(x, 80)).filter(Boolean),
+    );
+
+    if (memberIds.length === 0 && resolveReqSet.size === 0) {
+      res.status(400).json({ error: 'কোনো সদস্য বা আবেদন নির্বাচন করা হয়নি' });
+      return;
+    }
+
+    const extras = await loadSiteExtras(true);
+    const nextHashes = { ...(extras.memberAuthHashes || {}) };
+    const nextVersions = { ...(extras.memberAuthVersions || {}) };
+    const nextResets = { ...(extras.memberPinResets || {}) };
+
+    let resetCount = 0;
+    for (const mid of memberIds) {
+      if (nextHashes[mid]) {
+        delete nextHashes[mid];
+        resetCount += 1;
+      }
+      delete nextResets[mid];
+      nextVersions[mid] = Number(nextVersions[mid] || 1) + 1;
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedBy = String((res.locals as any)?.adminUsername || 'admin');
+    const existingReqs = Array.isArray(extras.passwordResetRequests) ? extras.passwordResetRequests : [];
+    const midSet = new Set(memberIds);
+    const nextRequests = existingReqs.map((r) => {
+      if (resolveReqSet.has(r.id) || (r.memberId && midSet.has(r.memberId) && r.status === 'pending')) {
+        return { ...r, status: 'resolved' as const, resolvedAt: nowIso, resolvedBy };
+      }
+      return r;
+    });
+
+    const saved = await saveSiteExtras({
+      memberAuthHashes: nextHashes,
+      memberAuthVersions: nextVersions,
+      memberPinResets: nextResets,
+      passwordResetRequests: nextRequests,
+    });
+    if (!saved) {
+      res.status(500).json({ error: 'নির্বাচিত সদস্যদের পাসওয়ার্ড রিসেট করা যায়নি' });
+      return;
+    }
+
+    await recordModeratorActivity(res, {
+      action: 'update',
+      entityType: 'member',
+      entityId: 'bulk_reset',
+      summary: `${memberIds.length} জন সদস্যের পাসওয়ার্ড ডিফল্ট (১২৩৪)-এ রিসেট করেছেন`,
+    });
+
+    res.json({ ok: true, resetCount, affectedCount: memberIds.length });
+  },
+);
+
 // Super Admin: Reset ALL members' passwords to default (1234) in one click
 app.post(
   '/api/admin/members/reset-all-passwords',
@@ -12325,11 +12757,20 @@ app.post(
     for (const mid of affectedIds) {
       nextVersions[mid] = Number(nextVersions[mid] || 1) + 1;
     }
+    const nowIso = new Date().toISOString();
+    const resolvedBy = String((res.locals as any)?.adminUsername || 'admin');
+    const nextRequests = (Array.isArray(extras.passwordResetRequests) ? extras.passwordResetRequests : []).map(
+      (r) =>
+        r.status === 'pending'
+          ? { ...r, status: 'resolved' as const, resolvedAt: nowIso, resolvedBy }
+          : r,
+    );
 
     const saved = await saveSiteExtras({
       memberAuthHashes: {},
       memberAuthVersions: nextVersions,
       memberPinResets: {},
+      passwordResetRequests: nextRequests,
     });
     if (!saved) {
       res.status(500).json({ error: 'সবার পাসওয়ার্ড রিসেট সংরক্ষণ করা যায়নি' });
@@ -16213,6 +16654,18 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
+    if (d1FailoverController) {
+      void d1FailoverController
+        .ensureBackupSchema()
+        .then((res) => {
+          if (res.ok) {
+            console.log('Backup Cloudflare D1 schema verified/created automatically.');
+          } else {
+            console.warn('Backup Cloudflare D1 schema init warning:', res.error || 'unknown error');
+          }
+        })
+        .catch(() => undefined);
+    }
     if (supabase && !process.env.VERCEL) {
       void (async () => {
         try {
@@ -16275,8 +16728,8 @@ async function startServer() {
           console.log(
             `Healing stale thumb-bundle (have ${Object.keys(thumbBundleState.members).length}/${targetCount}, logo=${Boolean(thumbBundleState.logo)}/${targetLogo})...`,
           );
-          for (let step = 0; step < 15; step += 1) {
-            const res = await buildMissingThumbsStep(12);
+          for (let step = 0; step < 3; step += 1) {
+            const res = await buildMissingThumbsStep(10);
             console.log(`thumb-bundle heal step ${step + 1}:`, res);
             if (res.complete || res.missing === 0 || res.built === 0) break;
           }

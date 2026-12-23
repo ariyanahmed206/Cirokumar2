@@ -248,10 +248,14 @@ export function AdminStoragePanel() {
         showToast(res.error, 'error');
         return;
       }
+      const failedNote =
+        res.failedCount && res.failedCount > 0
+          ? ` (${toBnDigits(res.failedCount)} টি রেকর্ড ব্যর্থ হয়েছে)`
+          : '';
       const msg =
         backupMergeMode === 'append_keep_existing'
-          ? `সম্পন্ন! ${toBnDigits(res.insertedCount)} জন নতুন সদস্য আগেরগুলোর সাথে যুক্ত হয়েছে (${toBnDigits(res.skippedCount)} জন আগে থেকেই ছিল, তাই বদলানো হয়নি)। ফাইলে মোট ${toBnDigits(res.photoCount)} টি ছবি ছিল।`
-          : `সম্পন্ন! ${toBnDigits(res.memberCount)} জন সদস্য ও ${toBnDigits(res.photoCount)} টি ছবি আপডেট/রিস্টোর হয়েছে।`;
+          ? `সম্পন্ন! ${toBnDigits(res.insertedCount)} জন নতুন সদস্য আগেরগুলোর সাথে যুক্ত হয়েছে (${toBnDigits(res.skippedCount)} জন আগে থেকেই ছিল, তাই বদলানো হয়নি)${failedNote}। ফাইলে মোট ${toBnDigits(res.photoCount)} টি ছবি ছিল।`
+          : `সম্পন্ন! ${toBnDigits(res.memberCount)} জন সদস্য ও ${toBnDigits(res.photoCount)} টি ছবি আপডেট/ওভাররাইট হয়েছে${failedNote}।`;
       setBackupStatus(msg);
       showToast(msg);
       await loadStats(retentionDays, true);
@@ -519,11 +523,11 @@ export function AdminStoragePanel() {
                 onChange={() => setBackupMergeMode('upsert')}
                 className="accent-amber-600"
               />
-              <span>একই আইডি আপডেট/ওভাররাইট করুন</span>
+              <span>আগের ব্যাকআপের তথ্য দিয়ে আপডেট/ওভাররাইট করুন (তথ্য ঠিক করতে)</span>
             </label>
           </div>
           <p className="text-[11px] text-slate-500">
-            নিরাপদ মার্জ চালু থাকলে বর্তমান ডাটাবেজের ৪০০+ বা অন্য কোনো বিদ্যমান সদস্য মুছবে বা বদলাবে না—কেবল নতুন সদস্যরা (আইডি বা নাম+ফোন অনুযায়ী আলাদা) ছবিসহ যুক্ত হবে।
+            পুরোনো ব্যাকআপ ফাইল থেকে বদলে যাওয়া সদস্যের তথ্য ও ছবি আগের মতো ফিরিয়ে আনতে দ্বিতীয় অপশন (&ldquo;আপডেট/ওভাররাইট&rdquo;) বেছে নিন। বড় ছবিগুলো আপলোডের সময় ব্রাউজারেই স্বয়ংক্রিয়ভাবে ছোট হয়ে নিরাপদে সেভ হবে।
           </p>
         </div>
         {backupStatus ? (

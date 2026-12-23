@@ -8,6 +8,8 @@ import {
   LogIn,
   Mail,
   MessageCircle,
+  Search,
+  Send,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
@@ -20,7 +22,7 @@ interface MemberLoginPageProps {
   navigate: (path: string) => void;
 }
 
-type PageMode = 'login' | 'reset';
+type PageMode = 'login' | 'reset' | 'find_id';
 
 export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
   const {
@@ -42,9 +44,18 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
   const [error, setError] = useState('');
   const [successBanner, setSuccessBanner] = useState('');
 
-  // Forgot password direct email flow
+  // Forgot password direct email & admin request flow
   const [resetMemberNo, setResetMemberNo] = useState('');
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetNote, setResetNote] = useState('');
+  const [adminReqBusy, setAdminReqBusy] = useState(false);
   const [needsAdminHelp, setNeedsAdminHelp] = useState(false);
+
+  // Email-to-memberNo lookup state
+  const [lookupEmail, setLookupEmail] = useState('');
+  const [lookupMatches, setLookupMatches] = useState<Array<{ memberNo: string; name: string }>>([]);
+  const [lookupBusy, setLookupBusy] = useState(false);
+
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -180,6 +191,79 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     }
   };
 
+  const handleAdminResetRequest = async () => {
+    setError('');
+    setSuccessBanner('');
+    const targetNo = resetMemberNo.trim();
+    const targetEmail = resetEmail.trim();
+    if (!targetNo && !targetEmail) {
+      setError('এডমিনকে আবেদন পাঠাতে অন্তত সদস্য নম্বর অথবা ইমেইল লিখুন');
+      return;
+    }
+    setAdminReqBusy(true);
+    try {
+      const res = await fetch('/api/member-auth/request-admin-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          memberNo: targetNo || undefined,
+          email: targetEmail || undefined,
+          note: resetNote.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || 'আবেদন পাঠানো যায়নি, একটু পর চেষ্টা করুন');
+        return;
+      }
+      setSuccessBanner(
+        data.foundMemberNo
+          ? `আপনার আবেদন (সদস্য নং: ${data.foundMemberNo}) এডমিনের পাসওয়ার্ড রিসেট সেন্টারে পাঠানো হয়েছে! এডমিন অনুমোদন করলে ডিফল্ট পাসওয়ার্ড (১২৩৪) দিয়ে লগইন করতে পারবেন।`
+          : 'আপনার পাসওয়ার্ড রিসেট আবেদন এডমিনের কাছে পাঠানো হয়েছে। এডমিন যাচাই করে পাসওয়ার্ড রিসেট করে দেবেন।',
+      );
+      setResetNote('');
+      showToast('এডমিনের কাছে পাসওয়ার্ড রিসেট আবেদন পাঠানো হয়েছে');
+    } catch {
+      setError('সার্ভারে যোগাযোগ করা যায়নি, একটু পর চেষ্টা করুন');
+    } finally {
+      setAdminReqBusy(false);
+    }
+  };
+
+  const handleFindMemberByEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessBanner('');
+    setLookupMatches([]);
+    const cleanEmail = lookupEmail.trim();
+    if (!cleanEmail) {
+      setError('অনুগ্রহ করে আপনার নিবন্ধিত ইমেইল ঠিকানা লিখুন');
+      return;
+    }
+    setLookupBusy(true);
+    try {
+      const res = await fetch('/api/member-auth/find-member-by-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || 'এই ইমেইলে কোনো সদস্য পাওয়া যায়নি');
+        return;
+      }
+      const list = Array.isArray(data.matches) ? data.matches : [];
+      setLookupMatches(list);
+      if (list.length > 0) {
+        showToast('আপনার সদস্য নম্বর পাওয়া গেছে!');
+      }
+    } catch {
+      setError('ইমেইল যাচাই করা যায়নি, একটু পর চেষ্টা করুন');
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
   return (
     <section className="py-12 lg:py-16 bg-slate-50/70 min-h-[75vh] flex items-center">
       <div className="max-w-md w-full mx-auto px-4 space-y-5">
@@ -200,11 +284,11 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
           </div>
 
           {/* Mode Tabs */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 border border-slate-200">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
             <button
               type="button"
               onClick={() => setMode('login')}
-              className={`py-2 px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                 mode === 'login'
                   ? 'bg-white text-blue-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -220,13 +304,24 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 }
                 setMode('reset');
               }}
-              className={`py-2 px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                 mode === 'reset'
                   ? 'bg-white text-blue-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               পাসওয়ার্ড রিসেট
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('find_id')}
+              className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                mode === 'find_id'
+                  ? 'bg-white text-blue-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              সদস্য নং খুঁজুন
             </button>
           </div>
 
@@ -265,12 +360,21 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
           {mode === 'login' ? (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
               <div>
-                <label
-                  htmlFor="mem-login-no"
-                  className="block text-sm font-medium text-slate-800 mb-1.5"
-                >
-                  সদস্য নম্বর
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="mem-login-no"
+                    className="block text-sm font-medium text-slate-800"
+                  >
+                    সদস্য নম্বর
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setMode('find_id')}
+                    className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    সদস্য নং ভুলে গেছেন?
+                  </button>
+                </div>
                 <div className="relative">
                   <UserCheck className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -343,37 +447,140 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 <span>{submitting ? 'যাচাই হচ্ছে...' : 'লগইন করুন'}</span>
               </button>
             </form>
-          ) : (
-            <form onSubmit={handleRequestPasswordReset} className="space-y-4">
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
-                আপনার সদস্য নম্বর দিলে আপনার নিবন্ধিত ইমেইলে সরাসরি একটি নতুন পাসওয়ার্ড পাঠানো হবে।
-              </div>
-              <div>
-                <label
-                  htmlFor="mem-reset-no"
-                  className="block text-sm font-medium text-slate-800 mb-1.5"
+          ) : mode === 'reset' ? (
+            <div className="space-y-4">
+              <form onSubmit={handleRequestPasswordReset} className="space-y-4">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
+                  আপনার সদস্য নম্বর দিলে আপনার নিবন্ধিত ইমেইলে সরাসরি একটি নতুন পাসওয়ার্ড পাঠানো হবে। অথবা নিচের বাটনে ক্লিক করে সরাসরি এডমিনের কাছে রিসেট আবেদন পাঠাতে পারবেন।
+                </div>
+                <div>
+                  <label
+                    htmlFor="mem-reset-no"
+                    className="block text-sm font-medium text-slate-800 mb-1.5"
+                  >
+                    সদস্য নম্বর
+                  </label>
+                  <input
+                    id="mem-reset-no"
+                    type="text"
+                    required
+                    value={resetMemberNo}
+                    onChange={(e) => setResetMemberNo(e.target.value)}
+                    placeholder="যেমন: CKS-101 বা ১০১"
+                    className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
                 >
-                  সদস্য নম্বর
-                </label>
+                  <Mail className="w-4 h-4" />
+                  <span>{submitting ? 'ইমেইলে পাসওয়ার্ড পাঠানো হচ্ছে...' : 'ইমেইলে নতুন পাসওয়ার্ড পাঠান'}</span>
+                </button>
+              </form>
+
+              <div className="border-t border-slate-200 pt-4 space-y-3">
+                <p className="text-xs font-bold text-slate-800">
+                  ইমেইল কাজ না করলে এডমিনকে রিসেট আবেদন পাঠান:
+                </p>
                 <input
-                  id="mem-reset-no"
-                  type="text"
-                  required
-                  value={resetMemberNo}
-                  onChange={(e) => setResetMemberNo(e.target.value)}
-                  placeholder="যেমন: CKS-101 বা ১০১"
-                  className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                  type="email"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  placeholder="আপনার ইমেইল (ঐচ্ছিক)"
+                  className="w-full px-3.5 py-2 min-h-[40px] text-xs sm:text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
                 />
+                <input
+                  type="text"
+                  value={resetNote}
+                  onChange={(e) => setResetNote(e.target.value)}
+                  placeholder="সংক্ষিপ্ত বার্তা (ঐচ্ছিক)"
+                  className="w-full px-3.5 py-2 min-h-[40px] text-xs sm:text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={adminReqBusy}
+                  onClick={() => void handleAdminResetRequest()}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>
+                    {adminReqBusy
+                      ? 'আবেদন পাঠানো হচ্ছে...'
+                      : 'এডমিনকে পাসওয়ার্ড রিসেট আবেদন পাঠান'}
+                  </span>
+                </button>
               </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-              >
-                <Mail className="w-4 h-4" />
-                <span>{submitting ? 'ইমেইলে পাসওয়ার্ড পাঠানো হচ্ছে...' : 'ইমেইলে নতুন পাসওয়ার্ড পাঠান'}</span>
-              </button>
-            </form>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <form onSubmit={handleFindMemberByEmail} className="space-y-4">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
+                  সদস্য নম্বর ভুলে গেলে আপনার প্রোফাইলে যুক্ত ইমেইল ঠিকানা লিখুন — আমরা যাচাই করে আপনার সদস্য নম্বর খুঁজে দেব।
+                </div>
+                <div>
+                  <label
+                    htmlFor="mem-lookup-email"
+                    className="block text-sm font-medium text-slate-800 mb-1.5"
+                  >
+                    নিবন্ধিত ইমেইল ঠিকানা
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="mem-lookup-email"
+                      type="email"
+                      required
+                      value={lookupEmail}
+                      onChange={(e) => setLookupEmail(e.target.value)}
+                      placeholder="example@gmail.com"
+                      className="w-full pl-10 pr-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={lookupBusy}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Search className="w-4 h-4" />
+                  <span>{lookupBusy ? 'খোঁজা হচ্ছে...' : 'ইমেইল দিয়ে সদস্য নং খুঁজুন'}</span>
+                </button>
+              </form>
+
+              {lookupMatches.length > 0 ? (
+                <div className="space-y-2 pt-1">
+                  {lookupMatches.map((m) => (
+                    <div
+                      key={m.memberNo}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-emerald-800 truncate">{m.name}</p>
+                        <p className="text-base font-bold text-emerald-950 tabular-nums">
+                          {m.memberNo}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMemberNo(m.memberNo);
+                          setResetMemberNo(m.memberNo);
+                          setMode('login');
+                          window.setTimeout(() => {
+                            passwordInputRef.current?.focus({ preventScroll: true });
+                          }, 80);
+                        }}
+                        className="shrink-0 px-3 py-1.5 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        লগইনে বসান
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           )}
         </div>
 

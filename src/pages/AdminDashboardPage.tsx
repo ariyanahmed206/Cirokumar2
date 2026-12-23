@@ -68,6 +68,7 @@ import { AdminMemberEditsPanel } from '../components/AdminMemberEditsPanel';
 import { AdminLiveChatPanel } from '../components/AdminLiveChatPanel';
 import { AdminBulkNoticePanel } from '../components/AdminBulkNoticePanel';
 import { AdminStoragePanel } from '../components/AdminStoragePanel';
+import { AdminPasswordResetPanel } from '../components/AdminPasswordResetPanel';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ConfirmActionModal } from '../components/ConfirmActionModal';
 import { ASSETS } from '../data/seed';
@@ -80,6 +81,7 @@ interface AdminDashboardPageProps {
 type AdminTab =
   | 'members'
   | 'edits'
+  | 'password_resets'
   | 'live_chat'
   | 'notices'
   | 'events'
@@ -112,6 +114,7 @@ const TABS: {
 }[] = [
   { id: 'members', label: 'সদস্য ব্যবস্থাপনা', icon: Users },
   { id: 'edits', label: 'সংশোধন', icon: UserCheck },
+  { id: 'password_resets', label: 'পাসওয়ার্ড রিসেট', icon: KeyRound, adminOnly: true },
   { id: 'live_chat', label: 'লাইভ চ্যাট', icon: MessageCircle },
   { id: 'bulk_notice', label: 'বাল্ক নোটিশ', icon: Send },
   { id: 'notices', label: 'নোটিশ ব্যবস্থাপনা', icon: FileText },
@@ -170,7 +173,6 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     refreshModeratorActivities,
     refreshMemberEditRequests,
     adminUpdateMemberCredentials,
-    adminResetAllMemberPasswords,
     importBackupJson,
     resetAllData,
     getAuthHeaders,
@@ -185,6 +187,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
   const [tab, setTab] = useState<AdminTab | null>(null);
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const [passwordResetPendingCount, setPasswordResetPendingCount] = useState(0);
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     message: string;
@@ -1171,6 +1174,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       : 'কোনো আবেদন নেই';
                   highlightMeta = pendingEditsCount > 0;
                   break;
+                case 'password_resets':
+                  metaText =
+                    passwordResetPendingCount > 0
+                      ? `${toBnDigits(passwordResetPendingCount)} টি অপেক্ষমাণ`
+                      : 'বাল্ক ও ডিফল্ট রিসেট';
+                  highlightMeta = passwordResetPendingCount > 0;
+                  break;
                 case 'live_chat':
                   metaText =
                     chatUnreadCount > 0
@@ -1241,9 +1251,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       <span className="text-xs font-bold tabular-nums whitespace-nowrap text-amber-700">
                         {item.id === 'edits'
                           ? toBnDigits(pendingEditsCount)
-                          : item.id === 'live_chat'
-                            ? toBnDigits(chatUnreadCount)
-                            : toBnDigits(activeUndoCount)}
+                          : item.id === 'password_resets'
+                            ? toBnDigits(passwordResetPendingCount)
+                            : item.id === 'live_chat'
+                              ? toBnDigits(chatUnreadCount)
+                              : toBnDigits(activeUndoCount)}
                       </span>
                     ) : null}
                   </div>
@@ -1499,32 +1511,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                             {isSuperAdmin ? (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setPendingConfirm({
-                                    title: 'সবার পাসওয়ার্ড ডিফল্ট করুন',
-                                    message:
-                                      'আপনি কি সকল সদস্যের পাসওয়ার্ড এক ক্লিকে ডিফল্ট (1234) করে দিতে চান? পুরোনো কাস্টম পাসওয়ার্ডগুলো মুছে যাবে এবং সকল সদস্যকে পুনরায় 1234 দিয়ে লগইন করতে হবে।',
-                                    confirmLabel: 'হ্যাঁ, সবার পাসওয়ার্ড 1234 করুন',
-                                    tone: 'danger',
-                                    busyLabel: 'রিসেট হচ্ছে...',
-                                    action: async () => {
-                                      const res = await adminResetAllMemberPasswords();
-                                      if (!res.ok) {
-                                        showToast(res.error || 'পাসওয়ার্ড রিসেট করা যায়নি', 'error');
-                                        return;
-                                      }
-                                      showToast(
-                                        res.resetCount && res.resetCount > 0
-                                          ? `${toBnDigits(res.resetCount)} জন সদস্যের পাসওয়ার্ড ডিফল্ট (1234) করা হয়েছে`
-                                          : 'সব সদস্যের পাসওয়ার্ড ইতিমধ্যেই ডিফল্ট (1234) অবস্থায় আছে',
-                                      );
-                                    },
-                                  })
-                                }
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-md border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-xs font-semibold transition-colors cursor-pointer"
+                                onClick={() => setTab('password_resets')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-semibold transition-colors cursor-pointer"
                               >
                                 <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                                <span>সবার পাসওয়ার্ড ডিফল্ট (১২৩৪)</span>
+                                <span>পাসওয়ার্ড রিসেট সেন্টার</span>
                               </button>
                             ) : null}
                             <span className="inline-flex items-center gap-1.5 text-xs text-amber-700">
@@ -1841,6 +1832,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
             {/* 1.5. Member Self-Edit Approval Requests ("সংশোধন" — Admin & Moderator) */}
             {tab === 'edits' ? <AdminMemberEditsPanel /> : null}
+
+            {/* 1.6. Password Reset Center ("পাসওয়ার্ড রিসেট" — Super Admin) */}
+            {tab === 'password_resets' && isSuperAdmin ? (
+              <AdminPasswordResetPanel onPendingCountChange={setPasswordResetPendingCount} />
+            ) : null}
 
             {/* 2. Notices */}
             {tab === 'notices' ? (
