@@ -58,7 +58,7 @@ export async function hashPassword(password: string): Promise<string> {
   return hash.toString(16).padStart(8, '0');
 }
 
-const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 120 * 1024 * 1024;
 const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|bmp|svg|avif|heic|heif|ico|tiff?|jfif|pjpeg|pjp|apng)$/i;
 
 function isImageFile(file: File): boolean {
@@ -107,13 +107,16 @@ function loadImgElement(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-function renderCanvasAtDim(
-  img: HTMLImageElement,
+function renderSourceToCanvas(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
   maxDim: number,
 ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; hasAlpha: boolean } | null {
-  const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
-  const width = Math.max(1, Math.round(img.width * ratio));
-  const height = Math.max(1, Math.round(img.height * ratio));
+  if (naturalW <= 0 || naturalH <= 0) return null;
+  const ratio = Math.min(1, maxDim / Math.max(naturalW, naturalH));
+  const width = Math.max(1, Math.round(naturalW * ratio));
+  const height = Math.max(1, Math.round(naturalH * ratio));
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -121,24 +124,23 @@ function renderCanvasAtDim(
   if (!ctx) return null;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, width, height);
+  ctx.drawImage(source, 0, 0, width, height);
   const hasAlpha = hasCanvasTransparency(ctx, width, height);
   return { canvas, ctx, hasAlpha };
 }
 
-async function compressDataUrl(
-  dataUrl: string,
+function compressCanvasSource(
+  source: CanvasImageSource,
+  naturalW: number,
+  naturalH: number,
   maxDim = 1080,
   initialQuality = 0.8,
   targetBytes = 100_000,
-): Promise<string> {
-  const img = await loadImgElement(dataUrl);
-  if (!img) return dataUrl;
-
+): string | null {
   const targetChars = Math.round(targetBytes * 1.37);
   const webpOk = supportsWebpEncoding();
-  const baseRender = renderCanvasAtDim(img, maxDim);
-  if (!baseRender) return dataUrl;
+  const baseRender = renderSourceToCanvas(source, naturalW, naturalH, maxDim);
+  if (!baseRender) return null;
 
   const mimeOut = webpOk
     ? 'image/webp'
@@ -169,7 +171,7 @@ async function compressDataUrl(
   if (mimeOut === 'image/png') {
     const pngOut = baseRender.canvas.toDataURL('image/png');
     if (pngOut.length <= targetChars * 2.2) return pngOut;
-    const reduced = renderCanvasAtDim(img, Math.min(maxDim, 640));
+    const reduced = renderSourceToCanvas(source, naturalW, naturalH, Math.min(maxDim, 640));
     return reduced ? reduced.canvas.toDataURL('image/png') : pngOut;
   }
 
@@ -194,12 +196,12 @@ async function compressDataUrl(
   }
 
   // Gently scale resolution down if the file still exceeds the ~100 KB target ceiling
-  const naturalMax = Math.max(img.width, img.height);
+  const naturalMax = Math.max(naturalW, naturalH);
   const clampedStart = Math.min(maxDim, naturalMax);
   for (const scale of [0.82, 0.68, 0.54]) {
     const nextDim = Math.max(400, Math.round(clampedStart * scale));
     if (nextDim >= baseRender.canvas.width && nextDim >= baseRender.canvas.height) continue;
-    const scaled = renderCanvasAtDim(img, nextDim);
+    const scaled = renderSourceToCanvas(source, naturalW, naturalH, nextDim);
     if (!scaled) continue;
     for (const q of [0.64, 0.52, 0.42]) {
       const candidate = encodeFromRender(scaled, q);
@@ -215,11 +217,20 @@ async function compressDataUrl(
   return best;
 }
 
+function readFileAsDataUrl(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
 const SMART_HD_MAX_DIM = 960;
 const SMART_HD_QUALITY = 0.76;
 const SMART_HD_TARGET_BYTES = 95_000;
 
-export function readImageFile(
+export async function readImageFile(
   file: File,
   options?: {
     maxDim?: number;
@@ -232,47 +243,116 @@ export function readImageFile(
   const maxDim = options?.maxDim ?? (isLegacyOriginal ? SMART_HD_MAX_DIM : 960);
   const quality = options?.quality ?? (isLegacyOriginal ? SMART_HD_QUALITY : 0.76);
   const targetBytes = options?.targetBytes ?? (isLegacyOriginal ? SMART_HD_TARGET_BYTES : 95_000);
-  return new Promise((resolve) => {
-    if (!isImageFile(file)) {
-      resolve({ ok: false, error: 'অনুগ্রহ করে একটি বৈধ ছবি ফাইল নির্বাচন করুন' });
-      return;
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      resolve({ ok: false, error: 'ছবির সাইজ ১২ MB এর কম হতে হবে' });
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      if (typeof reader.result === 'string') {
-        const raw = reader.result;
-        const lowerType = (file.type || '').toLowerCase();
 
-        // Keep only tiny animated GIFs intact so large GIFs do not bloat storage
-        if (lowerType === 'image/gif' && raw.length <= 135_000) {
-          resolve({ ok: true, dataUrl: raw });
-          return;
-        }
-        // Keep tiny SVGs intact
-        if (lowerType === 'image/svg+xml' && raw.length <= 45_000) {
-          resolve({ ok: true, dataUrl: raw });
-          return;
-        }
+  if (!isImageFile(file)) {
+    return { ok: false, error: 'অনুগ্রহ করে একটি বৈধ ছবি ফাইল নির্বাচন করুন' };
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    return { ok: false, error: 'ছবির সাইজ ১২০ MB এর কম হতে হবে' };
+  }
 
-        // Always resize & compress down to ~95 KB WebP/JPEG to minimize storage & egress
-        const output = await compressDataUrl(raw, maxDim, quality, targetBytes);
-        const safeRaw =
-          lowerType !== 'image/svg+xml' &&
-          output.length >= raw.length &&
-          raw.length <= Math.round(targetBytes * 1.38) &&
-          /^data:image\/(jpeg|jpg|png|gif|webp);base64,/i.test(raw);
-        resolve({ ok: true, dataUrl: safeRaw ? raw : output });
-      } else {
-        resolve({ ok: false, error: 'ছবি আপলোড করতে ত্রুটি হয়েছে' });
+  const lowerType = (file.type || '').toLowerCase();
+
+  // Keep only tiny animated GIFs intact so large GIFs do not bloat storage
+  if (lowerType === 'image/gif' && file.size <= 100_000) {
+    const raw = await readFileAsDataUrl(file);
+    if (raw) return { ok: true, dataUrl: raw };
+  }
+  // Keep tiny SVGs intact
+  if (lowerType === 'image/svg+xml' && file.size <= 33_000) {
+    const raw = await readFileAsDataUrl(file);
+    if (raw) return { ok: true, dataUrl: raw };
+  }
+
+  // Path A: Low-memory createImageBitmap decode (handles 100 MB+ photos without huge base64 strings)
+  if (typeof createImageBitmap === 'function' && lowerType !== 'image/svg+xml') {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      const output = compressCanvasSource(
+        bitmap,
+        bitmap.width,
+        bitmap.height,
+        maxDim,
+        quality,
+        targetBytes,
+      );
+      if (output) {
+        return { ok: true, dataUrl: output };
       }
-    };
-    reader.onerror = () => resolve({ ok: false, error: 'ছবি আপলোড করতে ত্রুটি হয়েছে' });
-    reader.readAsDataURL(file);
-  });
+    } catch {
+      // Fallback to objectURL below
+    } finally {
+      try {
+        bitmap?.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
+  // Path B: ObjectURL + HTMLImageElement (also avoids reading giant file into base64 RAM)
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const img = await loadImgElement(objUrl);
+      if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        const output = compressCanvasSource(
+          img,
+          img.naturalWidth || img.width,
+          img.naturalHeight || img.height,
+          maxDim,
+          quality,
+          targetBytes,
+        );
+        if (output) {
+          return { ok: true, dataUrl: output };
+        }
+      }
+    } catch {
+      // Fallback below
+    } finally {
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+  }
+
+  // Path C: Legacy FileReader fallback only for reasonably sized files
+  if (file.size <= 12 * 1024 * 1024) {
+    const raw = await readFileAsDataUrl(file);
+    if (raw) {
+      const img = await loadImgElement(raw);
+      if (img) {
+        const output = compressCanvasSource(
+          img,
+          img.naturalWidth || img.width,
+          img.naturalHeight || img.height,
+          maxDim,
+          quality,
+          targetBytes,
+        );
+        if (output) {
+          const safeRaw =
+            lowerType !== 'image/svg+xml' &&
+            output.length >= raw.length &&
+            raw.length <= Math.round(targetBytes * 1.38) &&
+            /^data:image\/(jpeg|jpg|png|gif|webp);base64,/i.test(raw);
+          return { ok: true, dataUrl: safeRaw ? raw : output };
+        }
+      }
+      if (raw.length <= Math.round(targetBytes * 1.45) && lowerType !== 'image/svg+xml') {
+        return { ok: true, dataUrl: raw };
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'এই ছবিটি আপনার ব্রাউজারে প্রসেস করা যায়নি — JPG, PNG বা WebP ছবি দিয়ে চেষ্টা করুন',
+  };
 }
 
 function escapeCsvCell(value: unknown): string {

@@ -1646,7 +1646,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             return { ok: false, error: errMsg, duplicate };
           }
           await refreshFromServer();
-          return { ok: true, member: body.member as Member };
+          return {
+            ok: true,
+            member: body.member as Member,
+            emailSent: Boolean(body.emailSent),
+            emailConfigured: typeof body.emailConfigured === 'boolean' ? body.emailConfigured : undefined,
+          };
         } catch {
           const errMsg = 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে';
           showToast(errMsg, 'error');

@@ -42,6 +42,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [createdMember, setCreatedMember] = useState<Member | null>(null);
+  const [createdEmailSent, setCreatedEmailSent] = useState<boolean>(false);
 
   const resolvedReferrer = useMemo(() => {
     const q = referralCode.trim();
@@ -71,20 +72,28 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setUploading(true);
     setError('');
-    const result = await readImageFile(file, {
-      preserveOriginal: true,
-    });
-    setUploading(false);
-    if (!result.ok) {
-      setError(result.error);
-      showToast(result.error, 'error');
-      return;
+    try {
+      const result = await readImageFile(file, {
+        preserveOriginal: true,
+      });
+      if (!result.ok) {
+        setError(result.error);
+        showToast(result.error, 'error');
+        return;
+      }
+      setPhotoUrl(result.dataUrl);
+      showToast('ছবি স্বয়ংক্রিয়ভাবে রিসাইজ হয়ে সংযুক্ত হয়েছে');
+    } catch {
+      const msg = 'ছবি প্রসেস করতে সমস্যা হয়েছে — আবার চেষ্টা করুন';
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setUploading(false);
     }
-    setPhotoUrl(result.dataUrl);
-    showToast('ছবি আপলোড হয়েছে');
   };
 
   const submitRegistration = async () => {
@@ -118,7 +127,12 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
     }
 
     setCreatedMember(result.member);
-    showToast('বায়োডাটা সফলভাবে জমা হয়েছে!');
+    setCreatedEmailSent(Boolean(result.emailSent));
+    showToast(
+      result.emailSent
+        ? 'বায়োডাটা জমা হয়েছে এবং ইমেইলে সদস্য নং ও পাসওয়ার্ড পাঠানো হয়েছে!'
+        : 'বায়োডাটা সফলভাবে জমা হয়েছে!',
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -181,6 +195,11 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
               <p className="text-xs text-slate-600">
                 সদস্য নং ({createdMember.memberNo}) ও {loginPassword.trim() ? 'আপনার সেট করা পাসওয়ার্ড' : 'ডিফল্ট পাসওয়ার্ড ১২৩৪'} দিয়ে সদস্য ড্যাশবোর্ডে লগইন করতে পারবেন।
               </p>
+              {createdEmailSent && createdMember.email ? (
+                <p className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  আপনার ইমেইল ({createdMember.email})-এ সদস্য নং ও লগইন পাসওয়ার্ড পাঠিয়ে দেওয়া হয়েছে। (ইনবক্সে না পেলে Spam/Junk ফোল্ডার দেখুন)
+                </p>
+              ) : null}
             </div>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
               <button
@@ -452,7 +471,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,image/gif,image/webp"
+                accept="image/*"
                 onChange={handlePhotoChange}
                 className="hidden"
               />
@@ -488,10 +507,10 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 >
                   <Upload className="w-5 h-5 text-slate-500" />
                   <span className="text-sm font-medium text-slate-700">
-                    {uploading ? 'আপলোড হচ্ছে...' : 'ছবি নির্বাচন করতে ক্লিক করুন'}
+                    {uploading ? 'ছবি রিসাইজ ও প্রস্তুত হচ্ছে...' : 'ছবি নির্বাচন করতে ক্লিক করুন'}
                   </span>
                   <span className="text-xs text-slate-500">
-                    JPG, PNG, GIF বা WebP (সর্বোচ্চ ৫ MB)
+                    যেকোনো ছবি (১০০ MB পর্যন্ত — স্বয়ংক্রিয়ভাবে রিসাইজ হবে)
                   </span>
                 </button>
               )}

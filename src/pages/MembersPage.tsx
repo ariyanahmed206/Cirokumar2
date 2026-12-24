@@ -36,7 +36,7 @@ function memberNoValue(memberNo: string): number {
 }
 
 export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps) {
-  const { state, currentMemberAuth } = useStore();
+  const { state, currentMemberAuth, currentAdmin } = useStore();
   const [query, setQuery] = useState('');
   const [divisionFilter, setDivisionFilter] = useState('সব');
   const [districtFilter, setDistrictFilter] = useState('সব');
@@ -444,11 +444,11 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                   className="px-5 sm:px-6 py-4 border-t border-slate-100 mt-auto space-y-3"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {member.phone || member.email ? (
+                  {(currentAdmin && member.phone) || member.email ? (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-700">যোগাযোগ</span>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {member.phone ? (
+                        {currentAdmin && member.phone ? (
                           <a
                             href={`tel:${member.phone}`}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
@@ -511,37 +511,63 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
 
         {/* Pagination */}
         {filtered.length > PAGE_SIZE ? (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-4 border-t border-slate-200 text-sm">
-            <p className="text-xs text-slate-600 tabular-nums">
-              পৃষ্ঠা {toBnDigits(safePage)} এর {toBnDigits(totalPages)} ({toBnDigits(filtered.length)} সদস্য)
-            </p>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => {
-                  setPage((p) => Math.max(1, p - 1));
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                <span>পূর্ববর্তী</span>
-              </button>
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => {
-                  setPage((p) => Math.min(totalPages, p + 1));
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <span>পরবর্তী</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+          (() => {
+            const windowSize = Math.min(4, totalPages);
+            const rawStart = Math.floor((safePage - 1) / 3) * 3 + 1;
+            const startPage = Math.max(1, Math.min(rawStart, totalPages - windowSize + 1));
+            const pageNumbers = Array.from({ length: windowSize }, (_, i) => startPage + i);
+            const goToPage = (target: number) => {
+              const clamped = Math.max(1, Math.min(totalPages, target));
+              setPage(clamped);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            };
+            return (
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-200 text-sm">
+                <p className="text-xs text-slate-600 tabular-nums">
+                  পৃষ্ঠা {toBnDigits(safePage)} এর {toBnDigits(totalPages)} ({toBnDigits(filtered.length)} সদস্য)
+                </p>
+                <div className="flex flex-nowrap items-center justify-center gap-1 sm:gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => goToPage(safePage - 1)}
+                    className="inline-flex items-center gap-0.5 sm:gap-1 px-2 sm:px-3 py-2 min-h-[38px] text-[11px] sm:text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span>পূর্ববর্তী</span>
+                  </button>
+                  {pageNumbers.map((num) => {
+                    const isActive = num === safePage;
+                    return (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => goToPage(num)}
+                        aria-current={isActive ? 'page' : undefined}
+                        aria-label={`পৃষ্ঠা ${toBnDigits(num)}`}
+                        className={`min-w-[34px] sm:min-w-[38px] min-h-[38px] px-2 sm:px-2.5 py-2 text-[11px] sm:text-xs font-semibold rounded-lg border transition-colors tabular-nums shrink-0 cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-700 text-white border-blue-700 shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:text-blue-700 hover:border-blue-300'
+                        }`}
+                      >
+                        {toBnDigits(num)}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => goToPage(safePage + 1)}
+                    className="inline-flex items-center gap-0.5 sm:gap-1 px-2 sm:px-3 py-2 min-h-[38px] text-[11px] sm:text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>পরবর্তী</span>
+                    <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()
         ) : null}
       </div>
     </section>

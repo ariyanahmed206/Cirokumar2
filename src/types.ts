@@ -11,6 +11,7 @@ export interface Member {
   bloodGroup?: BloodGroup | string;
   education?: string;
   phone?: string;
+  hasPhone?: boolean;
   email?: string;
   hobbies?: string;
   about?: string;
@@ -39,7 +40,7 @@ export interface DuplicateMemberMatch {
 }
 
 export type RegisterMemberResult =
-  | { ok: true; member: Member }
+  | { ok: true; member: Member; emailSent?: boolean; emailConfigured?: boolean }
   | { ok: false; error: string; duplicate?: DuplicateMemberMatch };
 
 export interface MemberDirectMessage {

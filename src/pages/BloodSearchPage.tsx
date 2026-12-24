@@ -30,9 +30,10 @@ interface BloodSearchPageProps {
 type BloodTab = 'search' | 'update';
 
 export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
-  const { state, isBootstrapping, updateMemberBloodGroup, showToast } = useStore();
+  const { state, isBootstrapping, currentAdmin, updateMemberBloodGroup, showToast } = useStore();
 
   const [activeTab, setActiveTab] = useState<BloodTab>('search');
+  const [callingDonorId, setCallingDonorId] = useState<string | null>(null);
 
   // --- Tab 1: Donor Search Filters ---
   const [selectedGroup, setSelectedGroup] = useState<string>('all');
@@ -108,11 +109,37 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
       : '';
     return state.members
       .filter((m) => {
-        const hay = `${m.name} ${m.memberNo} ${m.phone || ''} ${m.email || ''} ${m.area}`.toLowerCase();
+        const hay = `${m.name} ${m.memberNo} ${currentAdmin ? m.phone || '' : ''} ${m.email || ''} ${m.area}`.toLowerCase();
         return hay.includes(q) || (bnNameQ ? hay.includes(bnNameQ) : false);
       })
       .slice(0, 30);
-  }, [state.members, profileQuery]);
+  }, [state.members, profileQuery, currentAdmin]);
+
+  const handleDirectBloodCall = async (member: Member) => {
+    if (member.phone) {
+      const clean = member.phone.replace(/[^+\d]/g, '');
+      if (clean) {
+        window.location.href = `tel:${clean}`;
+        return;
+      }
+    }
+    setCallingDonorId(member.id);
+    try {
+      const res = await fetch(`/api/public/blood-donor-phone/${encodeURIComponent(member.id)}`, {
+        cache: 'no-store',
+      });
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; phone?: string; error?: string };
+      if (!res.ok || !body.ok || !body.phone) {
+        showToast(body.error || 'রক্তদাতার নম্বর পাওয়া যায়নি', 'error');
+        return;
+      }
+      window.location.href = `tel:${body.phone}`;
+    } catch {
+      showToast('কল সংযোগ করতে সমস্যা হয়েছে — আবার চেষ্টা করুন', 'error');
+    } finally {
+      setCallingDonorId(null);
+    }
+  };
 
   const resetSearchFilters = () => {
     setSelectedGroup('all');
@@ -441,7 +468,7 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                       </div>
 
                       <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                        {member.phone ? (
+                        {currentAdmin && member.phone ? (
                           <a
                             href={`tel:${member.phone}`}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 tabular-nums"
@@ -449,6 +476,16 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                             <Phone className="w-3.5 h-3.5" />
                             <span>{member.phone}</span>
                           </a>
+                        ) : member.hasPhone || member.phone ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleDirectBloodCall(member)}
+                            disabled={callingDonorId === member.id}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>{callingDonorId === member.id ? 'সংযুক্ত হচ্ছে...' : 'কল করুন'}</span>
+                          </button>
                         ) : (
                           <span className="text-xs text-slate-400">মোবাইল দেওয়া নেই</span>
                         )}
@@ -542,7 +579,7 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                       সদস্য নং: {confirmedMember.memberNo}
                     </p>
                     <p className="text-slate-600">{confirmedMember.area}</p>
-                    {confirmedMember.phone ? (
+                    {currentAdmin && confirmedMember.phone ? (
                       <p className="text-slate-600 tabular-nums">মোবাইল: {confirmedMember.phone}</p>
                     ) : null}
                   </div>
@@ -602,7 +639,7 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                     পুরোনো সদস্যের রক্তের গ্রুপ যোগ করুন
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                    আপনি আগে সদস্য ফর্ম জমা দিয়ে থাকলে নিচে আপনার নাম লিখুন। ফলাফলে ছবি, মোবাইল নাম্বার, ইমেইল ও ঠিকানা দেখে আপনার সঠিক প্রোফাইল নিশ্চিত করুন।
+                    আপনি আগে সদস্য ফর্ম জমা দিয়ে থাকলে নিচে আপনার নাম লিখুন। ফলাফলে ছবি, ইমেইল ও ঠিকানা দেখে আপনার সঠিক প্রোফাইল নিশ্চিত করুন।
                   </p>
                 </div>
 
@@ -677,10 +714,12 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                                 <span>ঠিকানা: {m.area}</span>
                               </p>
                               <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
-                                <span className="inline-flex items-center gap-1 tabular-nums">
-                                  <Phone className="w-3.5 h-3.5 text-slate-400" />
-                                  <span>নাম্বার: {m.phone || 'দেওয়া নেই'}</span>
-                                </span>
+                                {currentAdmin && m.phone ? (
+                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                    <Phone className="w-3.5 h-3.5 text-slate-400" />
+                                    <span>নাম্বার: {m.phone}</span>
+                                  </span>
+                                ) : null}
                                 <span className="inline-flex items-center gap-1 break-all">
                                   <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                   <span>ইমেইল: {m.email || 'দেওয়া নেই'}</span>
@@ -740,9 +779,11 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                 <p className="text-sm font-bold text-slate-900">{candidateMember.name}</p>
                 <p className="text-slate-600 tabular-nums">সদস্য নং: {candidateMember.memberNo}</p>
                 <p className="text-slate-700">ঠিকানা: {candidateMember.area}</p>
-                <p className="text-slate-700 tabular-nums">
-                  মোবাইল: {candidateMember.phone || 'দেওয়া নেই'}
-                </p>
+                {currentAdmin ? (
+                  <p className="text-slate-700 tabular-nums">
+                    মোবাইল: {candidateMember.phone || 'দেওয়া নেই'}
+                  </p>
+                ) : null}
                 <p className="text-slate-700 break-all">
                   ইমেইল: {candidateMember.email || 'দেওয়া নেই'}
                 </p>

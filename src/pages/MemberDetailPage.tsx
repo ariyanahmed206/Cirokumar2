@@ -8,6 +8,7 @@ import {
   Droplets,
   Feather,
   Heart,
+  LogIn,
   Mail,
   MapPin,
   Phone,
@@ -31,8 +32,14 @@ interface MemberDetailPageProps {
 }
 
 export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) {
-  const { state, isBootstrapping, currentMemberAuth, updateMemberShareUsername, showToast } =
-    useStore();
+  const {
+    state,
+    isBootstrapping,
+    currentMemberAuth,
+    currentAdmin,
+    updateMemberShareUsername,
+    showToast,
+  } = useStore();
   const [fallbackMember, setFallbackMember] = useState<(typeof state.members)[number] | null>(null);
   const [loadingFallback, setLoadingFallback] = useState(false);
 
@@ -273,16 +280,32 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  navigate(`/letter/${encodeURIComponent(member.username || member.id)}`)
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors cursor-pointer no-print"
-              >
-                <Feather className="w-3.5 h-3.5" />
-                <span>চিঠি লিখুন</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(`/letter/${encodeURIComponent(member.username || member.id)}`)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Feather className="w-3.5 h-3.5" />
+                  <span>চিঠি লিখুন</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(
+                      isOwnProfile
+                        ? '/member/dashboard'
+                        : `/member/login?memberNo=${encodeURIComponent(member.memberNo)}`,
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs sm:text-sm font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-white/90 rounded-lg transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{isOwnProfile ? 'ড্যাশবোর্ড' : 'সদস্য লগইন'}</span>
+                </button>
+              </div>
             </div>
 
             {member.photoVisible && member.photoUrl ? (
@@ -378,17 +401,18 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
               </div>
             ) : null}
 
-            {member.phone || member.email ? (
+            {(currentAdmin && member.phone) || member.email ? (
               <div className="pt-6 border-t border-slate-100 space-y-3">
                 <h2 className="text-base font-bold text-slate-900">যোগাযোগ</h2>
                 <div className="flex flex-wrap items-center gap-3">
-                  {member.phone ? (
+                  {currentAdmin && member.phone ? (
                     <a
                       href={`tel:${member.phone}`}
                       className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors tabular-nums"
                     >
                       <Phone className="w-4 h-4" />
                       <span>{member.phone}</span>
+                      <span className="text-[10px] font-semibold text-blue-800/80">(এডমিন)</span>
                     </a>
                   ) : null}
                   {member.email ? (

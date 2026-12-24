@@ -1190,7 +1190,8 @@ function mapMemberRow(
     area: row.area,
     bloodGroup,
     education: row.education || undefined,
-    phone: row.phone || undefined,
+    phone: isAdmin ? row.phone || undefined : undefined,
+    hasPhone: Boolean(row.phone && String(row.phone).trim()),
     email: row.email || undefined,
     hobbies: row.hobbies || undefined,
     about: row.about || undefined,
@@ -1208,7 +1209,22 @@ function mapMemberRow(
   };
 }
 
+let cachedMaxMemberNo = 0;
+
 async function computeNextMemberNo(client: SupabaseClient): Promise<string> {
+  // Fast path: check single indexed row for the next sequential number before doing a full scan
+  if (cachedMaxMemberNo >= 100) {
+    const candidate = `CKS-${cachedMaxMemberNo + 1}`;
+    const { data: existing, error } = await client
+      .from('members')
+      .select('id')
+      .ilike('member_no', candidate)
+      .limit(1);
+    if (!error && (!existing || existing.length === 0)) {
+      cachedMaxMemberNo += 1;
+      return candidate;
+    }
+  }
   const { data } = await client.from('members').select('member_no');
   let max = 100;
   for (const row of data || []) {
@@ -1218,7 +1234,8 @@ async function computeNextMemberNo(client: SupabaseClient): Promise<string> {
       if (n > max) max = n;
     }
   }
-  return `CKS-${max + 1}`;
+  cachedMaxMemberNo = max + 1;
+  return `CKS-${cachedMaxMemberNo}`;
 }
 
 function normalizeMemberNoInput(raw: unknown): string {
@@ -2183,6 +2200,7 @@ function mapBootstrapMemberRow(
   extrasBloodGroups?: Record<string, string>,
   extrasUsernames?: Record<string, string>,
   extrasReferrals?: Record<string, StoredMemberReferral>,
+  isStaff = false,
 ) {
   const bloodGroup =
     cleanBloodGroup(row.blood_group) || cleanBloodGroup(extrasBloodGroups?.[String(row.id)]);
@@ -2197,7 +2215,8 @@ function mapBootstrapMemberRow(
     area: row.area,
     bloodGroup,
     education: row.education || undefined,
-    phone: row.phone || undefined,
+    phone: isStaff ? row.phone || undefined : undefined,
+    hasPhone: Boolean(row.phone && String(row.phone).trim()),
     email: row.email || undefined,
     hobbies: row.hobbies || undefined,
     about: row.about || undefined,
@@ -2904,6 +2923,7 @@ async function fetchFreshBootstrapPayload(options: {
             siteExtras.memberBloodGroups,
             siteExtras.memberUsernames,
             siteExtras.memberReferrals,
+            isStaff,
           ),
         ),
         committees: (committeesRes.data || []).map((c: Record<string, any>) => ({
@@ -4773,16 +4793,13 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     if (referralInput) {
       const normalizedRefNo = normalizeMemberNoInput(referralInput);
       const refLower = referralInput.trim().replace(/^@+/, '').toLowerCase();
-      // Lightweight metadata-only referral lookup (never pulls photo_url blobs)
-      const [{ data: refRows }, extrasForRef] = await Promise.all([
-        supabase!.from('members').select('id, member_no, name').limit(2000),
-        loadSiteExtras(),
-      ]);
+      // Cached metadata-only referral lookup (avoids 2,000-row full scan on every signup)
+      const { byId, usernames } = await loadMembersLookupMap();
       let matchedRefRow: Record<string, any> | undefined;
-      for (const row of refRows || []) {
+      for (const row of byId.values()) {
         const rNo = String(row.member_no || '').toUpperCase();
         const rId = String(row.id || '');
-        const rUser = String(extrasForRef.memberUsernames?.[rId] || '').toLowerCase();
+        const rUser = String(usernames?.[rId] || '').toLowerCase();
         if (
           rId === referralInput ||
           (normalizedRefNo && rNo === normalizedRefNo.toUpperCase()) ||
@@ -4851,11 +4868,48 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
       );
     }
 
+    membersLookupCache = null;
     invalidateBootstrapCache({ mediaChanged: Boolean(photoUrl) });
     if (photoUrl && photoVisible) {
       parseAndCacheRawMedia(`member:${id}`, photoUrl, { isHiddenMember: false });
       void updateThumbBundleForMember(id, photoUrl, true);
     }
+
+    // Welcome email with member number & login password (never fails or blocks signup)
+    const emailConfigured = getBulkChannelEnv().emailConfigured;
+    let emailSent = false;
+    if (email && isValidEmail(email) && emailConfigured) {
+      const passwordForEmail = rawPassword || MEMBER_DEFAULT_PASSWORD;
+      const welcomeText = [
+        `আসসালামু আলাইকুম ${name},`,
+        '',
+        'চিরকুমার সংঘ বাংলাদেশ-এ আপনার বায়োডাটা সফলভাবে জমা হয়েছে। আপনাকে আন্তরিক স্বাগতম!',
+        '',
+        'আপনার লগইন তথ্য নিচে দেওয়া হলো:',
+        `সদস্য নম্বর: ${memberNo}`,
+        `ইমেইল: ${email}`,
+        `পাসওয়ার্ড: ${passwordForEmail}`,
+        '',
+        'নিরাপত্তার জন্য লগইন করার পর সদস্য ড্যাশবোর্ড থেকে আপনি নিজের পাসওয়ার্ড পরিবর্তন করে নিতে পারবেন।',
+      ].join('\n');
+      try {
+        const emailResult = await Promise.race([
+          sendTransactionalEmail({
+            to: email,
+            subject: `স্বাগতম! আপনার সদস্য নং ও লগইন তথ্য (${memberNo}) — চিরকুমার সংঘ বাংলাদেশ`,
+            text: welcomeText,
+            viewUrl: `${OFFICIAL_WEBSITE_URL}/member/login`,
+          }),
+          new Promise<{ ok: false; error: string }>((resolve) =>
+            setTimeout(() => resolve({ ok: false, error: 'timeout' }), 4500),
+          ),
+        ]);
+        emailSent = Boolean(emailResult?.ok);
+      } catch {
+        emailSent = false;
+      }
+    }
+
     res.status(201).json({
       member: mapMemberRow(
         data,
@@ -4865,6 +4919,8 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
         undefined,
         savedReferral ? { [id]: savedReferral } : undefined,
       ),
+      emailSent,
+      emailConfigured,
     });
   } catch (err) {
     console.error('Insert member failed:', err);
@@ -5097,11 +5153,17 @@ app.delete('/api/members/:id', requireSupabase, requireStaff, async (req, res) =
   const affectedCommittees: { id: string; assignments: any[] }[] = [];
   const { data: committees } = await supabase!.from('committees').select('id, assignments');
   for (const c of committees || []) {
-    if (Array.isArray(c.assignments) && c.assignments.some((a: any) => a.memberId === id)) {
+    if (!Array.isArray(c.assignments)) continue;
+    const nextAssignments = c.assignments.filter((a: any) => {
+      if (a?.memberId !== id) return true;
+      // Keep permanently saved snapshot entries intact even if deleted from member biodata
+      return Boolean(a?.lockedAt);
+    });
+    if (nextAssignments.length !== c.assignments.length) {
       affectedCommittees.push({ id: c.id, assignments: c.assignments });
       await supabase!
         .from('committees')
-        .update({ assignments: c.assignments.filter((a: any) => a.memberId !== id) })
+        .update({ assignments: nextAssignments })
         .eq('id', c.id);
     }
   }
@@ -15568,6 +15630,48 @@ app.get('/api/public/member/:id', async (req, res) => {
     'no-store, no-cache, must-revalidate, proxy-revalidate',
   );
 });
+
+// Public: Emergency blood donor direct-call lookup (strictly for members with a blood group)
+app.get(
+  '/api/public/blood-donor-phone/:id',
+  requireSupabase,
+  rateLimit('blood_donor_call', 20, 60_000),
+  async (req, res) => {
+    const id = cleanText(req.params.id, 100);
+    if (!id) {
+      res.status(404).json({ ok: false, error: 'রক্তদাতা পাওয়া যায়নি' });
+      return;
+    }
+    let [{ data, error }, extras] = await Promise.all([
+      findMemberRowByIdOrNo(id, 'id, phone, blood_group'),
+      loadSiteExtras(),
+    ]);
+    if (error && isMissingSchemaError(error)) {
+      ({ data, error } = await findMemberRowByIdOrNo(id, 'id, phone'));
+    }
+    if (error || !data) {
+      res.status(404).json({ ok: false, error: 'রক্তদাতা পাওয়া যায়নি' });
+      return;
+    }
+    const memberId = String(data.id);
+    const bloodGroup =
+      cleanBloodGroup(data.blood_group) || cleanBloodGroup(extras.memberBloodGroups?.[memberId]);
+    if (!bloodGroup) {
+      res.status(403).json({ ok: false, error: 'এই নম্বরটি শুধুমাত্র এডমিনের জন্য সংরক্ষিত' });
+      return;
+    }
+    const rawPhone = normalizeAsciiDigits(typeof data.phone === 'string' ? data.phone : '').replace(
+      /[^+\d]/g,
+      '',
+    );
+    if (!rawPhone) {
+      res.status(404).json({ ok: false, error: 'রক্তদাতার মোবাইল নম্বর যুক্ত নেই' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json({ ok: true, phone: rawPhone });
+  },
+);
 
 function guessImageContentType(filePath: string): string {
   const lower = filePath.toLowerCase();

@@ -687,10 +687,11 @@ export function AdminCommitteeManager() {
       ['মোঃ রহিম উদ্দিন', 'সভাপতি'],
       ['মোঃ করিম মিয়া', 'সাধারণ সম্পাদক'],
     ]);
+    ws['!cols'] = [{ wch: 28 }, { wch: 24 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Committee');
-    XLSX.writeFile(wb, 'committee_sample.xlsx');
-    showToast('নমুনা এক্সেল ফাইল ডাউনলোড হয়েছে');
+    XLSX.writeFile(wb, 'committee_demo.xlsx');
+    showToast('ডেমো এক্সেল ফাইল ডাউনলোড হয়েছে — Google Sheets বা Excel-এ নাম ও পদবী বসান');
   };
 
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1091,7 +1092,7 @@ export function AdminCommitteeManager() {
                   <span>এক্সেল ফাইল থেকে কমিটি সদস্য যোগ</span>
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  ২ কলামের ফাইল দিন: <strong>নাম</strong> ও <strong>পদবী</strong> (.xlsx, .xls বা .csv)। আপলোডের পর প্রতিটি নামের পাশে ছবি যোগ করে সেভ করুন।
+                  ডেমো ফাইলটি ডাউনলোড করে Google Sheets বা Excel-এ শুধু <strong>নাম</strong> ও <strong>পদবী</strong> বসিয়ে আপলোড করুন (.xlsx, .xls বা .csv)। আপলোডের পর প্রতিটি নামের পাশে ছবি যোগ করে সেভ করুন।
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1101,7 +1102,7 @@ export function AdminCommitteeManager() {
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-teal-800 bg-white border border-teal-300 rounded-lg hover:bg-teal-50 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>নমুনা Excel</span>
+                  <span>ডেমো এক্সেল ডাউনলোড</span>
                 </button>
                 <button
                   type="button"
