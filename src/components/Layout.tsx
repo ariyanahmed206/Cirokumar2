@@ -34,7 +34,6 @@ import { ResilientImage } from './ResilientImage';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 import { PWAInstallAndPermissionModal } from './PWAInstallAndPermissionModal';
 import { LiveChatWidget } from './LiveChatWidget';
-import { MemberCallOverlay } from './MemberCallOverlay';
 import { ShareModal } from './ShareAndPreview';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { buildShareUrl } from '../utils/shareUrl';
@@ -559,10 +558,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
       ) : null}
 
       {!currentPath.startsWith('/admin') ? (
-        <>
-          <LiveChatWidget />
-          <MemberCallOverlay />
-        </>
+        <LiveChatWidget />
       ) : null}
 
       {/* Toast notifications */}

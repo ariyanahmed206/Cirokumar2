@@ -197,7 +197,7 @@ export function LiveChatWidget() {
   useEffect(() => {
     if (!isCloudSynced) return;
     if (!open && !token) return;
-    const intervalMs = open ? 4000 : 25000;
+    const intervalMs = open ? 10_000 : 90_000;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void syncSession();

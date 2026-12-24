@@ -1414,9 +1414,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (disposed) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       const quality = getNetworkQuality();
-      // CDN-cached /api/sync-version check with random jitter so 10,000 visitors never create a thundering herd
-      const jitterMs = Math.floor(Math.random() * 8_000);
-      const baseMs = quality === 'fast' ? (sseConnected ? 25_000 : 18_000) : 28_000;
+      // CDN-cached /api/sync-version check with random jitter so visitors never create a thundering herd
+      const jitterMs = Math.floor(Math.random() * 15_000);
+      const baseMs = quality === 'fast' ? (sseConnected ? 90_000 : 60_000) : 120_000;
       const delayMs = baseMs + jitterMs;
       pollTimer = window.setTimeout(() => {
         if (document.visibilityState === 'visible') {
@@ -1482,11 +1482,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     // Self-healing heartbeat in case mobile/PWA backgrounding freezes a single setTimeout chain
     heartbeatTimer = window.setInterval(() => {
       if (disposed) return;
-      if (document.visibilityState === 'visible' && Date.now() - lastVersionProbeAt >= 30_000) {
+      if (document.visibilityState === 'visible' && Date.now() - lastVersionProbeAt >= 120_000) {
         void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true });
         if (!es) connectSse();
       }
-    }, 25_000);
+    }, 120_000);
 
     // Cross-tab instant sync within the same browser / PWA
     let channel: BroadcastChannel | null = null;
@@ -3744,13 +3744,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [currentMemberAuth, isCloudSynced, memberAuthHeaders],
   );
 
-  const startMemberAudioCall = useCallback((partner: MemberInboxPartner) => {
-    window.dispatchEvent(
-      new CustomEvent('cksb:start-member-call', {
-        detail: { partner },
-      }),
-    );
-  }, []);
+  const startMemberAudioCall = useCallback((_partner: MemberInboxPartner) => {
+    showToast('অডিও কল অপশনটি বর্তমানে বন্ধ করা হয়েছে।', 'info');
+  }, [showToast]);
 
   const sendPublicMemberLetter = useCallback(
     async (

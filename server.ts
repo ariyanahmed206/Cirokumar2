@@ -9,6 +9,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   createD1SupabaseAdapter,
   createFailoverD1SupabaseAdapter,
+  type D1DualSyncResult,
   type D1FailoverStatus,
 } from './d1Adapter.ts';
 import * as webPush from 'web-push';
@@ -102,6 +103,58 @@ const getD1FailoverStatus = (): D1FailoverStatus =>
         lastFailoverAt: null,
         lastFailoverReason: null,
       };
+
+let lastDualMemberCounts: { primaryMembers: number | null; backupMembers: number | null } | null =
+  null;
+let lastDualSyncAt: string | null = null;
+let lastDualSyncResult: D1DualSyncResult | null = null;
+let dualSyncInProgress = false;
+
+async function runDualD1Sync(opts?: { dryRun?: boolean }): Promise<D1DualSyncResult> {
+  if (!d1FailoverController) {
+    return {
+      ok: false,
+      winner: 'primary',
+      dryRun: Boolean(opts?.dryRun),
+      primaryMembersBefore: 0,
+      backupMembersBefore: 0,
+      primaryMembersAfter: 0,
+      backupMembersAfter: 0,
+      tables: [],
+      error: 'ব্যাকাপ Cloudflare D1 কনফিগার করা হয়নি।',
+    };
+  }
+  if (dualSyncInProgress) {
+    return {
+      ok: false,
+      winner: 'primary',
+      dryRun: Boolean(opts?.dryRun),
+      primaryMembersBefore: lastDualMemberCounts?.primaryMembers ?? 0,
+      backupMembersBefore: lastDualMemberCounts?.backupMembers ?? 0,
+      primaryMembersAfter: lastDualMemberCounts?.primaryMembers ?? 0,
+      backupMembersAfter: lastDualMemberCounts?.backupMembers ?? 0,
+      tables: [],
+      error: 'ইতিমধ্যেই একটি সিঙ্ক চলছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।',
+    };
+  }
+  dualSyncInProgress = true;
+  try {
+    const result = await d1FailoverController.syncBothDatabases({
+      dryRun: Boolean(opts?.dryRun),
+    });
+    lastDualSyncAt = new Date().toISOString();
+    lastDualSyncResult = result;
+    if (result.ok) {
+      lastDualMemberCounts = {
+        primaryMembers: result.primaryMembersAfter,
+        backupMembers: result.backupMembersAfter,
+      };
+    }
+    return result;
+  } finally {
+    dualSyncInProgress = false;
+  }
+}
 
 const supabase: SupabaseClient | null =
   d1FailoverController
@@ -1251,16 +1304,16 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 5_000 : 30_000;
-const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 60_000 : 300_000;
-const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 15_000 : 60_000;
-const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
-const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 20_000 : 120_000;
-const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
-const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 120_000;
-const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
-const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 15_000 : 180_000;
-const POLLS_STALE_TTL_MS = IS_SERVERLESS ? 240_000 : 900_000;
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 60_000 : 120_000;
+const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+const POLLS_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
 const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
@@ -1583,7 +1636,7 @@ let syncRevFetchInFlight: Promise<string> | null = null;
 async function readSharedSyncRevision(): Promise<string> {
   if (!supabase) return currentSyncRev;
   const now = Date.now();
-  const ttlMs = IS_SERVERLESS ? 45_000 : 90_000;
+  const ttlMs = IS_SERVERLESS ? 180_000 : 240_000;
   if (lastSyncRevFetchAt > 0 && now - lastSyncRevFetchAt < ttlMs) {
     return currentSyncRev;
   }
@@ -3069,10 +3122,56 @@ async function resolveBootstrapState(
 
 // Health / bootstrap (text & structure first — zero image blobs queried from DB)
 app.get('/api/db-status', (_req, res) => {
+  const lastSyncSummary = lastDualSyncResult
+    ? {
+        ok: lastDualSyncResult.ok,
+        winner: lastDualSyncResult.winner,
+        dryRun: lastDualSyncResult.dryRun,
+        primaryMembersBefore: lastDualSyncResult.primaryMembersBefore,
+        backupMembersBefore: lastDualSyncResult.backupMembersBefore,
+        primaryMembersAfter: lastDualSyncResult.primaryMembersAfter,
+        backupMembersAfter: lastDualSyncResult.backupMembersAfter,
+        copiedToBackup: lastDualSyncResult.tables.reduce((acc, t) => acc + t.copiedToBackup, 0),
+        copiedToPrimary: lastDualSyncResult.tables.reduce((acc, t) => acc + t.copiedToPrimary, 0),
+        skippedConflicts: lastDualSyncResult.tables.reduce((acc, t) => acc + t.skippedConflicts, 0),
+        at: lastDualSyncAt,
+        error: lastDualSyncResult.error || null,
+      }
+    : null;
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     provider: DB_PROVIDER,
     ...getD1FailoverStatus(),
+    memberCounts: lastDualMemberCounts,
+    dualSyncInProgress,
+    lastSync: lastSyncSummary,
   });
+});
+
+app.get('/api/admin/dual-d1-counts', requireSupabase, requireSuperAdmin, async (_req, res) => {
+  if (!d1FailoverController) {
+    res.status(400).json({ error: 'ব্যাকাপ Cloudflare D1 কনফিগার করা হয়নি।' });
+    return;
+  }
+  const counts = await d1FailoverController.getCounts();
+  lastDualMemberCounts = counts;
+  res.json({
+    ...counts,
+    status: getD1FailoverStatus(),
+  });
+});
+
+app.post('/api/admin/sync-dual-d1', requireSupabase, requireSuperAdmin, async (req, res) => {
+  if (!d1FailoverController) {
+    res.status(400).json({ error: 'ব্যাকাপ Cloudflare D1 কনফিগার করা হয়নি।' });
+    return;
+  }
+  const dryRun = req.body?.dryRun === true;
+  const result = await runDualD1Sync({ dryRun });
+  if (result.ok && !dryRun) {
+    invalidateBootstrapCache();
+  }
+  res.status(result.ok ? 200 : 409).json(result);
 });
 
 app.get('/api/bootstrap', async (req, res) => {
@@ -3083,14 +3182,14 @@ app.get('/api/bootstrap', async (req, res) => {
     return;
   }
   if (!result.isStaff && !result.hasAuthAttempt) {
-    // Public bootstrap response: Edge CDN caches 30s with 10m SWR so 10,000 visitors stay fast even during DB spikes
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=600');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=600');
+    // Public bootstrap response: Edge CDN caches 90s with 20m SWR to drastically reduce D1 row reads
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=90, stale-while-revalidate=1200');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=90, stale-while-revalidate=1200');
     sendCompressedJson(
       req,
       res,
       result.payload,
-      'public, max-age=0, s-maxage=30, stale-while-revalidate=600',
+      'public, max-age=0, s-maxage=90, stale-while-revalidate=1200',
       result.cacheEntry,
       'Accept-Encoding',
     );
@@ -3308,14 +3407,14 @@ app.get('/api/sync-version', async (req, res) => {
   const safeRev = syncRevLoadedFromDb ? rev : '';
   const safeMediaRev = syncRevLoadedFromDb ? currentMediaRev : '';
   if (!hasAuthAttempt) {
-    // Pure public version probe: Edge CDN caches 20s (SWR 3m) so 10,000 visitors never hammer Supabase
+    // Pure public version probe: Edge CDN caches 60s (SWR 10m) so visitors never hammer D1
     res.setHeader(
       'Cache-Control',
-      syncRevLoadedFromDb ? 'public, max-age=5, s-maxage=20, stale-while-revalidate=180' : 'no-store',
+      syncRevLoadedFromDb ? 'public, max-age=15, s-maxage=60, stale-while-revalidate=600' : 'no-store',
     );
     if (syncRevLoadedFromDb) {
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
-      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=20, stale-while-revalidate=180');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
     }
     res.setHeader('Vary', 'Accept-Encoding');
     res.json({
@@ -14508,402 +14607,38 @@ async function listRecentAudioCallsForMember(memberId: string): Promise<StoredAu
   );
 }
 
-app.post(
-  '/api/member-calls/start',
-  requireSupabase,
-  requireMember,
-  rateLimit('member_call_start', 20, 60_000),
-  async (req, res) => {
-    const session = res.locals.memberSession as NonNullable<
-      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
-    >;
-    const me = String(session.memberRow.id);
-    const toInput = cleanText(req.body?.toMemberId, 80);
-    const offerSdp =
-      typeof req.body?.offerSdp === 'string' && req.body.offerSdp.length > 10 && req.body.offerSdp.length <= 32768
-        ? req.body.offerSdp
-        : '';
-    if (!toInput || !offerSdp) {
-      res.status(400).json({ error: 'কল সংযোগের তথ্য সঠিক নয়' });
-      return;
-    }
+// Audio calling feature permanently disabled to eliminate background D1 row reads.
+// Returning immediate static responses ensures even old cached browser tabs/PWAs trigger 0 DB reads.
+const CALLS_DISABLED_MSG = 'অডিও কল অপশনটি বর্তমানে বন্ধ আছে।';
 
-    const { data: partnerRow } = await findMemberRowByIdOrNo(
-      toInput,
-      'id, member_no, name, email, photo_visible',
-    );
-    if (!partnerRow) {
-      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি' });
-      return;
-    }
-    const partnerId = String(partnerRow.id);
-    if (partnerId === me) {
-      res.status(400).json({ error: 'নিজেকে কল করা যাবে না' });
-      return;
-    }
-
-    const pair = dmPairKey(me, partnerId);
-    const [extras, dmRowsRes, partnerCalls] = await Promise.all([
-      loadSiteExtras(),
-      supabase!
-        .from('moderator_activities')
-        .select('after_data')
-        .eq('entity_type', 'member_dm_message')
-        .eq('entity_id', pair)
-        .limit(20),
-      listRecentAudioCallsForMember(partnerId),
-    ]);
-    const existingDms = (dmRowsRes.data || [])
-      .map((r: any) => r?.after_data as StoredMemberDm | undefined)
-      .filter((d): d is StoredMemberDm => Boolean(d));
-    const threadState = resolveEffectiveDmState(extras.memberDmThreadStates?.[pair], existingDms);
-
-    if (!threadState || threadState.status !== 'accepted') {
-      res.status(403).json({
-        error: 'শুধুমাত্র এক্সেপ্ট করা কথোপকথনের সদস্যকেই অডিও কল করা যাবে।',
-      });
-      return;
-    }
-
-    const nowMs = Date.now();
-    const busyCall = partnerCalls.find((c) => {
-      const age = nowMs - new Date(c.updatedAt).getTime();
-      if (c.status === 'ringing' && age < CALL_RING_TIMEOUT_MS) return true;
-      if (c.status === 'active' && age < CALL_ACTIVE_TTL_MS) return true;
-      return false;
-    });
-    if (busyCall) {
-      res.status(409).json({ error: 'সদস্য এখন অন্য একটি কলে ব্যস্ত আছেন' });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const call: StoredAudioCall = {
-      id: makeId('mcall'),
-      threadKey: pair,
-      callerId: me,
-      callerMemberNo: String(session.memberRow.member_no || ''),
-      callerName: String(session.memberRow.name || 'সদস্য'),
-      callerPhotoUrl: session.memberRow.photo_visible
-        ? `/api/media/member/${encodeURIComponent(me)}`
-        : undefined,
-      calleeId: partnerId,
-      calleeMemberNo: String(partnerRow.member_no || ''),
-      calleeName: String(partnerRow.name || 'সদস্য'),
-      calleePhotoUrl: partnerRow.photo_visible
-        ? `/api/media/member/${encodeURIComponent(partnerId)}`
-        : undefined,
-      status: 'ringing',
-      offerSdp,
-      callerCandidates: [],
-      calleeCandidates: [],
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    const ok = await saveAudioCallRecord(call);
-    if (!ok) {
-      res.status(500).json({ error: 'অডিও কল শুরু করা যায়নি' });
-      return;
-    }
-
-    pushToMemberWs(partnerId, 'call:incoming', { call });
-
-    sendMemberEventEmailNotification({
-      recipientEmail: partnerRow.email,
-      subject: `ইনকামিং অডিও কল: ${session.memberRow.name} (${session.memberRow.member_no})`,
-      text: `প্রিয় ${partnerRow.name},\n\nসদস্য ${session.memberRow.name} (${session.memberRow.member_no}) আপনাকে চিরকুমার সংঘ বাংলাদেশ ইনবক্স থেকে অডিও কল দিচ্ছেন।\n\nকলটি রিসিভ করতে অথবা ইনবক্স দেখতে নিচের লিংকে ক্লিক করুন।`,
-      viewUrl: `${OFFICIAL_WEBSITE_URL}/member/dashboard`,
-    });
-
-    res.json({ ok: true, call });
-  },
-);
-
-app.get('/api/member-calls/poll', requireSupabase, requireMember, async (req, res) => {
-  const session = res.locals.memberSession as NonNullable<
-    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
-  >;
-  const me = String(session.memberRow.id);
-  const callId = cleanText(req.query.callId, 80);
-
-  const calls = await listRecentAudioCallsForMember(me);
-  const nowMs = Date.now();
-
-  let incomingCall: StoredAudioCall | null = null;
-  let trackedCall: StoredAudioCall | null = null;
-
-  for (const c of calls) {
-    const updatedMs = new Date(c.updatedAt).getTime();
-    if (c.status === 'ringing' && nowMs - updatedMs > CALL_RING_TIMEOUT_MS) {
-      const timeoutIso = new Date().toISOString();
-      c.status = 'ended';
-      c.endedReason = 'timeout';
-      c.endedAt = timeoutIso;
-      c.updatedAt = timeoutIso;
-      await saveAudioCallRecord(c);
-      await recordAudioCallDmLog(c);
-      pushToMemberWs(c.callerId, 'call:ended', { call: c });
-      pushToMemberWs(c.calleeId, 'call:ended', { call: c });
-    }
-    if (!incomingCall && c.calleeId === me && c.status === 'ringing') {
-      incomingCall = c;
-    }
-    if (callId && c.id === callId && (c.callerId === me || c.calleeId === me)) {
-      trackedCall = c;
-    }
-  }
-
-  res.json({ ok: true, incomingCall, trackedCall });
+app.get('/api/member-calls/poll', (_req, res) => {
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.json({ ok: true, disabled: true, incomingCall: null, trackedCall: null });
 });
 
-app.post('/api/member-calls/:id/answer', requireSupabase, requireMember, async (req, res) => {
-  const session = res.locals.memberSession as NonNullable<
-    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
-  >;
-  const me = String(session.memberRow.id);
-  const callId = cleanText(req.params.id, 80);
-  const answerSdp =
-    typeof req.body?.answerSdp === 'string' && req.body.answerSdp.length > 10 && req.body.answerSdp.length <= 32768
-      ? req.body.answerSdp
-      : '';
-  if (!answerSdp) {
-    res.status(400).json({ error: 'সঠিক অডিও কল উত্তর পাওয়া যায়নি' });
-    return;
-  }
-
-  const call = await getAudioCallRecord(callId);
-  if (!call) {
-    res.status(404).json({ error: 'কলটি পাওয়া যায়নি বা শেষ হয়ে গেছে' });
-    return;
-  }
-  if (call.calleeId !== me) {
-    res.status(403).json({ error: 'অনুমতি নেই' });
-    return;
-  }
-  if (call.status !== 'ringing') {
-    res.status(409).json({ error: 'কলটি আর সক্রিয় নেই' });
-    return;
-  }
-
-  const answerIso = new Date().toISOString();
-  call.status = 'active';
-  call.answerSdp = answerSdp;
-  call.answeredAt = call.answeredAt || answerIso;
-  call.updatedAt = answerIso;
-  await saveAudioCallRecord(call);
-
-  pushToMemberWs(call.callerId, 'call:answered', { call });
-  res.json({ ok: true, call });
+app.get('/api/member-calls/ice-servers', (_req, res) => {
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.status(410).json({ ok: false, disabled: true, error: CALLS_DISABLED_MSG, iceServers: [] });
 });
 
-const callCandidateWriteLocks = new Map<string, Promise<void>>();
-
-async function withCallCandidateLock<T>(callId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = callCandidateWriteLocks.get(callId) || Promise.resolve();
-  let release!: () => void;
-  const next = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  callCandidateWriteLocks.set(callId, prev.then(() => next));
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (callCandidateWriteLocks.get(callId) === next) {
-      callCandidateWriteLocks.delete(callId);
-    }
-  }
-}
-
-app.get('/api/member-calls/ice-servers', requireMember, (_req, res) => {
-  const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ];
-
-  const envTurnUrlsRaw = (process.env.TURN_URL || process.env.TURN_URLS || '').trim();
-  const envTurnUser = (process.env.TURN_USERNAME || '').trim();
-  const envTurnCred = (process.env.TURN_CREDENTIAL || process.env.TURN_PASSWORD || '').trim();
-  if (envTurnUrlsRaw) {
-    const urls = envTurnUrlsRaw
-      .split(',')
-      .map((u) => u.trim())
-      .filter(Boolean);
-    if (urls.length > 0) {
-      iceServers.push({
-        urls,
-        ...(envTurnUser ? { username: envTurnUser } : {}),
-        ...(envTurnCred ? { credential: envTurnCred } : {}),
-      });
-    }
-  }
-
-  res.setHeader('Cache-Control', 'private, max-age=300');
-  res.json({ ok: true, hasCustomTurn: Boolean(envTurnUrlsRaw), iceServers });
+app.post('/api/member-calls/start', (_req, res) => {
+  res.status(410).json({ ok: false, disabled: true, error: CALLS_DISABLED_MSG });
 });
 
-app.post('/api/member-calls/:id/candidate', requireSupabase, requireMember, async (req, res) => {
-  const session = res.locals.memberSession as NonNullable<
-    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
-  >;
-  const me = String(session.memberRow.id);
-  const callId = cleanText(req.params.id, 80);
-
-  const incomingList: string[] = [];
-  if (typeof req.body?.candidate === 'string' && req.body.candidate.length > 2 && req.body.candidate.length <= 2048) {
-    incomingList.push(req.body.candidate);
-  }
-  if (Array.isArray(req.body?.candidates)) {
-    for (const c of req.body.candidates.slice(0, 30)) {
-      if (typeof c === 'string' && c.length > 2 && c.length <= 2048) {
-        incomingList.push(c);
-      }
-    }
-  }
-  if (incomingList.length === 0) {
-    res.status(400).json({ error: 'অবৈধ নেটওয়ার্ক তথ্য' });
-    return;
-  }
-
-  const outcome = await withCallCandidateLock(callId, async () => {
-    const call = await getAudioCallRecord(callId);
-    if (!call) {
-      return { status: 404 as const, error: 'কল পাওয়া যায়নি' };
-    }
-    if (call.callerId !== me && call.calleeId !== me) {
-      return { status: 403 as const, error: 'অনুমতি নেই' };
-    }
-    if (call.status === 'ended' || call.status === 'rejected') {
-      return { status: 200 as const, call };
-    }
-
-    const isCaller = call.callerId === me;
-    const list = isCaller ? call.callerCandidates : call.calleeCandidates;
-    const added: string[] = [];
-    for (const cand of incomingList) {
-      if (list.length < 80 && !list.includes(cand)) {
-        list.push(cand);
-        added.push(cand);
-      }
-    }
-    if (added.length > 0) {
-      call.updatedAt = new Date().toISOString();
-      await saveAudioCallRecord(call);
-      const otherId = isCaller ? call.calleeId : call.callerId;
-      for (const cand of added) {
-        pushToMemberWs(otherId, 'call:candidate', {
-          callId: call.id,
-          fromCaller: isCaller,
-          candidate: cand,
-        });
-      }
-    }
-    return { status: 200 as const };
-  });
-
-  if (outcome.status !== 200) {
-    res.status(outcome.status).json({ error: outcome.error });
-    return;
-  }
-  res.json({ ok: true, ...(outcome.call ? { call: outcome.call } : {}) });
+app.post('/api/member-calls/:id/answer', (_req, res) => {
+  res.status(410).json({ ok: false, disabled: true, error: CALLS_DISABLED_MSG });
 });
 
-app.post('/api/member-calls/:id/end', requireSupabase, requireMember, async (req, res) => {
-  const session = res.locals.memberSession as NonNullable<
-    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
-  >;
-  const me = String(session.memberRow.id);
-  const callId = cleanText(req.params.id, 80);
-  const call = await getAudioCallRecord(callId);
-  if (!call) {
-    res.json({ ok: true });
-    return;
-  }
-  if (call.callerId !== me && call.calleeId !== me) {
-    res.status(403).json({ error: 'অনুমতি নেই' });
-    return;
-  }
-
-  if (call.status === 'ended' || call.status === 'rejected') {
-    if (!call.callLogRecorded) {
-      await recordAudioCallDmLog(call);
-    }
-    res.json({ ok: true, call });
-    return;
-  }
-
-  const action =
-    req.body?.action === 'reject' && call.calleeId === me && !call.answeredAt ? 'rejected' : 'ended';
-  const nowIso = new Date().toISOString();
-  call.status = action;
-  call.endedReason = cleanText(req.body?.reason, 60) || action;
-  call.endedAt = nowIso;
-  call.updatedAt = nowIso;
-
-  if (call.answeredAt) {
-    const serverElapsed = Math.max(
-      1,
-      Math.round((new Date(nowIso).getTime() - new Date(call.answeredAt).getTime()) / 1000),
-    );
-    const clientDurationRaw = Number(req.body?.durationSec);
-    if (
-      Number.isFinite(clientDurationRaw) &&
-      clientDurationRaw >= 0 &&
-      clientDurationRaw <= serverElapsed + 10
-    ) {
-      call.durationSec = Math.max(0, Math.round(clientDurationRaw));
-    } else {
-      call.durationSec = serverElapsed;
-    }
-  } else {
-    call.durationSec = 0;
-  }
-
-  await saveAudioCallRecord(call);
-  await recordAudioCallDmLog(call);
-
-  const otherId = call.callerId === me ? call.calleeId : call.callerId;
-  pushToMemberWs(otherId, 'call:ended', { call });
-  res.json({ ok: true, call });
+app.post('/api/member-calls/:id/candidate', (_req, res) => {
+  res.status(410).json({ ok: false, disabled: true, error: CALLS_DISABLED_MSG });
 });
 
-app.post('/api/member-calls/:id/hold', requireSupabase, requireMember, async (req, res) => {
-  const session = res.locals.memberSession as NonNullable<
-    Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
-  >;
-  const me = String(session.memberRow.id);
-  const callId = cleanText(req.params.id, 80);
-  const onHold = Boolean(req.body?.onHold);
+app.post('/api/member-calls/:id/end', (_req, res) => {
+  res.json({ ok: true, disabled: true });
+});
 
-  const call = await getAudioCallRecord(callId);
-  if (!call) {
-    res.status(404).json({ error: 'কল পাওয়া যায়নি' });
-    return;
-  }
-  if (call.callerId !== me && call.calleeId !== me) {
-    res.status(403).json({ error: 'অনুমতি নেই' });
-    return;
-  }
-  if (call.status === 'ended' || call.status === 'rejected') {
-    res.status(409).json({ error: 'কলটি ইতিমধ্যেই শেষ হয়ে গেছে' });
-    return;
-  }
-
-  const isCaller = call.callerId === me;
-  if (isCaller) {
-    call.callerOnHold = onHold;
-  } else {
-    call.calleeOnHold = onHold;
-  }
-  call.updatedAt = new Date().toISOString();
-  await saveAudioCallRecord(call);
-
-  const otherId = isCaller ? call.calleeId : call.callerId;
-  pushToMemberWs(otherId, 'call:hold', { call });
-  res.json({ ok: true, call });
+app.post('/api/member-calls/:id/hold', (_req, res) => {
+  res.status(410).json({ ok: false, disabled: true, error: CALLS_DISABLED_MSG });
 });
 
 // Public: Resolve recipient profile for /letter/:memberRef composer page
@@ -16656,12 +16391,39 @@ async function startServer() {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
     if (d1FailoverController) {
       void d1FailoverController
-        .ensureBackupSchema()
-        .then((res) => {
-          if (res.ok) {
-            console.log('Backup Cloudflare D1 schema verified/created automatically.');
+        .ensureBothSchemas()
+        .then(async ({ primary: pRes, backup: bRes }) => {
+          if (pRes.ok && bRes.ok) {
+            console.log('Primary & Backup Cloudflare D1 schemas & indexes verified automatically.');
           } else {
-            console.warn('Backup Cloudflare D1 schema init warning:', res.error || 'unknown error');
+            if (!pRes.ok) console.warn('Primary D1 schema/index init warning:', pRes.error || 'unknown error');
+            if (!bRes.ok) console.warn('Backup D1 schema/index init warning:', bRes.error || 'unknown error');
+          }
+          if (process.env.VERCEL) return;
+          const counts = await d1FailoverController.getCounts();
+          lastDualMemberCounts = counts;
+          console.log(
+            `Dual D1 member counts — primary: ${counts.primaryMembers ?? 'unavailable'}, backup: ${counts.backupMembers ?? 'unavailable'}`,
+          );
+          if (
+            counts.primaryMembers !== null &&
+            counts.backupMembers !== null &&
+            counts.primaryMembers !== counts.backupMembers
+          ) {
+            console.log(
+              `Dual D1 counts differ (${counts.primaryMembers} vs ${counts.backupMembers}); starting safe additive sync (zero deletes)...`,
+            );
+            const syncRes = await runDualD1Sync({ dryRun: false });
+            if (syncRes.ok) {
+              const totalToBackup = syncRes.tables.reduce((acc, t) => acc + t.copiedToBackup, 0);
+              const totalToPrimary = syncRes.tables.reduce((acc, t) => acc + t.copiedToPrimary, 0);
+              console.log(
+                `Dual D1 sync complete (winner=${syncRes.winner}): primary ${syncRes.primaryMembersBefore}->${syncRes.primaryMembersAfter}, backup ${syncRes.backupMembersBefore}->${syncRes.backupMembersAfter}, copiedToBackup=${totalToBackup}, copiedToPrimary=${totalToPrimary}`,
+              );
+              invalidateBootstrapCache();
+            } else {
+              console.warn('Dual D1 startup sync warning:', syncRes.error || 'unknown error');
+            }
           }
         })
         .catch(() => undefined);

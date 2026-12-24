@@ -442,7 +442,7 @@ export const PWAInstallAndPermissionModal: React.FC<PWAInstallAndPermissionModal
             {!showManualGuide ? (
               <>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  অ্যাপ হিসেবে ইনস্টল করলে অডিও কল, লাইভ নোটিফিকেশন ও সব পেজ ব্রাউজারের চেয়ে বহুগুণ দ্রুত খুলবে এবং কম ডেটায় চলবে।
+                  অ্যাপ হিসেবে ইনস্টল করলে লাইভ নোটিফিকেশন ও সব পেজ ব্রাউজারের চেয়ে বহুগুণ দ্রুত খুলবে এবং কম ডেটায় চলবে।
                 </p>
 
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-emerald-900">
@@ -603,7 +603,7 @@ export const PWAInstallAndPermissionModal: React.FC<PWAInstallAndPermissionModal
             </div>
 
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-950">
-              <strong>আপনার তথ্য সম্পূর্ণ সুরক্ষিত থাকবে।</strong> কেবল অডিও কল করার/ধরার সময় কথা বলার জন্য মাইক্রোফোন এবং নতুন কল ও জরুরি নোটিশের অ্যালার্ট পাঠাতে নোটিফিকেশন অনুমতি প্রয়োজন।
+              <strong>আপনার তথ্য সম্পূর্ণ সুরক্ষিত থাকবে।</strong> কেবল ভয়েস মেসেজ রেকর্ড করার সময় মাইক্রোফোন এবং নতুন মেসেজ ও জরুরি নোটিশের অ্যালার্ট পাঠাতে নোটিফিকেশন অনুমতি প্রয়োজন।
             </div>
 
             <div className="space-y-2.5">
@@ -627,10 +627,10 @@ export const PWAInstallAndPermissionModal: React.FC<PWAInstallAndPermissionModal
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs sm:text-sm font-bold text-slate-900">
-                      কল (মাইক্রোফোন অনুমতি)
+                      মাইক্রোফোন অনুমতি (ভয়েস মেসেজ)
                     </p>
                     <p className="text-[11px] text-slate-600 leading-snug">
-                      শুধুমাত্র অডিও কলের সময় ব্যবহৃত হয়, অন্য সময় বন্ধ থাকে।
+                      শুধুমাত্র ভয়েস মেসেজ রেকর্ডের সময় ব্যবহৃত হয়, অন্য সময় বন্ধ থাকে।
                     </p>
                   </div>
                 </div>

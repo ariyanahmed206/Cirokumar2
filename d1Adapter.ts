@@ -436,6 +436,12 @@ const D1_SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_news_created_at ON news (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_mod_activities_created_at ON moderator_activities (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_mod_activities_entity_type ON moderator_activities (entity_type, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_mod_activities_entity_pair ON moderator_activities (entity_type, entity_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_members_member_no_nocase ON members (member_no COLLATE NOCASE)`,
+  `CREATE INDEX IF NOT EXISTS idx_members_email_nocase ON members (email COLLATE NOCASE)`,
+  `CREATE INDEX IF NOT EXISTS idx_admins_username_nocase ON admins (username COLLATE NOCASE)`,
+  `CREATE INDEX IF NOT EXISTS idx_live_chat_threads_status_updated ON live_chat_threads (status, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_live_chat_threads_token_hash ON live_chat_threads (visitor_token_hash)`,
   `CREATE INDEX IF NOT EXISTS idx_member_edit_requests_status_created ON member_edit_requests (status, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_polls_created_at ON polls (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_poll_votes_poll_id ON poll_votes (poll_id)`,
@@ -680,7 +686,14 @@ function createD1ClientHandle(config: D1Config): D1ClientHandle {
 
     ilike(column: string, pattern: string): this {
       const col = assertIdent(column, 'column');
-      this.filters.push({ sql: `LOWER(${col}) LIKE LOWER(?)`, params: [String(pattern)] });
+      const raw = String(pattern);
+      // Fast indexed path for exact case-insensitive matches (email, member_no, username)
+      // Avoids full table scans of 930+ rows caused by LOWER(col) LIKE LOWER(?)
+      if (!raw.includes('%') && !raw.includes('_')) {
+        this.filters.push({ sql: `${col} = ? COLLATE NOCASE`, params: [raw] });
+      } else {
+        this.filters.push({ sql: `LOWER(${col}) LIKE LOWER(?)`, params: [raw] });
+      }
       return this;
     }
 
@@ -1049,6 +1062,49 @@ function replayQuery(client: SupabaseClient, table: string, calls: RecordedCall[
   return Promise.resolve(builder as PromiseLike<QueryResponse>);
 }
 
+export interface D1TableSyncStat {
+  table: string;
+  primaryBefore: number;
+  backupBefore: number;
+  copiedToBackup: number;
+  copiedToPrimary: number;
+  skippedConflicts: number;
+}
+
+export interface D1DualSyncResult {
+  ok: boolean;
+  winner: 'primary' | 'backup';
+  dryRun: boolean;
+  primaryMembersBefore: number;
+  backupMembersBefore: number;
+  primaryMembersAfter: number;
+  backupMembersAfter: number;
+  tables: D1TableSyncStat[];
+  error?: string;
+}
+
+const SYNC_TABLES: Array<{ name: string; idCol: string; batchSize: number; singleton?: boolean }> = [
+  { name: 'payments', idCol: 'id', batchSize: 25 },
+  { name: 'site_settings', idCol: 'id', batchSize: 1, singleton: true },
+  { name: 'admins', idCol: 'id', batchSize: 20 },
+  { name: 'members', idCol: 'id', batchSize: 4 },
+  { name: 'committees', idCol: 'id', batchSize: 5 },
+  { name: 'notices', idCol: 'id', batchSize: 4 },
+  { name: 'events', idCol: 'id', batchSize: 4 },
+  { name: 'news', idCol: 'id', batchSize: 4 },
+  { name: 'notifications', idCol: 'id', batchSize: 25 },
+  { name: 'contact_messages', idCol: 'id', batchSize: 25 },
+  { name: 'polls', idCol: 'id', batchSize: 15 },
+  { name: 'poll_votes', idCol: 'id', batchSize: 30 },
+  { name: 'member_edit_requests', idCol: 'id', batchSize: 10 },
+  { name: 'push_subscriptions', idCol: 'id', batchSize: 25 },
+  { name: 'push_config', idCol: 'id', batchSize: 1, singleton: true },
+  { name: 'live_chat_threads', idCol: 'id', batchSize: 20 },
+  { name: 'live_chat_messages', idCol: 'id', batchSize: 30 },
+  { name: 'live_chat_fb_config', idCol: 'id', batchSize: 1, singleton: true },
+  { name: 'moderator_activities', idCol: 'id', batchSize: 5 },
+];
+
 export function createFailoverD1SupabaseAdapter(
   primaryConfig: D1Config,
   backupConfig: D1Config,
@@ -1056,6 +1112,9 @@ export function createFailoverD1SupabaseAdapter(
   client: SupabaseClient;
   getStatus: () => D1FailoverStatus;
   ensureBackupSchema: () => Promise<{ ok: boolean; error?: string }>;
+  ensureBothSchemas: () => Promise<{ primary: { ok: boolean; error?: string }; backup: { ok: boolean; error?: string } }>;
+  getCounts: () => Promise<{ primaryMembers: number | null; backupMembers: number | null }>;
+  syncBothDatabases: (opts?: { dryRun?: boolean }) => Promise<D1DualSyncResult>;
 } {
   const primary = createD1ClientHandle(primaryConfig);
   const backup = createD1ClientHandle(backupConfig);
@@ -1063,8 +1122,12 @@ export function createFailoverD1SupabaseAdapter(
   let lastFailoverAt: string | null = null;
   let lastFailoverReason: string | null = null;
 
-  const markFailover = (reason: string) => {
-    activeSource = 'backup';
+  const getHandle = (name: 'primary' | 'backup') => (name === 'primary' ? primary : backup);
+  const otherOf = (name: 'primary' | 'backup'): 'primary' | 'backup' =>
+    name === 'primary' ? 'backup' : 'primary';
+
+  const markFailover = (to: 'primary' | 'backup', reason: string) => {
+    activeSource = to;
     lastFailoverAt = new Date().toISOString();
     lastFailoverReason = reason.slice(0, 220);
   };
@@ -1151,56 +1214,69 @@ export function createFailoverD1SupabaseAdapter(
       return this.record('maybeSingle', []);
     }
 
+    private async runOn(targetName: 'primary' | 'backup'): Promise<QueryResponse> {
+      const target = getHandle(targetName);
+      if (targetName === 'backup' && !target.isSchemaReady()) {
+        await target.ensureSchema();
+      }
+      let res = await replayQuery(target.client, this.table, this.calls);
+      if (targetName === 'backup' && res.error?.code === 'PGRST205') {
+        await target.ensureSchema();
+        res = await replayQuery(target.client, this.table, this.calls);
+      }
+      return res;
+    }
+
+    private mirrorWriteTo(targetName: 'primary' | 'backup') {
+      const target = getHandle(targetName);
+      if (target.isQuotaBlocked()) return;
+      void (async () => {
+        try {
+          await this.runOn(targetName);
+        } catch {
+          // Never fail or block the active healthy DB write on background mirror errors
+        }
+      })();
+    }
+
     private async execute(): Promise<QueryResponse> {
       const isWrite = this.op !== 'select';
 
-      // Fast path: if primary is currently quota-blocked, go straight to backup D1
-      if (primary.isQuotaBlocked()) {
-        if (!backup.isSchemaReady()) {
-          await backup.ensureSchema();
-        }
-        const backupRes = await replayQuery(backup.client, this.table, this.calls);
-        if (!backupRes.error || backupRes.error.code !== 'PGRST205') {
-          activeSource = 'backup';
-          return backupRes;
-        }
-        await backup.ensureSchema();
-        return replayQuery(backup.client, this.table, this.calls);
+      // Bidirectional order: prefer currently activeSource if not quota-blocked, else try other first
+      let first: 'primary' | 'backup' = activeSource;
+      if (getHandle(first).isQuotaBlocked() && !getHandle(otherOf(first)).isQuotaBlocked()) {
+        first = otherOf(first);
       }
+      const second: 'primary' | 'backup' = otherOf(first);
 
-      const primaryRes = await replayQuery(primary.client, this.table, this.calls);
-      if (!primaryRes.error) {
-        activeSource = 'primary';
-        // Best-effort background mirror of writes to backup D1 so both DBs stay in sync
-        if (isWrite && !backup.isQuotaBlocked()) {
-          void (async () => {
-            try {
-              if (!backup.isSchemaReady()) {
-                await backup.ensureSchema();
-              }
-              await replayQuery(backup.client, this.table, this.calls);
-            } catch {
-              // Keep primary write fast and never fail primary on mirror error
+      // If preferred DB is NOT blocked, try it first
+      if (!getHandle(first).isQuotaBlocked()) {
+        const firstRes = await this.runOn(first);
+        if (!firstRes.error) {
+          activeSource = first;
+          if (isWrite) this.mirrorWriteTo(second);
+          return firstRes;
+        }
+        if (isFailoverWorthyError(firstRes.error, firstRes.status)) {
+          // Try the other database seamlessly (works BOTH primary -> backup AND backup -> primary)
+          if (!getHandle(second).isQuotaBlocked()) {
+            const secondRes = await this.runOn(second);
+            if (!secondRes.error || !isFailoverWorthyError(secondRes.error, secondRes.status)) {
+              markFailover(second, firstRes.error.message || firstRes.error.code);
+              return secondRes;
             }
-          })();
+          }
         }
-        return primaryRes;
+        return firstRes;
       }
 
-      if (isFailoverWorthyError(primaryRes.error, primaryRes.status)) {
-        markFailover(primaryRes.error.message || primaryRes.error.code);
-        if (!backup.isSchemaReady()) {
-          await backup.ensureSchema();
-        }
-        let backupRes = await replayQuery(backup.client, this.table, this.calls);
-        if (backupRes.error?.code === 'PGRST205') {
-          await backup.ensureSchema();
-          backupRes = await replayQuery(backup.client, this.table, this.calls);
-        }
-        return backupRes;
+      // Both appear blocked right now — attempt second anyway (in case UTC midnight reset passed)
+      const fallbackRes = await this.runOn(second);
+      if (!fallbackRes.error) {
+        markFailover(second, 'Recovered from quota block');
+        if (isWrite) this.mirrorWriteTo(first);
       }
-
-      return primaryRes;
+      return fallbackRes;
     }
 
     then<TResult1 = QueryResponse, TResult2 = never>(
@@ -1208,6 +1284,267 @@ export function createFailoverD1SupabaseAdapter(
       onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null,
     ): Promise<TResult1 | TResult2> {
       return this.execute().then(onfulfilled, onrejected);
+    }
+  }
+
+  async function countMembersOn(target: D1ClientHandle): Promise<number | null> {
+    try {
+      const res = await target.client.from('members').select('id', { count: 'exact', head: true });
+      if (res.error) return null;
+      return typeof res.count === 'number' ? res.count : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchIds(
+    target: D1ClientHandle,
+    table: string,
+    idCol: string,
+    extraCols?: string,
+  ): Promise<Array<Record<string, any>> | null> {
+    const out: Array<Record<string, any>> = [];
+    const cols = extraCols ? `${idCol}, ${extraCols}` : idCol;
+    const pageSize = 1000;
+    for (let offset = 0; offset < 20_000; offset += pageSize) {
+      const res = await target.client
+        .from(table)
+        .select(cols)
+        .range(offset, offset + pageSize - 1);
+      if (res.error) return null;
+      const rows = Array.isArray(res.data) ? res.data : [];
+      out.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return out;
+  }
+
+  async function copyMissingRows(
+    from: D1ClientHandle,
+    to: D1ClientHandle,
+    table: string,
+    idCol: string,
+    ids: Array<string | number>,
+    batchSize: number,
+    existingMemberNos?: Set<string>,
+  ): Promise<{ copied: number; skipped: number }> {
+    let copied = 0;
+    let skipped = 0;
+    for (let i = 0; i < ids.length; i += batchSize) {
+      const slice = ids.slice(i, i + batchSize);
+      const readRes = await from.client.from(table).select('*').in(idCol, slice);
+      if (readRes.error || !Array.isArray(readRes.data) || readRes.data.length === 0) {
+        skipped += slice.length;
+        continue;
+      }
+      const rowsToWrite =
+        table === 'members' && existingMemberNos
+          ? readRes.data.filter((r) => {
+              const no = String(r?.member_no || '').trim().toLowerCase();
+              if (no && existingMemberNos.has(no)) {
+                skipped += 1;
+                return false;
+              }
+              return true;
+            })
+          : readRes.data;
+
+      if (rowsToWrite.length === 0) continue;
+
+      const writeRes = await to.client.from(table).upsert(rowsToWrite);
+      if (!writeRes.error) {
+        copied += rowsToWrite.length;
+        if (table === 'members' && existingMemberNos) {
+          for (const r of rowsToWrite) {
+            const no = String(r?.member_no || '').trim().toLowerCase();
+            if (no) existingMemberNos.add(no);
+          }
+        }
+        continue;
+      }
+
+      // Single-row fallback so one conflict/oversized row cannot abort the batch
+      for (const row of rowsToWrite) {
+        const singleRes = await to.client.from(table).upsert(row);
+        if (!singleRes.error) {
+          copied += 1;
+          if (table === 'members' && existingMemberNos) {
+            const no = String(row?.member_no || '').trim().toLowerCase();
+            if (no) existingMemberNos.add(no);
+          }
+        } else {
+          skipped += 1;
+        }
+      }
+    }
+    return { copied, skipped };
+  }
+
+  async function syncBothDatabases(opts?: { dryRun?: boolean }): Promise<D1DualSyncResult> {
+    const dryRun = Boolean(opts?.dryRun);
+    try {
+      await Promise.all([primary.ensureSchema(), backup.ensureSchema()]);
+      const [pBefore, bBefore] = await Promise.all([
+        countMembersOn(primary),
+        countMembersOn(backup),
+      ]);
+      if (pBefore === null || bBefore === null) {
+        return {
+          ok: false,
+          winner: 'primary',
+          dryRun,
+          primaryMembersBefore: pBefore ?? 0,
+          backupMembersBefore: bBefore ?? 0,
+          primaryMembersAfter: pBefore ?? 0,
+          backupMembersAfter: bBefore ?? 0,
+          tables: [],
+          error: 'এক বা একাধিক D1 ডাটাবেজ এই মুহূর্তে রিড সীমা বা নেটওয়ার্ক সমস্যার কারণে পড়া যায়নি।',
+        };
+      }
+
+      // Whichever DB currently holds MORE members (e.g. live 928) wins for shared IDs!
+      const winner: 'primary' | 'backup' = pBefore >= bBefore ? 'primary' : 'backup';
+      const winnerHandle = winner === 'primary' ? primary : backup;
+      const otherHandle = winner === 'primary' ? backup : primary;
+
+      const tables: D1TableSyncStat[] = [];
+
+      for (const tbl of SYNC_TABLES) {
+        const extraCols = tbl.name === 'members' ? 'member_no' : undefined;
+        const [pRows, bRows] = await Promise.all([
+          fetchIds(primary, tbl.name, tbl.idCol, extraCols),
+          fetchIds(backup, tbl.name, tbl.idCol, extraCols),
+        ]);
+        if (!pRows || !bRows) {
+          tables.push({
+            table: tbl.name,
+            primaryBefore: pRows?.length ?? -1,
+            backupBefore: bRows?.length ?? -1,
+            copiedToBackup: 0,
+            copiedToPrimary: 0,
+            skippedConflicts: 0,
+          });
+          continue;
+        }
+
+        const pIdSet = new Set(pRows.map((r) => String(r[tbl.idCol])));
+        const bIdSet = new Set(bRows.map((r) => String(r[tbl.idCol])));
+        const pMemberNos =
+          tbl.name === 'members'
+            ? new Set(pRows.map((r) => String(r.member_no || '').trim().toLowerCase()).filter(Boolean))
+            : undefined;
+        const bMemberNos =
+          tbl.name === 'members'
+            ? new Set(bRows.map((r) => String(r.member_no || '').trim().toLowerCase()).filter(Boolean))
+            : undefined;
+
+        const missingInBackupIds = pRows
+          .map((r) => r[tbl.idCol])
+          .filter((id) => !bIdSet.has(String(id)));
+        const missingInPrimaryIds = bRows
+          .map((r) => r[tbl.idCol])
+          .filter((id) => !pIdSet.has(String(id)));
+
+        let copiedToBackup = 0;
+        let copiedToPrimary = 0;
+        let skippedConflicts = 0;
+
+        if (!dryRun) {
+          // For singletons and critical system config rows (sys_site_extras_v1 / sys_sync_rev_v1), always mirror from winner -> other
+          if (tbl.singleton) {
+            const winRows = winner === 'primary' ? pRows : bRows;
+            if (winRows.length > 0) {
+              const res = await copyMissingRows(
+                winnerHandle,
+                otherHandle,
+                tbl.name,
+                tbl.idCol,
+                [winRows[0][tbl.idCol]],
+                1,
+              );
+              if (winner === 'primary') copiedToBackup += res.copied;
+              else copiedToPrimary += res.copied;
+              skippedConflicts += res.skipped;
+            }
+          } else {
+            if (missingInBackupIds.length > 0) {
+              const r = await copyMissingRows(
+                primary,
+                backup,
+                tbl.name,
+                tbl.idCol,
+                missingInBackupIds,
+                tbl.batchSize,
+                bMemberNos,
+              );
+              copiedToBackup += r.copied;
+              skippedConflicts += r.skipped;
+            }
+            if (missingInPrimaryIds.length > 0) {
+              const r = await copyMissingRows(
+                backup,
+                primary,
+                tbl.name,
+                tbl.idCol,
+                missingInPrimaryIds,
+                tbl.batchSize,
+                pMemberNos,
+              );
+              copiedToPrimary += r.copied;
+              skippedConflicts += r.skipped;
+            }
+            // Keep winner's site_extras & sync_rev mirrored onto other DB so passwords/referrals/blood groups match 100%
+            if (tbl.name === 'moderator_activities') {
+              const sysIds = ['sys_site_extras_v1', 'sys_sync_rev_v1', 'sys_content_views_v1'];
+              const winSet = winner === 'primary' ? pIdSet : bIdSet;
+              const presentSys = sysIds.filter((id) => winSet.has(id));
+              if (presentSys.length > 0) {
+                await copyMissingRows(winnerHandle, otherHandle, tbl.name, tbl.idCol, presentSys, 3);
+              }
+            }
+          }
+        } else {
+          copiedToBackup = missingInBackupIds.length;
+          copiedToPrimary = missingInPrimaryIds.length;
+        }
+
+        tables.push({
+          table: tbl.name,
+          primaryBefore: pRows.length,
+          backupBefore: bRows.length,
+          copiedToBackup,
+          copiedToPrimary,
+          skippedConflicts,
+        });
+      }
+
+      const [pAfter, bAfter] = await Promise.all([
+        countMembersOn(primary),
+        countMembersOn(backup),
+      ]);
+
+      return {
+        ok: true,
+        winner,
+        dryRun,
+        primaryMembersBefore: pBefore,
+        backupMembersBefore: bBefore,
+        primaryMembersAfter: pAfter ?? pBefore,
+        backupMembersAfter: bAfter ?? bBefore,
+        tables,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        winner: 'primary',
+        dryRun,
+        primaryMembersBefore: 0,
+        backupMembersBefore: 0,
+        primaryMembersAfter: 0,
+        backupMembersAfter: 0,
+        tables: [],
+        error: err?.message || 'Dual D1 sync failed',
+      };
     }
   }
 
@@ -1229,5 +1566,17 @@ export function createFailoverD1SupabaseAdapter(
       lastFailoverReason,
     }),
     ensureBackupSchema: () => backup.ensureSchema(),
+    ensureBothSchemas: async () => {
+      const [pRes, bRes] = await Promise.all([primary.ensureSchema(), backup.ensureSchema()]);
+      return { primary: pRes, backup: bRes };
+    },
+    getCounts: async () => {
+      const [primaryMembers, backupMembers] = await Promise.all([
+        countMembersOn(primary),
+        countMembersOn(backup),
+      ]);
+      return { primaryMembers, backupMembers };
+    },
+    syncBothDatabases,
   };
 }

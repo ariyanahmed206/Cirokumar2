@@ -156,7 +156,6 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     sendMemberGroupMessage,
     manageMemberGroup,
     leaveMemberGroup,
-    startMemberAudioCall,
     fetchMemberLetters,
     replyToMemberLetter,
     saveMemberLetterCardImage,
@@ -392,12 +391,12 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       if (document.visibilityState === 'hidden') return;
       const quality = getNetworkQuality();
       if (quality === 'offline') return;
-      if (quality === 'slow' && Date.now() - lastSlowPollAt < 45_000) return;
+      if (quality === 'slow' && Date.now() - lastSlowPollAt < 120_000) return;
       lastSlowPollAt = Date.now();
       void loadInboxSummary(true);
       void loadGroupsSummary(true);
       void loadLettersSummary(true);
-    }, 15_000);
+    }, 60_000);
     const onSyncRevChanged = () => {
       if (getNetworkQuality() === 'offline') return;
       void loadInboxSummary(true);
@@ -496,21 +495,25 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     [fetchMemberGroupMessages, showToast],
   );
 
-  // Poll active conversation when Inbox DM chat screen is open (fallback when WS unavailable)
+  // Poll active conversation when Inbox DM chat screen is open (paused when hidden; WS handles instant pushes)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activePartner) return;
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      if (getNetworkQuality() === 'offline') return;
       void openPartnerConversation(activePartner, true);
-    }, 5000);
+    }, 12_000);
     return () => window.clearInterval(timer);
   }, [activeSection, activePartner, openPartnerConversation]);
 
-  // Poll active group conversation when Group chat screen is open
+  // Poll active group conversation when Group chat screen is open (paused when hidden)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activeGroup) return;
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      if (getNetworkQuality() === 'offline') return;
       void openGroupConversation(activeGroup, true);
-    }, 5000);
+    }, 12_000);
     return () => window.clearInterval(timer);
   }, [activeSection, activeGroup, openGroupConversation]);
 
@@ -536,8 +539,9 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     };
     void runPing();
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       void runPing();
-    }, 25_000);
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [
     currentMemberAuth,
@@ -701,7 +705,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       }
       setMicPermission('granted');
       window.dispatchEvent(new CustomEvent('cksb:mic-permission-updated'));
-      showToast('মাইক্রোফোন অনুমতি সংরক্ষিত হয়েছে — এখন নির্বিঘ্নে অডিও কল করতে পারবেন!');
+      showToast('মাইক্রোফোন অনুমতি সংরক্ষিত হয়েছে — এখন ভয়েস মেসেজ পাঠাতে পারবেন!');
     } catch {
       setMicPermission('denied');
       showToast(
@@ -1493,7 +1497,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
           }));
         }
         setInboxTab('chats');
-        showToast('মেসেজ রিকোয়েস্ট এক্সেপ্ট করা হয়েছে — এখন মেসেজ ও অডিও কল করতে পারবেন!');
+        showToast('মেসেজ রিকোয়েস্ট এক্সেপ্ট করা হয়েছে — এখন মেসেজ ও ভয়েস পাঠাতে পারবেন!');
       } else {
         if (activePartner?.id === partnerId) {
           setActivePartner(null);
@@ -1734,7 +1738,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
           ? `${toBnDigits(pendingRequestCount)} টি নতুন মেসেজ রিকোয়েস্ট`
           : chatThreads.length > 0 || groups.length > 0
             ? `${toBnDigits(chatThreads.length)} চ্যাট · ${toBnDigits(groups.length)} গ্রুপ · ভয়েস ও ছবি`
-            : 'মেসেজ, গ্রুপ, ভয়েস ও অডিও কল',
+            : 'মেসেজ, গ্রুপ ও ভয়েস বার্তা',
       icon: MessageSquare,
       badgeText:
         pendingRequestCount > 0 && totalInboxUnread > 0
@@ -2126,7 +2130,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                       <p className="text-xs text-amber-950 leading-relaxed">
                         {micPermission === 'denied'
                           ? 'মাইক্রোফোন ব্লক আছে অথবা ফ্লোটিং বাবল/চ্যাট হেড অনুমতির বাটন আটকে দিচ্ছে — বাবলটি পাশে সরিয়ে বা ব্রাউজার সেটিংস থেকে মাইক অনুমতি দিন।'
-                          : 'অডিও কলের আগে একবার মাইক্রোফোন অনুমতি দিয়ে রাখলে পরে চ্যাট হেড বা ফ্লোটিং বাবল থাকলেও কল করার সময় আর ঝামেলা হবে না।'}
+                          : 'ভয়েস মেসেজ পাঠানোর আগে একবার মাইক্রোফোন অনুমতি দিয়ে রাখলে পরে কোনো ঝামেলা ছাড়াই ভয়েস রেকর্ড করতে পারবেন।'}
                       </p>
                     </div>
                     <button
@@ -2507,7 +2511,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                               কোনো মেসেজ রিকোয়েস্ট নেই
                             </p>
                             <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-                              নতুন কোনো সদস্য আপনাকে প্রথম মেসেজ পাঠালে এখানে দেখতে পাবেন — এক্সেপ্ট করলে কথা বলতে ও অডিও কল করতে পারবেন।
+                              নতুন কোনো সদস্য আপনাকে প্রথম মেসেজ পাঠালে এখানে দেখতে পাবেন — এক্সেপ্ট করলে নিয়মিত কথা বলতে পারবেন।
                             </p>
                           </div>
                         ) : (
@@ -2959,18 +2963,6 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        {conversationState.canCall ? (
-                          <button
-                            type="button"
-                            onClick={() => startMemberAudioCall(activePartner)}
-                            aria-label={`${activePartner.name}-কে অডিও কল দিন`}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs cursor-pointer"
-                          >
-                            <Phone className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">অডিও কল</span>
-                          </button>
-                        ) : null}
-
                         <button
                           type="button"
                           onClick={() =>
@@ -2994,7 +2986,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                         </div>
                       ) : conversationMessages.length === 0 ? (
                         <div className="py-12 text-center text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-                          {activePartner.name}-কে আপনার প্রথম মেসেজ, ছবি বা ভয়েস পাঠান। তিনি রিকোয়েস্ট এক্সেপ্ট করলে নিয়মিত চ্যাট ও অডিও কল করতে পারবেন।
+                          {activePartner.name}-কে আপনার প্রথম মেসেজ, ছবি বা ভয়েস পাঠান। তিনি রিকোয়েস্ট এক্সেপ্ট করলে নিয়মিত চ্যাট করতে পারবেন।
                         </div>
                       ) : (
                         conversationMessages.map((msg) => {
@@ -3051,19 +3043,6 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                     </p>
                                   </div>
 
-                                  {conversationState.canCall ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => startMemberAudioCall(activePartner)}
-                                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors ${
-                                        isMissed
-                                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
-                                      }`}
-                                    >
-                                      {isMissed ? 'কল ব্যাক' : 'আবার কল'}
-                                    </button>
-                                  ) : null}
                                 </div>
                                 <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
                                   {formatBnTime(msg.createdAt)}
@@ -3190,7 +3169,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                     conversationState.recipientId === member.id ? (
                       <div className="p-4 border-t border-amber-200 bg-amber-50/90 space-y-3">
                         <p className="text-xs sm:text-sm font-semibold text-amber-950 text-center">
-                          {activePartner.name} আপনাকে একটি মেসেজ রিকোয়েস্ট পাঠিয়েছেন। কথোপকথন ও অডিও কল চালু করতে এক্সেপ্ট করুন।
+                          {activePartner.name} আপনাকে একটি মেসেজ রিকোয়েস্ট পাঠিয়েছেন। কথোপকথন চালু করতে এক্সেপ্ট করুন।
                         </p>
                         <div className="flex items-center justify-center gap-3">
                           <button
@@ -3215,18 +3194,18 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                       </div>
                     ) : conversationState.requestStatus === 'rejected' ? (
                       <div className="p-4 border-t border-red-200 bg-red-50/80 text-center text-xs sm:text-sm font-medium text-red-800">
-                        এই মেসেজ রিকোয়েস্টটি রিজেক্ট করা হয়েছে — তাই আর কথোপকথন বা অডিও কল করা যাবে না।
+                        এই মেসেজ রিকোয়েস্টটি রিজেক্ট করা হয়েছে — তাই আর কথোপকথন করা যাবে না।
                       </div>
                     ) : (
                       <div className="border-t border-slate-200 bg-white">
                         {conversationState.requestStatus === 'none' ? (
                           <div className="px-4 py-2 bg-blue-50/70 border-b border-blue-100 text-[11px] text-blue-800">
-                            প্রথম মেসেজটি {activePartner.name}-এর “মেসেজ রিকোয়েস্ট”-এ যাবে; তিনি এক্সেপ্ট করলে অডিও কলও করতে পারবেন।
+                            প্রথম মেসেজটি {activePartner.name}-এর “মেসেজ রিকোয়েস্ট”-এ যাবে; তিনি এক্সেপ্ট করলে নিয়মিত চ্যাট করতে পারবেন।
                           </div>
                         ) : conversationState.requestStatus === 'pending' &&
                           conversationState.initiatorId === member.id ? (
                           <div className="px-4 py-2 bg-amber-50/70 border-b border-amber-100 text-[11px] text-amber-900">
-                            মেসেজ রিকোয়েস্ট পাঠানো হয়েছে — {activePartner.name} এক্সেপ্ট করলে অডিও কল করতে পারবেন।
+                            মেসেজ রিকোয়েস্ট পাঠানো হয়েছে — {activePartner.name} এক্সেপ্ট করলে নিয়মিত চ্যাট করতে পারবেন।
                           </div>
                         ) : null}
 
