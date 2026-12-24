@@ -391,12 +391,21 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       if (document.visibilityState === 'hidden') return;
       const quality = getNetworkQuality();
       if (quality === 'offline') return;
-      if (quality === 'slow' && Date.now() - lastSlowPollAt < 120_000) return;
+      if (quality === 'slow' && Date.now() - lastSlowPollAt < 300_000) return;
       lastSlowPollAt = Date.now();
       void loadInboxSummary(true);
       void loadGroupsSummary(true);
       void loadLettersSummary(true);
-    }, 60_000);
+    }, 240_000);
+    const onFocusRefresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (getNetworkQuality() === 'offline') return;
+      if (Date.now() - lastSlowPollAt < 30_000) return;
+      lastSlowPollAt = Date.now();
+      void loadInboxSummary(true);
+      void loadGroupsSummary(true);
+      void loadLettersSummary(true);
+    };
     const onSyncRevChanged = () => {
       if (getNetworkQuality() === 'offline') return;
       void loadInboxSummary(true);
@@ -404,9 +413,13 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       void loadLettersSummary(true);
     };
     window.addEventListener('cksb:sync-rev-changed', onSyncRevChanged);
+    window.addEventListener('focus', onFocusRefresh);
+    document.addEventListener('visibilitychange', onFocusRefresh);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('cksb:sync-rev-changed', onSyncRevChanged);
+      window.removeEventListener('focus', onFocusRefresh);
+      document.removeEventListener('visibilitychange', onFocusRefresh);
     };
   }, [currentMemberAuth, loadInboxSummary, loadGroupsSummary, loadLettersSummary]);
 
@@ -495,25 +508,25 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     [fetchMemberGroupMessages, showToast],
   );
 
-  // Poll active conversation when Inbox DM chat screen is open (paused when hidden; WS handles instant pushes)
+  // Poll active conversation when Inbox DM chat screen is open (slow fallback; WS pushes live messages)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activePartner) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (getNetworkQuality() === 'offline') return;
       void openPartnerConversation(activePartner, true);
-    }, 12_000);
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, [activeSection, activePartner, openPartnerConversation]);
 
-  // Poll active group conversation when Group chat screen is open (paused when hidden)
+  // Poll active group conversation when Group chat screen is open (slow fallback; WS pushes live messages)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activeGroup) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (getNetworkQuality() === 'offline') return;
       void openGroupConversation(activeGroup, true);
-    }, 12_000);
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, [activeSection, activeGroup, openGroupConversation]);
 
@@ -541,7 +554,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void runPing();
-    }, 60_000);
+    }, 180_000);
     return () => window.clearInterval(timer);
   }, [
     currentMemberAuth,

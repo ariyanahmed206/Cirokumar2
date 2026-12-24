@@ -140,6 +140,9 @@ interface StoreContextValue {
   ) => Promise<{ addedCount: number; failedIndices: number[] }>;
   removeCommitteeMember: (committeeId: string, memberId: string) => Promise<boolean>;
   bulkRemoveCommitteeMembers: (committeeId: string, memberIds: string[]) => Promise<boolean>;
+  permanentSaveCommittee: (
+    committeeId: string,
+  ) => Promise<{ ok: boolean; lockedCount?: number; withPhotoCount?: number }>;
 
   // Notifications
   addNotification: (
@@ -2678,6 +2681,72 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
+  const permanentSaveCommittee = useCallback(
+    async (
+      committeeId: string,
+    ): Promise<{ ok: boolean; lockedCount?: number; withPhotoCount?: number }> => {
+      if (isCloudSynced) {
+        const res = await fetch(
+          `/api/committees/${encodeURIComponent(committeeId)}/permanent-save`,
+          {
+            method: 'POST',
+            headers: authHeaders(),
+          },
+        );
+        if (!res.ok) {
+          await reportAdminError(res, 'পার্মানেন্ট সেভ ব্যর্থ হয়েছে');
+          return { ok: false };
+        }
+        const body = await res.json().catch(() => ({}));
+        if (Array.isArray(body.assignments)) {
+          setState((prev) => ({
+            ...prev,
+            committees: prev.committees.map((c) =>
+              c.id === committeeId ? { ...c, assignments: body.assignments } : c,
+            ),
+          }));
+        } else {
+          await refreshFromServer();
+        }
+        return {
+          ok: true,
+          lockedCount: Number(body.lockedCount || 0),
+          withPhotoCount: Number(body.withPhotoCount || 0),
+        };
+      }
+      // Local fallback
+      const nowIso = new Date().toISOString();
+      let lockedCount = 0;
+      let withPhotoCount = 0;
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) => {
+          if (c.id !== committeeId) return c;
+          const next = c.assignments.map((a) => {
+            lockedCount += 1;
+            if (a.isExternal) {
+              if (a.photoUrl) withPhotoCount += 1;
+              return { ...a, lockedAt: nowIso };
+            }
+            const mem = prev.members.find((m) => m.id === a.memberId);
+            const snapName = mem?.name || a.name || 'নাম নেই';
+            const snapPhoto = mem?.photoUrl || a.photoUrl;
+            if (snapPhoto) withPhotoCount += 1;
+            return {
+              ...a,
+              name: snapName,
+              ...(snapPhoto ? { photoUrl: snapPhoto } : {}),
+              lockedAt: nowIso,
+            };
+          });
+          return { ...c, assignments: next };
+        }),
+      }));
+      return { ok: true, lockedCount, withPhotoCount };
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
   const addNotification = useCallback(
     async (
       data: Omit<NotificationItem, 'id' | 'createdAt' | 'read'> & { sendPush?: boolean },
@@ -4532,6 +4601,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       bulkAssignExternalCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,
+      permanentSaveCommittee,
       addNotification,
       updateNotification,
       markNotificationRead,
@@ -4635,6 +4705,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       bulkAssignExternalCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,
+      permanentSaveCommittee,
       addNotification,
       updateNotification,
       markNotificationRead,

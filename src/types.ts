@@ -181,6 +181,7 @@ export interface CommitteeAssignment {
   isExternal?: boolean;
   name?: string;
   photoUrl?: string;
+  lockedAt?: string;
 }
 
 export interface Committee {

@@ -1,17 +1,22 @@
 import React, { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Camera,
   Check,
   ChevronRight,
   Download,
+  FileSpreadsheet,
   Filter,
   IdCard,
+  Images,
   Layers,
   MapPin,
   Pencil,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -31,6 +36,11 @@ import { ConfirmActionModal } from './ConfirmActionModal';
 
 const DigitalIdCardModal = lazy(() =>
   import('./DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal })),
+);
+const BulkCommitteePhotocardModal = lazy(() =>
+  import('./BulkCommitteePhotocardModal').then((m) => ({
+    default: m.BulkCommitteePhotocardModal,
+  })),
 );
 
 function detectDivisionFromText(text: string): string {
@@ -81,7 +91,7 @@ function downloadCommitteeCsv(committee: Committee, membersById: Map<string, Mem
 }
 
 type BulkRoleMode = 'same' | 'individual';
-type ActivePanel = 'none' | 'single-add' | 'bulk-add' | 'bulk-remove';
+type ActivePanel = 'none' | 'single-add' | 'bulk-add' | 'bulk-remove' | 'excel-import';
 type SingleAddMode = 'list' | 'manual';
 type CommitteeMembershipFilter = 'all' | 'none' | 'in_other';
 
@@ -129,6 +139,7 @@ export function AdminCommitteeManager() {
     bulkAssignExternalCommitteeMembers,
     removeCommitteeMember,
     bulkRemoveCommitteeMembers,
+    permanentSaveCommittee,
   } = useStore();
 
   // List view state
@@ -178,6 +189,13 @@ export function AdminCommitteeManager() {
   const [editingPhotoChanged, setEditingPhotoChanged] = useState(false);
   const [editingRemovePhoto, setEditingRemovePhoto] = useState(false);
   const [editingReadingPhoto, setEditingReadingPhoto] = useState(false);
+
+  // Excel import & bulk photocard state
+  const [excelRows, setExcelRows] = useState<BulkManualRow[]>([]);
+  const [excelFileName, setExcelFileName] = useState('');
+  const [excelProgress, setExcelProgress] = useState<{ done: number; total: number } | null>(null);
+  const excelFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [bulkPhotocardOpen, setBulkPhotocardOpen] = useState(false);
   const editPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick photocard preview modal
@@ -342,6 +360,9 @@ export function AdminCommitteeManager() {
     setBulkManualRows([createEmptyBulkManualRow('reset_1'), createEmptyBulkManualRow('reset_2')]);
     setBulkManualDefaultRole('');
     setBulkManualProgress(null);
+    setExcelRows([]);
+    setExcelFileName('');
+    setExcelProgress(null);
     setRemoveSelectedIds([]);
     setEditingMemberId(null);
     setEditingRole('');
@@ -660,6 +681,161 @@ export function AdminCommitteeManager() {
     }
   };
 
+  const handleDownloadSampleExcel = () => {
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['নাম', 'পদবী'],
+      ['মোঃ রহিম উদ্দিন', 'সভাপতি'],
+      ['মোঃ করিম মিয়া', 'সাধারণ সম্পাদক'],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Committee');
+    XLSX.writeFile(wb, 'committee_sample.xlsx');
+    showToast('নমুনা এক্সেল ফাইল ডাউনলোড হয়েছে');
+  };
+
+  const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const workbook = XLSX.read(buf, { type: 'array' });
+      const firstSheet = workbook.SheetNames[0];
+      if (!firstSheet) {
+        showToast('এক্সেল ফাইলে কোনো শীট পাওয়া যায়নি', 'error');
+        return;
+      }
+      const sheet = workbook.Sheets[firstSheet];
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+      const parsed: BulkManualRow[] = [];
+      let startIdx = 0;
+      if (matrix.length > 0) {
+        const firstRow = Array.isArray(matrix[0]) ? matrix[0] : [];
+        const c0 = String(firstRow[0] ?? '').trim().toLowerCase();
+        const c1 = String(firstRow[1] ?? '').trim().toLowerCase();
+        const looksLikeHeader =
+          c0.includes('নাম') ||
+          c0.includes('name') ||
+          c1.includes('পদব') ||
+          c1.includes('role') ||
+          c1.includes('designation') ||
+          c1.includes('post');
+        if (looksLikeHeader) startIdx = 1;
+      }
+      for (let i = startIdx; i < matrix.length; i += 1) {
+        const row = Array.isArray(matrix[i]) ? matrix[i] : [];
+        const name = String(row[0] ?? '').trim();
+        const role = String(row[1] ?? '').trim();
+        if (!name) continue;
+        parsed.push({
+          rowId: `xlsx_${i}_${Date.now().toString(36)}`,
+          name,
+          role: role || 'সদস্য',
+          photoUrl: '',
+          readingPhoto: false,
+        });
+      }
+      if (parsed.length === 0) {
+        showToast('এক্সেল ফাইলে কোনো বৈধ নাম ও পদবী পাওয়া যায়নি', 'error');
+        return;
+      }
+      setExcelFileName(file.name);
+      setExcelRows(parsed);
+      showToast(`${toBnDigits(parsed.length)} জনের তালিকা লোড হয়েছে — এখন প্রতিটি নামের পাশে ছবি যোগ করুন`);
+    } catch {
+      showToast('এক্সেল ফাইলটি পড়া যায়নি — সঠিক .xlsx, .xls বা .csv ফাইল দিন', 'error');
+    }
+  };
+
+  const handleExcelRowPhotoPick = async (rowId: string, file?: File) => {
+    if (!file) return;
+    setExcelRows((prev) =>
+      prev.map((r) => (r.rowId === rowId ? { ...r, readingPhoto: true } : r)),
+    );
+    try {
+      const res = await readImageFile(file, { preserveOriginal: true });
+      if (!res.ok) {
+        setExcelRows((prev) =>
+          prev.map((r) => (r.rowId === rowId ? { ...r, readingPhoto: false } : r)),
+        );
+        showToast(res.error || 'ছবি পড়া যায়নি', 'error');
+        return;
+      }
+      setExcelRows((prev) =>
+        prev.map((r) =>
+          r.rowId === rowId ? { ...r, photoUrl: res.dataUrl, readingPhoto: false } : r,
+        ),
+      );
+    } catch (err: any) {
+      setExcelRows((prev) =>
+        prev.map((r) => (r.rowId === rowId ? { ...r, readingPhoto: false } : r)),
+      );
+      showToast(err?.message || 'ছবি পড়া যায়নি', 'error');
+    }
+  };
+
+  const handleSaveExcelCommitteeRows = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommittee) return;
+    const validRows = excelRows.filter((r) => r.name.trim().length > 0);
+    if (validRows.length === 0) {
+      showToast('সেভ করার মতো কোনো সদস্য নেই', 'error');
+      return;
+    }
+    const items = validRows.map((r) => ({
+      name: r.name.trim(),
+      role: r.role.trim() || 'সদস্য',
+      photoUrl: r.photoUrl || undefined,
+    }));
+    setBusy(true);
+    setExcelProgress({ done: 0, total: items.length });
+    const result = await bulkAssignExternalCommitteeMembers(
+      selectedCommittee.id,
+      items,
+      (done, total) => setExcelProgress({ done, total }),
+    );
+    setExcelProgress(null);
+    setBusy(false);
+
+    if (result.failedIndices.length === 0) {
+      showToast(`${toBnDigits(result.addedCount)} জন সদস্য (ছবিসহ) কমিটিতে স্থায়ীভাবে সেভ হয়েছে!`);
+      resetDetailPanels();
+      return;
+    }
+    if (result.addedCount > 0) {
+      showToast(
+        `${toBnDigits(result.addedCount)} জন সেভ হয়েছে, ${toBnDigits(result.failedIndices.length)} জন হয়নি`,
+        'error',
+      );
+      const failedSet = new Set(result.failedIndices);
+      setExcelRows(validRows.filter((_, idx) => failedSet.has(idx)));
+    }
+  };
+
+  const requestPermanentSave = () => {
+    if (!selectedCommittee) return;
+    if (selectedCommittee.assignments.length === 0) {
+      showToast('পার্মানেন্ট সেভ করতে আগে কমিটিতে সদস্য যোগ করুন', 'error');
+      return;
+    }
+    setPendingConfirm({
+      title: 'কমিটি পার্মানেন্ট সেভ নিশ্চিত করুন',
+      message: `আপনি কি '${selectedCommittee.name}' কমিটির সব (${toBnDigits(selectedCommittee.assignments.length)} জন) সদস্যের নাম, পদবি ও ছবি স্থায়ীভাবে সেভ করতে চান? এরপর কোনো সদস্য বায়োডাটা থেকে ডিলিট হলেও এই কমিটিতে তার নাম, পদবি ও ছবি অক্ষত থাকবে।`,
+      tone: 'primary',
+      busyLabel: 'পার্মানেন্ট সেভ হচ্ছে...',
+      action: async () => {
+        setBusy(true);
+        const res = await permanentSaveCommittee(selectedCommittee.id);
+        setBusy(false);
+        if (res.ok) {
+          showToast(
+            `${toBnDigits(res.lockedCount || selectedCommittee.assignments.length)} জন সদস্য (ছবি: ${toBnDigits(res.withPhotoCount || 0)}) পার্মানেন্টভাবে সংরক্ষিত হয়েছে!`,
+          );
+        }
+      },
+    });
+  };
+
   const handleSingleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCommittee || !singleMemberId) {
@@ -860,7 +1036,236 @@ export function AdminCommitteeManager() {
             <Download className="w-3.5 h-3.5" />
             <span>রিপোর্ট ডাউনলোড</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activePanel === 'excel-import') {
+                resetDetailPanels();
+              } else {
+                resetDetailPanels();
+                setActivePanel('excel-import');
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer ${
+              activePanel === 'excel-import'
+                ? 'bg-teal-800 ring-2 ring-teal-300'
+                : 'bg-teal-600 hover:bg-teal-700'
+            }`}
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>এক্সেল আপলোড</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedCommittee.assignments.length === 0}
+            onClick={() => setBulkPhotocardOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Images className="w-3.5 h-3.5" />
+            <span>বাল্ক ফটোকার্ড</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedCommittee.assignments.length === 0 || busy}
+            onClick={requestPermanentSave}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>পার্মানেন্ট সেভ</span>
+          </button>
         </div>
+
+        {/* Excel Upload & Per-Member Photo Panel */}
+        {activePanel === 'excel-import' ? (
+          <form
+            onSubmit={handleSaveExcelCommitteeRows}
+            className="rounded-xl border border-teal-200 bg-teal-50/40 p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4 text-teal-700" />
+                  <span>এক্সেল ফাইল থেকে কমিটি সদস্য যোগ</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  ২ কলামের ফাইল দিন: <strong>নাম</strong> ও <strong>পদবী</strong> (.xlsx, .xls বা .csv)। আপলোডের পর প্রতিটি নামের পাশে ছবি যোগ করে সেভ করুন।
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleExcel}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-teal-800 bg-white border border-teal-300 rounded-lg hover:bg-teal-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>নমুনা Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={resetDetailPanels}
+                  className="p-2 text-slate-500 hover:text-slate-800 rounded-lg hover:bg-white cursor-pointer"
+                  aria-label="বন্ধ করুন"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                ref={excelFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleExcelFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => excelFileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[40px] text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-4 h-4" />
+                <span>{excelFileName ? 'অন্য এক্সেল ফাইল নিন' : 'এক্সেল ফাইল নির্বাচন করুন'}</span>
+              </button>
+              {excelFileName ? (
+                <span className="text-xs font-semibold text-teal-900 bg-white border border-teal-200 px-3 py-1.5 rounded-lg">
+                  {excelFileName} · {toBnDigits(excelRows.length)} জন
+                </span>
+              ) : null}
+            </div>
+
+            {excelRows.length > 0 ? (
+              <div className="space-y-3">
+                <div className="max-h-[420px] overflow-y-auto space-y-2 pr-1">
+                  {excelRows.map((row, idx) => (
+                    <div
+                      key={row.rowId}
+                      className="rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap sm:flex-nowrap items-center gap-3"
+                    >
+                      <span className="w-6 text-xs font-bold text-slate-500 tabular-nums shrink-0 text-center">
+                        {toBnDigits(idx + 1)}
+                      </span>
+
+                      <div className="w-11 h-11 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
+                        {row.photoUrl ? (
+                          <img
+                            src={row.photoUrl}
+                            alt={row.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Camera className="w-4 h-4 text-slate-400" />
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 min-w-[180px]">
+                        <input
+                          type="text"
+                          value={row.name}
+                          onChange={(e) =>
+                            setExcelRows((prev) =>
+                              prev.map((r) =>
+                                r.rowId === row.rowId ? { ...r, name: e.target.value } : r,
+                              ),
+                            )
+                          }
+                          placeholder="নাম"
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-teal-500"
+                        />
+                        <input
+                          type="text"
+                          value={row.role}
+                          onChange={(e) =>
+                            setExcelRows((prev) =>
+                              prev.map((r) =>
+                                r.rowId === row.rowId ? { ...r, role: e.target.value } : r,
+                              ),
+                            )
+                          }
+                          placeholder="পদবী"
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-teal-500"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <label className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer">
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>
+                            {row.readingPhoto
+                              ? 'পড়া হচ্ছে...'
+                              : row.photoUrl
+                                ? 'ছবি বদলান'
+                                : 'ছবি আপলোড'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleExcelRowPhotoPick(row.rowId, file);
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExcelRows((prev) => prev.filter((r) => r.rowId !== row.rowId))
+                          }
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                          aria-label="সরিয়ে ফেলুন"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {excelProgress ? (
+                  <div className="rounded-lg bg-white border border-teal-200 p-3 space-y-1.5">
+                    <p className="text-xs font-semibold text-teal-900 tabular-nums">
+                      কমিটিতে সেভ হচ্ছে... {toBnDigits(excelProgress.done)} /{' '}
+                      {toBnDigits(excelProgress.total)}
+                    </p>
+                    <div className="h-2 rounded-full bg-teal-100 overflow-hidden">
+                      <div
+                        className="h-full bg-teal-600 transition-all"
+                        style={{
+                          width: `${Math.round((excelProgress.done / Math.max(1, excelProgress.total)) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={resetDetailPanels}
+                    className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                  >
+                    বাতিল
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 min-h-[38px] text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>সেভ করুন ({toBnDigits(excelRows.length)} জন)</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </form>
+        ) : null}
 
         {/* Search committee members */}
         <div className="relative">
@@ -1888,15 +2293,14 @@ export function AdminCommitteeManager() {
               {filteredAssignments.map((assignment) => {
                 const isExt = Boolean(assignment.isExternal);
                 const mem = isExt ? undefined : membersById.get(assignment.memberId);
-                const displayName = isExt
-                  ? assignment.name || 'নাম নেই'
-                  : mem?.name || 'অজানা সদস্য';
-                const displayPhoto = isExt ? assignment.photoUrl : mem?.photoUrl;
+                const displayName = mem?.name || assignment.name || 'অজানা সদস্য';
+                const displayPhoto = mem?.photoUrl || assignment.photoUrl;
+                const usesSnapshotPhoto = Boolean(!mem?.photoUrl && assignment.photoUrl);
                 const isEditing = editingMemberId === assignment.memberId;
                 const isRemoveChecked = removeSelectedIds.includes(assignment.memberId);
                 const isBulkRemove = activePanel === 'bulk-remove';
                 const previewPhotoForEdit = editingRemovePhoto ? undefined : editingPhotoUrl;
-                const preloadTarget = isExt
+                const preloadTarget = usesSnapshotPhoto || isExt
                   ? assignment.photoUrl
                     ? {
                         id: assignment.memberId,
@@ -1940,6 +2344,8 @@ export function AdminCommitteeManager() {
                         />
                       ) : (
                         <MemberAvatar
+                          memberId={assignment.memberId}
+                          committeeId={usesSnapshotPhoto || isExt ? selectedCommittee.id : undefined}
                           src={displayPhoto}
                           photoVisible={Boolean(displayPhoto)}
                           alt={displayName}
@@ -2200,10 +2606,12 @@ export function AdminCommitteeManager() {
           );
           if (!cardAssignment) return null;
           const isExt = Boolean(cardAssignment.isExternal);
-          const cardMember: Member | null = isExt
+          const memFromStore = isExt ? null : membersById.get(cardAssignment.memberId) || null;
+          const useSnapshot = Boolean(isExt || !memFromStore);
+          const cardMember: Member | null = useSnapshot
             ? {
                 id: cardAssignment.memberId,
-                memberNo: 'তালিকার বাইরে',
+                memberNo: isExt ? 'তালিকার বাইরে' : 'স্থায়ী সদস্য',
                 name: cardAssignment.name || 'নাম নেই',
                 age: 0,
                 profession: cardAssignment.role || 'সদস্য',
@@ -2216,19 +2624,31 @@ export function AdminCommitteeManager() {
                 photoVisible: Boolean(cardAssignment.photoUrl),
                 joinedAt: '',
               }
-            : membersById.get(cardAssignment.memberId) || null;
+            : memFromStore;
           if (!cardMember) return null;
           return (
             <Suspense fallback={null}>
               <DigitalIdCardModal
                 member={cardMember}
                 initialCommitteeId={selectedCommittee.id}
-                isExternal={isExt}
+                isExternal={useSnapshot}
                 onClose={() => setCardTargetMemberId(null)}
               />
             </Suspense>
           );
         })()}
+
+        {bulkPhotocardOpen ? (
+          <Suspense fallback={null}>
+            <BulkCommitteePhotocardModal
+              committee={selectedCommittee}
+              membersById={membersById}
+              logoUrl={state.settings.logoUrl}
+              onClose={() => setBulkPhotocardOpen(false)}
+              onDoneToast={(msg, tone) => showToast(msg, tone)}
+            />
+          </Suspense>
+        ) : null}
       </div>
     );
   }

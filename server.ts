@@ -1623,6 +1623,14 @@ function clearLocalRamCachesOnly(keepMedia = false) {
   pollsInFlight = null;
   pollsBgRefreshing = false;
   publicMemberCache.clear();
+  membersLookupCache = null;
+  membersLookupInFlight = null;
+  dmThreadRowsCache = null;
+  dmThreadRowsInFlight = null;
+  storedGroupsCache = null;
+  storedGroupsInFlight = null;
+  groupMsgRowsCache = null;
+  groupMsgRowsInFlight = null;
   if (!keepMedia) {
     binaryMediaCache.clear();
     binaryCacheBytes = 0;
@@ -4398,11 +4406,13 @@ function mapCommitteeAssignmentsForClient(committeeId: string, rawAssignments: u
     .map((a: any) => {
       const memberId = String(a.memberId).trim();
       const role = typeof a.role === 'string' && a.role.trim() ? a.role.trim() : 'সদস্য';
-      if (!a.isExternal) {
-        return { memberId, role };
-      }
+      const isExternal = Boolean(a.isExternal);
+      const lockedAt = typeof a.lockedAt === 'string' && a.lockedAt.trim() ? a.lockedAt.trim() : undefined;
       const name = typeof a.name === 'string' ? a.name.trim() : '';
       const rawPhoto = typeof a.photoUrl === 'string' ? a.photoUrl.trim() : '';
+      if (!isExternal && !name && !rawPhoto && !lockedAt) {
+        return { memberId, role };
+      }
       let photoUrl: string | undefined;
       if (rawPhoto) {
         const cacheKey = `comm-member:${committeeId}:${memberId}`;
@@ -4415,9 +4425,10 @@ function mapCommitteeAssignmentsForClient(committeeId: string, rawAssignments: u
       return {
         memberId,
         role,
-        isExternal: true,
-        name: name || 'নাম নেই',
+        ...(isExternal ? { isExternal: true } : {}),
+        ...(name ? { name } : isExternal ? { name: 'নাম নেই' } : {}),
         ...(photoUrl ? { photoUrl } : {}),
+        ...(lockedAt ? { lockedAt } : {}),
       };
     });
 }
@@ -4459,7 +4470,9 @@ app.get('/api/media/committee-member/:committeeId/:memberId', requireSupabase, a
     res.status(404).end();
     return;
   }
-  const target = com.assignments.find((a: any) => a && a.memberId === memberId && a.isExternal);
+  const target = com.assignments.find(
+    (a: any) => a && a.memberId === memberId && (a.isExternal || a.photoUrl),
+  );
   const rawPhoto = target && typeof target.photoUrl === 'string' ? target.photoUrl.trim() : '';
   if (!rawPhoto) {
     res.status(404).end();
@@ -5965,6 +5978,116 @@ app.delete('/api/committees/:id', requireSupabase, requireStaff, async (req, res
   res.json({ ok: true });
 });
 
+// Permanent snapshot save: copies every committee member's name, role, and photo directly into the committee
+// so deleting a member from biodata NEVER removes their name, designation, or photo from the committee.
+app.post('/api/committees/:id/permanent-save', requireSupabase, requireStaff, async (req, res) => {
+  const committeeId = cleanText(req.params.id, 80);
+  const { data: com, error: getErr } = await supabase!
+    .from('committees')
+    .select('name, assignments')
+    .eq('id', committeeId)
+    .maybeSingle();
+  if (getErr || !com) {
+    res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
+    return;
+  }
+  const current = Array.isArray(com.assignments) ? com.assignments : [];
+  if (current.length === 0) {
+    res.status(400).json({ error: 'এই কমিটিতে কোনো সদস্য নেই' });
+    return;
+  }
+
+  const regularIds = Array.from(
+    new Set(
+      current
+        .filter((a: any) => a && !a.isExternal && typeof a.memberId === 'string' && a.memberId.trim())
+        .map((a: any) => String(a.memberId).trim()),
+    ),
+  );
+
+  const memberById = new Map<string, { name: string; photo_url: string | null }>();
+  for (let i = 0; i < regularIds.length; i += 40) {
+    const slice = regularIds.slice(i, i + 40);
+    const { data: mRows } = await supabase!
+      .from('members')
+      .select('id, name, photo_url')
+      .in('id', slice);
+    for (const m of mRows || []) {
+      memberById.set(String(m.id), {
+        name: String(m.name || '').trim(),
+        photo_url: typeof m.photo_url === 'string' && m.photo_url.trim() ? m.photo_url.trim() : null,
+      });
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  let withPhotoCount = 0;
+  const nextAssignments = current
+    .filter((a: any) => a && typeof a.memberId === 'string' && a.memberId.trim())
+    .map((a: any) => {
+      const memberId = String(a.memberId).trim();
+      const role = typeof a.role === 'string' && a.role.trim() ? a.role.trim() : 'সদস্য';
+      const isExternal = Boolean(a.isExternal);
+      const existingName = typeof a.name === 'string' ? a.name.trim() : '';
+      const existingPhoto = typeof a.photoUrl === 'string' ? a.photoUrl.trim() : '';
+
+      if (isExternal) {
+        if (existingPhoto) withPhotoCount += 1;
+        return {
+          memberId,
+          role,
+          isExternal: true,
+          name: existingName || 'নাম নেই',
+          ...(existingPhoto ? { photoUrl: existingPhoto } : {}),
+          lockedAt: nowIso,
+        };
+      }
+
+      const mem = memberById.get(memberId);
+      const snapName = mem?.name || existingName || 'নাম নেই';
+      const snapPhoto = mem?.photo_url || existingPhoto || '';
+      if (snapPhoto) {
+        withPhotoCount += 1;
+        const cacheKey = `comm-member:${committeeId}:${memberId}`;
+        parseAndCacheRawMedia(cacheKey, snapPhoto);
+      }
+      return {
+        memberId,
+        role,
+        name: snapName,
+        ...(snapPhoto ? { photoUrl: snapPhoto } : {}),
+        lockedAt: nowIso,
+      };
+    });
+
+  const { error: updateErr } = await supabase!
+    .from('committees')
+    .update({ assignments: nextAssignments })
+    .eq('id', committeeId);
+  if (updateErr) {
+    res.status(500).json({ error: 'পার্মানেন্ট সেভ ব্যর্থ হয়েছে' });
+    return;
+  }
+
+  const clientNext = mapCommitteeAssignmentsForClient(committeeId, nextAssignments);
+  await recordModeratorActivity(res, {
+    action: 'update',
+    entityType: 'committee',
+    entityId: committeeId,
+    summary: `'${com.name}' কমিটির ${nextAssignments.length} জন সদস্যের নাম, পদবি ও ছবি পার্মানেন্টভাবে সংরক্ষণ করেছেন`,
+    afterData: { committeeId, lockedCount: nextAssignments.length, withPhotoCount },
+  });
+
+  invalidateBootstrapCache();
+  res.json({
+    ok: true,
+    assignments: clientNext,
+    lockedCount: nextAssignments.length,
+    withPhotoCount,
+    lockedAt: nowIso,
+  });
+});
+
 app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (req, res) => {
   const committeeId = cleanText(req.params.id, 80);
   const isExternal = Boolean(req.body?.isExternal);
@@ -7043,7 +7166,7 @@ interface FetchAllTableOptions {
   onError?: (err: any) => void;
 }
 
-const STORAGE_STATS_CACHE_TTL_MS = 90_000;
+const STORAGE_STATS_CACHE_TTL_MS = 600_000;
 const storageStatsCacheByDays = new Map<number, { data: Record<string, any>; ts: number }>();
 const storageStatsInFlight = new Map<number, Promise<{ status: number; body: Record<string, any> }>>();
 
@@ -7675,10 +7798,14 @@ app.post('/api/admin/storage-cleanup', requireSupabase, requireSuperAdmin, async
       }
       deletedCount = await deleteModActivityIdsInBatches(ids);
     } else if (target === 'old_calls') {
-      const rows = await fetchAllTableRowsSafe('moderator_activities');
+      // Indexed query strictly on obsolete member_audio_call rows (avoids scanning full moderator_activities table)
+      const { data: callRows } = await supabase!
+        .from('moderator_activities')
+        .select('id, created_at')
+        .eq('entity_type', 'member_audio_call')
+        .limit(5000);
       const ids: string[] = [];
-      for (const row of rows) {
-        if (String(row.entity_type || '') !== 'member_audio_call') continue;
+      for (const row of callRows || []) {
         const ts = parseTimestampMs(row);
         if (ts > 0 && ts < cutoffMs) {
           ids.push(String(row.id));
@@ -13226,22 +13353,127 @@ function getMemberPresence(memberId: string): { isOnline: boolean; lastSeenAt?: 
   };
 }
 
+const MEMBERS_LOOKUP_TTL_MS = IS_SERVERLESS ? 300_000 : 600_000;
+let membersLookupCache: {
+  byId: Map<string, Record<string, any>>;
+  usernames: Record<string, string>;
+  ts: number;
+} | null = null;
+let membersLookupInFlight: Promise<{
+  byId: Map<string, Record<string, any>>;
+  usernames: Record<string, string>;
+}> | null = null;
+
 async function loadMembersLookupMap(): Promise<{
   byId: Map<string, Record<string, any>>;
   usernames: Record<string, string>;
 }> {
-  const [membersRes, extras] = await Promise.all([
-    supabase!
-      .from('members')
-      .select('id, member_no, name, profession, area, photo_visible')
-      .limit(2500),
-    loadSiteExtras(),
-  ]);
-  const byId = new Map<string, Record<string, any>>();
-  for (const r of membersRes.data || []) {
-    byId.set(String(r.id), r);
+  const now = Date.now();
+  if (membersLookupCache && now - membersLookupCache.ts < MEMBERS_LOOKUP_TTL_MS) {
+    return { byId: membersLookupCache.byId, usernames: membersLookupCache.usernames };
   }
-  return { byId, usernames: extras.memberUsernames || {} };
+  if (membersLookupInFlight) {
+    return membersLookupInFlight;
+  }
+  membersLookupInFlight = (async () => {
+    try {
+      const [membersRes, extras] = await Promise.all([
+        supabase!
+          .from('members')
+          .select('id, member_no, name, profession, area, photo_visible')
+          .limit(2500),
+        loadSiteExtras(),
+      ]);
+      const byId = new Map<string, Record<string, any>>();
+      for (const r of membersRes.data || []) {
+        byId.set(String(r.id), r);
+      }
+      const usernames = extras.memberUsernames || {};
+      membersLookupCache = { byId, usernames, ts: Date.now() };
+      return { byId, usernames };
+    } finally {
+      membersLookupInFlight = null;
+    }
+  })();
+  return membersLookupInFlight;
+}
+
+const DM_THREAD_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+let dmThreadRowsCache: { rows: any[]; ts: number } | null = null;
+let dmThreadRowsInFlight: Promise<{ rows: any[]; error: any }> | null = null;
+
+function invalidateDmThreadRowsCache(): void {
+  dmThreadRowsCache = null;
+  dmThreadRowsInFlight = null;
+}
+
+async function loadRecentDmRowsCached(): Promise<{ rows: any[]; error: any }> {
+  const now = Date.now();
+  if (dmThreadRowsCache && now - dmThreadRowsCache.ts < DM_THREAD_CACHE_TTL_MS) {
+    return { rows: dmThreadRowsCache.rows, error: null };
+  }
+  if (dmThreadRowsInFlight) {
+    return dmThreadRowsInFlight;
+  }
+  dmThreadRowsInFlight = (async () => {
+    try {
+      const { data, error } = await supabase!
+        .from('moderator_activities')
+        .select('id, entity_id, after_data, created_at')
+        .eq('entity_type', 'member_dm_message')
+        .order('created_at', { ascending: false })
+        .limit(2000);
+      if (!error && Array.isArray(data)) {
+        dmThreadRowsCache = { rows: data, ts: Date.now() };
+        return { rows: data, error: null };
+      }
+      return { rows: dmThreadRowsCache?.rows || [], error };
+    } finally {
+      dmThreadRowsInFlight = null;
+    }
+  })();
+  return dmThreadRowsInFlight;
+}
+
+const GROUP_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+let storedGroupsCache: { groups: StoredMemberGroup[]; ts: number } | null = null;
+let storedGroupsInFlight: Promise<StoredMemberGroup[]> | null = null;
+let groupMsgRowsCache: { rows: any[]; ts: number } | null = null;
+let groupMsgRowsInFlight: Promise<any[]> | null = null;
+
+function invalidateGroupCaches(): void {
+  storedGroupsCache = null;
+  storedGroupsInFlight = null;
+  groupMsgRowsCache = null;
+  groupMsgRowsInFlight = null;
+}
+
+async function loadRecentGroupMsgRowsCached(): Promise<any[]> {
+  const now = Date.now();
+  if (groupMsgRowsCache && now - groupMsgRowsCache.ts < GROUP_CACHE_TTL_MS) {
+    return groupMsgRowsCache.rows;
+  }
+  if (groupMsgRowsInFlight) {
+    return groupMsgRowsInFlight;
+  }
+  groupMsgRowsInFlight = (async () => {
+    try {
+      const { data, error } = await supabase!
+        .from('moderator_activities')
+        .select('entity_id, after_data')
+        .eq('entity_type', 'member_group_message')
+        .order('created_at', { ascending: false })
+        .limit(1500);
+      if (!error && Array.isArray(data)) {
+        groupMsgRowsCache = { rows: data, ts: Date.now() };
+        return data;
+      }
+      return groupMsgRowsCache?.rows || [];
+    } finally {
+      groupMsgRowsInFlight = null;
+    }
+  })();
+  return groupMsgRowsInFlight;
 }
 
 function toInboxPartner(
@@ -13327,13 +13559,8 @@ app.get('/api/member-messages/threads', requireSupabase, requireMember, async (r
   >;
   const me = String(session.memberRow.id);
 
-  const [{ data: rows, error }, { byId, usernames }, extras] = await Promise.all([
-    supabase!
-      .from('moderator_activities')
-      .select('id, entity_id, after_data, created_at')
-      .eq('entity_type', 'member_dm_message')
-      .order('created_at', { ascending: false })
-      .limit(2000),
+  const [{ rows, error }, { byId, usernames }, extras] = await Promise.all([
+    loadRecentDmRowsCached(),
     loadMembersLookupMap(),
     loadSiteExtras(),
   ]);
@@ -13521,6 +13748,7 @@ app.get('/api/member-messages/with/:partnerId', requireSupabase, requireMember, 
         supabase!.from('moderator_activities').update({ after_data: u.nextData }).eq('id', u.id),
       ),
     );
+    invalidateDmThreadRowsCache();
     pushToMemberWs(partnerId, 'dm:read', {
       partnerId: me,
       messageIds: toMarkRead.map((u) => String(u.nextData.id)),
@@ -13693,6 +13921,8 @@ app.post(
       return;
     }
 
+    invalidateDmThreadRowsCache();
+
     const responseMsg = {
       ...stored,
       fromMemberNo: String(session.memberRow.member_no),
@@ -13857,20 +14087,38 @@ app.post('/api/member-presence/ping', requireSupabase, requireMember, async (req
 });
 
 async function loadAllStoredGroups(): Promise<StoredMemberGroup[]> {
-  const { data } = await supabase!
-    .from('moderator_activities')
-    .select('id, after_data, created_at')
-    .eq('entity_type', 'member_group')
-    .order('created_at', { ascending: false })
-    .limit(500);
-  const groups: StoredMemberGroup[] = [];
-  for (const r of data || []) {
-    const g = r?.after_data as StoredMemberGroup | undefined;
-    if (g && g.id && Array.isArray(g.memberIds)) {
-      groups.push(g);
-    }
+  const now = Date.now();
+  if (storedGroupsCache && now - storedGroupsCache.ts < GROUP_CACHE_TTL_MS) {
+    return storedGroupsCache.groups;
   }
-  return groups;
+  if (storedGroupsInFlight) {
+    return storedGroupsInFlight;
+  }
+  storedGroupsInFlight = (async () => {
+    try {
+      const { data, error } = await supabase!
+        .from('moderator_activities')
+        .select('id, after_data, created_at')
+        .eq('entity_type', 'member_group')
+        .order('created_at', { ascending: false })
+        .limit(500);
+      if (error && storedGroupsCache) {
+        return storedGroupsCache.groups;
+      }
+      const groups: StoredMemberGroup[] = [];
+      for (const r of data || []) {
+        const g = r?.after_data as StoredMemberGroup | undefined;
+        if (g && g.id && Array.isArray(g.memberIds)) {
+          groups.push(g);
+        }
+      }
+      storedGroupsCache = { groups, ts: Date.now() };
+      return groups;
+    } finally {
+      storedGroupsInFlight = null;
+    }
+  })();
+  return storedGroupsInFlight;
 }
 
 async function saveStoredGroup(group: StoredMemberGroup): Promise<boolean> {
@@ -13885,6 +14133,9 @@ async function saveStoredGroup(group: StoredMemberGroup): Promise<boolean> {
     created_at: group.createdAt,
     expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3650).toISOString(),
   });
+  if (!error) {
+    invalidateGroupCaches();
+  }
   return !error;
 }
 
@@ -13963,21 +14214,16 @@ app.get('/api/member-groups', requireSupabase, requireMember, async (req, res) =
   >;
   const me = String(session.memberRow.id);
 
-  const [allGroups, { byId, usernames }, msgRowsRes] = await Promise.all([
+  const [allGroups, { byId, usernames }, msgRows] = await Promise.all([
     loadAllStoredGroups(),
     loadMembersLookupMap(),
-    supabase!
-      .from('moderator_activities')
-      .select('entity_id, after_data')
-      .eq('entity_type', 'member_group_message')
-      .order('created_at', { ascending: false })
-      .limit(1500),
+    loadRecentGroupMsgRowsCached(),
   ]);
 
   const myGroups = allGroups.filter((g) => g.memberIds.includes(me));
   const myGroupIds = new Set(myGroups.map((g) => g.id));
   const msgsByGroup = new Map<string, StoredMemberGroupMessage[]>();
-  for (const r of msgRowsRes.data || []) {
+  for (const r of msgRows) {
     const m = r?.after_data as StoredMemberGroupMessage | undefined;
     if (!m || !myGroupIds.has(m.groupId)) continue;
     const arr = msgsByGroup.get(m.groupId) || [];
@@ -14214,6 +14460,8 @@ app.post(
       res.status(500).json({ error: 'গ্রুপ মেসেজ পাঠানো যায়নি' });
       return;
     }
+
+    invalidateGroupCaches();
 
     void saveStoredGroup({
       ...group,
@@ -14640,6 +14888,34 @@ app.post('/api/member-calls/:id/end', (_req, res) => {
 app.post('/api/member-calls/:id/hold', (_req, res) => {
   res.status(410).json({ ok: false, disabled: true, error: CALLS_DISABLED_MSG });
 });
+
+// Super Admin: Safely purge ONLY obsolete member_audio_call signaling rows using indexed entity_type filter
+app.post(
+  '/api/admin/cleanup-disabled-calls',
+  requireSupabase,
+  requireSuperAdmin,
+  async (_req, res) => {
+    try {
+      const { data: rows, error } = await supabase!
+        .from('moderator_activities')
+        .select('id')
+        .eq('entity_type', 'member_audio_call')
+        .limit(5000);
+      if (error) {
+        res.status(500).json({ ok: false, error: 'পুরোনো কল রেকর্ড খোঁজা যায়নি।' });
+        return;
+      }
+      const ids = (rows || []).map((r: any) => String(r.id)).filter(Boolean);
+      const deletedCount = ids.length > 0 ? await deleteModActivityIdsInBatches(ids) : 0;
+      if (deletedCount > 0) {
+        invalidateStorageStatsCache();
+      }
+      res.json({ ok: true, deletedCount });
+    } catch {
+      res.status(500).json({ ok: false, error: 'পুরোনো কল রেকর্ড পরিষ্কার করা যায়নি।' });
+    }
+  },
+);
 
 // Public: Resolve recipient profile for /letter/:memberRef composer page
 app.get('/api/public/letter-recipient/:ref', requireSupabase, async (req, res) => {

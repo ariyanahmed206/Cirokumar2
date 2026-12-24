@@ -88,11 +88,18 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
     ? committee.assignments.find((a) => a.memberId === cardTarget.memberId) || null
     : null;
   const activeIsExternal = Boolean(activeAssignment?.isExternal);
+  const activeMemberFromStore =
+    activeAssignment && !activeIsExternal
+      ? state.members.find((m) => m.id === activeAssignment.memberId) || null
+      : null;
+  const activeUsesSnapshot = Boolean(
+    activeAssignment && (activeIsExternal || !activeMemberFromStore),
+  );
   const activeCardMember: Member | null = cardTarget
-    ? activeIsExternal && activeAssignment
+    ? activeAssignment && activeUsesSnapshot
       ? {
           id: activeAssignment.memberId,
-          memberNo: 'তালিকার বাইরে',
+          memberNo: activeIsExternal ? 'তালিকার বাইরে' : 'স্থায়ী সদস্য',
           name: activeAssignment.name || 'নাম নেই',
           age: 0,
           profession: activeAssignment.role || 'সদস্য',
@@ -105,7 +112,7 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
           photoVisible: Boolean(activeAssignment.photoUrl),
           joinedAt: '',
         }
-      : state.members.find((m) => m.id === cardTarget.memberId) || null
+      : activeMemberFromStore
     : null;
 
   useEffect(() => {
@@ -113,19 +120,17 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
     document.title = `${committee.name} — চিরকুমার সংঘ বাংলাদেশ`;
     preloadPhotocardAssets();
     for (const assignment of committee.assignments.slice(0, 8)) {
-      if (assignment.isExternal) {
-        if (assignment.photoUrl) {
-          preloadPhotocardAssets({
-            id: assignment.memberId,
-            photoUrl: assignment.photoUrl,
-            photoVisible: true,
-          });
-        }
-        continue;
-      }
-      const m = state.members.find((mem) => mem.id === assignment.memberId);
+      const m = assignment.isExternal
+        ? null
+        : state.members.find((mem) => mem.id === assignment.memberId) || null;
       if (m && m.photoVisible && m.photoUrl) {
         preloadPhotocardAssets(m);
+      } else if (assignment.photoUrl) {
+        preloadPhotocardAssets({
+          id: assignment.memberId,
+          photoUrl: assignment.photoUrl,
+          photoVisible: true,
+        });
       }
     }
   }, [committee, state.members]);
@@ -195,13 +200,12 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                 const member = isExternal
                   ? null
                   : state.members.find((m) => m.id === assignment.memberId) || null;
-                const displayName = isExternal
-                  ? assignment.name || 'নাম নেই'
-                  : member?.name || 'নাম নেই';
-                const displayPhoto = isExternal ? assignment.photoUrl : member?.photoUrl;
+                const displayName = member?.name || assignment.name || 'নাম নেই';
+                const displayPhoto = member?.photoUrl || assignment.photoUrl;
+                const usesSnapshotPhoto = Boolean(!member?.photoUrl && assignment.photoUrl);
                 const canOpenProfile = Boolean(member);
-                const canOpenCard = Boolean(member || isExternal);
-                const preloadTarget = isExternal
+                const canOpenCard = Boolean(member || isExternal || assignment.name || assignment.photoUrl);
+                const preloadTarget = usesSnapshotPhoto
                   ? assignment.photoUrl
                     ? {
                         id: assignment.memberId,
@@ -220,7 +224,7 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                   >
                     <MemberAvatar
                       memberId={assignment.memberId}
-                      committeeId={isExternal ? committee.id : undefined}
+                      committeeId={usesSnapshotPhoto || isExternal ? committee.id : undefined}
                       src={displayPhoto}
                       photoVisible={Boolean(displayPhoto)}
                       alt={displayName}
@@ -269,7 +273,7 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
           <DigitalIdCardModal
             member={activeCardMember}
             initialCommitteeId={cardTarget.committeeId}
-            isExternal={activeIsExternal}
+            isExternal={activeUsesSnapshot}
             onClose={() => setCardTarget(null)}
           />
         </Suspense>
