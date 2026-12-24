@@ -92,3 +92,43 @@ self.addEventListener('notificationclick', (event) => {
       }),
   );
 });
+
+async function notifyClientsToSync(source) {
+  try {
+    const clientList = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true,
+    });
+    for (const client of clientList) {
+      try {
+        client.postMessage({ type: 'CKSB_SYNC_NOW', source });
+      } catch {
+        // ignore closed client
+      }
+    }
+  } catch {
+    // ignore matchAll errors
+  }
+}
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (data && data.type === 'SKIP_WAITING' && typeof self.skipWaiting === 'function') {
+    void self.skipWaiting();
+  } else if (data && data.type === 'CKSB_REQUEST_SYNC') {
+    event.waitUntil(notifyClientsToSync('message'));
+  }
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'cksb-data-sync') {
+    event.waitUntil(notifyClientsToSync('background-sync'));
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'cksb-periodic-sync') {
+    event.waitUntil(notifyClientsToSync('periodic-sync'));
+  }
+});
+

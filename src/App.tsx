@@ -19,6 +19,8 @@ import {
   recordNetworkObservation,
 } from './utils/networkAdaptive';
 
+declare const __APP_BUILD_ID__: string;
+
 function isStaleChunkDeployError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
   return (
@@ -66,7 +68,13 @@ async function importWithRetry<T>(loader: () => Promise<T>): Promise<T> {
           const verRes = await fetch(`/api/app-version?t=${Date.now()}`, { cache: 'no-store' });
           if (verRes.ok) {
             const data = (await verRes.json().catch(() => null)) as { buildId?: string } | null;
-            if (data?.buildId && data.buildId !== 'dev') {
+            const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'dev';
+            if (
+              data?.buildId &&
+              data.buildId !== 'dev' &&
+              localBuildId !== 'dev' &&
+              data.buildId !== localBuildId
+            ) {
               hasNewBuild = true;
             }
           }

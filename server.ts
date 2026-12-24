@@ -16545,6 +16545,8 @@ app.get(['/manifest.webmanifest', '/manifest.json'], (_req, res) => {
     start_url: '/',
     scope: '/',
     lang: 'bn',
+    prefer_related_applications: false,
+    categories: ['social', 'community'],
     icons: [
       {
         src: '/pwa-192x192.png',
@@ -16566,6 +16568,25 @@ app.get(['/manifest.webmanifest', '/manifest.json'], (_req, res) => {
       },
     ],
   });
+});
+
+app.get(['/sw.js', '/sw-push.js'], (req, res, next) => {
+  const filename = req.path === '/sw-push.js' ? 'sw-push.js' : 'sw.js';
+  const candidates = [
+    path.resolve(process.cwd(), 'dist', filename),
+    path.resolve(process.cwd(), 'public', filename),
+  ];
+  const found = candidates.find((p) => fs.existsSync(p));
+  if (!found) {
+    next();
+    return;
+  }
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.sendFile(found);
 });
 
 app.get(['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'], (_req, res, next) => {

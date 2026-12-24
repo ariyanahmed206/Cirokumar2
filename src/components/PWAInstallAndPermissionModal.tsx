@@ -670,7 +670,7 @@ export const PWAInstallAndPermissionModal: React.FC<PWAInstallAndPermissionModal
                       নোটিফিকেশন অনুমতি
                     </p>
                     <p className="text-[11px] text-slate-600 leading-snug">
-                      ইনকামিং কল, ইনবক্স মেসেজ ও নতুন নোটিশের রিয়েল-টাইম অ্যালার্ট।
+                      ইনবক্স মেসেজ ও নতুন নোটিশের রিয়েল-টাইম অ্যালার্ট।
                     </p>
                   </div>
                 </div>

@@ -52,6 +52,7 @@ async function clearStalePwaCaches(includeRuntimeData = false): Promise<void> {
             k.startsWith('workbox-') ||
             k.startsWith('vite-') ||
             k.includes('precache') ||
+            k.startsWith('cksb-html-shell') ||
             k.startsWith('cksb-public-api') ||
             k.startsWith('cksb-media-cache') ||
             k.startsWith('cksb-ext-images') ||
@@ -66,15 +67,56 @@ async function clearStalePwaCaches(includeRuntimeData = false): Promise<void> {
   }
 }
 
+async function registerBackgroundSync(registration: ServiceWorkerRegistration): Promise<void> {
+  try {
+    const regAny = registration as ServiceWorkerRegistration & {
+      sync?: { register: (tag: string) => Promise<void> };
+      periodicSync?: { register: (tag: string, opts: { minInterval: number }) => Promise<void> };
+    };
+    if (regAny.sync && typeof regAny.sync.register === 'function') {
+      await regAny.sync.register('cksb-data-sync').catch(() => undefined);
+    }
+    if (regAny.periodicSync && typeof regAny.periodicSync.register === 'function') {
+      await regAny.periodicSync
+        .register('cksb-periodic-sync', { minInterval: 60 * 60 * 1000 })
+        .catch(() => undefined);
+    }
+  } catch {
+    // ignore unsupported browsers (e.g. iOS Safari)
+  }
+}
+
 async function triggerSafeReload(reasonKey: string): Promise<void> {
   if (!canTriggerReload(reasonKey)) return;
   reloadInProgress = true;
-  // Clear stale JS/HTML/API precache buckets while keeping revisioned media & fonts fast
+  // Clear stale HTML/JS/precache buckets while keeping revisioned media & fonts fast
   await clearStalePwaCaches(false);
   try {
     window.location.reload();
   } catch {
     reloadInProgress = false;
+  }
+}
+
+async function ensureUnifiedServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (!('serviceWorker' in navigator)) return null;
+  try {
+    const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+    for (const reg of regs) {
+      const activeUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+      if (activeUrl.endsWith('/sw-push.js')) {
+        await reg.unregister().catch(() => undefined);
+      }
+    }
+    const reg = await navigator.serviceWorker.register('/sw.js', {
+      scope: '/',
+      updateViaCache: 'none',
+    });
+    activeRegistration = reg;
+    void registerBackgroundSync(reg);
+    return reg;
+  } catch {
+    return null;
   }
 }
 
@@ -104,30 +146,38 @@ async function checkServerBuildVersion(force = false): Promise<void> {
     const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'dev';
     if (localBuildId === 'dev' || serverBuildId === localBuildId) return;
 
-    // New deployment detected! Ensure Service Worker activates cleanly & reload automatically
+    // New deployment detected! Activate the new SW cleanly before reloading
     if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
-      for (const reg of regs) {
-        // If standalone /sw-push.js somehow owned scope '/' instead of /sw.js, let /sw.js reclaim
-        const activeUrl = reg.active?.scriptURL || '';
-        if (activeUrl.endsWith('/sw-push.js')) {
-          await reg.unregister().catch(() => {});
-          continue;
-        }
+      const reg = (await ensureUnifiedServiceWorker()) || activeRegistration;
+      if (reg) {
         await reg.update().catch(() => {});
-        if (reg.waiting) {
-          try {
-            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          } catch {
-            // ignore
-          }
+        const pending = reg.waiting || reg.installing;
+        if (pending) {
+          await new Promise<void>((resolve) => {
+            const done = () => resolve();
+            const timer = window.setTimeout(done, 2500);
+            const onChange = () => {
+              if (pending.state === 'installed' || pending.state === 'activated' || pending.state === 'redundant') {
+                window.clearTimeout(timer);
+                done();
+              }
+            };
+            pending.addEventListener('statechange', onChange);
+            if (reg.waiting) {
+              try {
+                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              } catch {
+                // ignore
+              }
+            }
+          });
         }
       }
       if (updateSWFn) {
         try {
           await Promise.race([
             updateSWFn(true),
-            new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
           ]);
         } catch {
           // fallback to direct reload below
@@ -156,6 +206,7 @@ export function initPwaAutoUpdater(): void {
 
   // Only remove legacy/obsolete cache buckets on startup; keep active v3 media/API caches for instant speed
   void clearStalePwaCaches(false);
+  void ensureUnifiedServiceWorker();
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'prod';
@@ -172,6 +223,7 @@ export function initPwaAutoUpdater(): void {
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       activeRegistration = registration;
+      void registerBackgroundSync(registration);
       void registration.update().catch(() => {});
     },
   });
@@ -202,5 +254,8 @@ export function initPwaAutoUpdater(): void {
   });
   window.addEventListener('online', () => {
     void checkServerBuildVersion(true);
+    if (activeRegistration) {
+      void registerBackgroundSync(activeRegistration);
+    }
   });
 }

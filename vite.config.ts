@@ -44,14 +44,8 @@ export default defineConfig(({ command }) => {
       },
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'favicon.ico',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'sw-push.js',
-        ],
+        includeAssets: [],
+        includeManifestIcons: false,
         manifest: {
           id: '/',
           name: 'চিরকুমার সংঘ বাংলাদেশ',
@@ -65,6 +59,8 @@ export default defineConfig(({ command }) => {
           start_url: '/',
           scope: '/',
           lang: 'bn',
+          prefer_related_applications: false,
+          categories: ['social', 'community'],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -91,28 +87,38 @@ export default defineConfig(({ command }) => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
+          navigateFallback: null,
           globPatterns: [
-            '**/*.{js,css,html,ico,png,svg,woff,woff2}',
-            'fonts/Li-Shadhinata2-2.0.ttf',
-            'assets/aistudio/received_1839630130517133-picsay_f5fb2955.jpeg',
+            'index.html',
+            'sw-push.js',
+            'favicon.ico',
+            'pwa-192x192.png',
+            'assets/index-*.{js,css}',
+            'assets/react-vendor-*.js',
+            'assets/rolldown-runtime-*.js',
+            'assets/icons-*.js',
           ],
           globIgnores: [
             '**/Screenshot*',
             '**/image_*.png',
-            '**/pwa-*512*.png',
-            '**/AdminDashboardPage-*.js',
-            '**/MemberDashboardPage-*.js',
-            '**/ConstitutionPage-*.js',
-            '**/BloodSearchPage-*.js',
-            '**/BiodataPage-*.js',
-            '**/DigitalIdCardModal-*.js',
-            '**/letterImageRenderer-*.js',
-            '**/bnTransliterate-*.js',
-            '**/constitution-*.js',
+            '**/manifest.webmanifest',
           ],
-          navigateFallbackDenylist: [/^\/api\//, /^\/Share(?:\/|$)/i],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: ({ request, url, sameOrigin }) =>
+                sameOrigin &&
+                request.mode === 'navigate' &&
+                !url.pathname.startsWith('/api/') &&
+                !/^\/Share(?:\/|$)/i.test(url.pathname),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'cksb-html-shell-v1',
+                networkTimeoutSeconds: 3,
+                expiration: {maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 3},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
             {
               urlPattern: ({ url, sameOrigin }) =>
                 sameOrigin && /^\/assets\/.*\.(js|css)$/i.test(url.pathname),
@@ -167,6 +173,17 @@ export default defineConfig(({ command }) => {
               options: {
                 cacheName: 'cksb-media-cache-v3',
                 expiration: {maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 7},
+                cacheableResponse: {statuses: [0, 200]},
+              },
+            },
+            {
+              urlPattern: ({ url, sameOrigin }) =>
+                sameOrigin &&
+                /^\/(?:pwa-.*\.png|apple-touch-icon\.png)$/i.test(url.pathname),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cksb-pwa-icons-v1',
+                expiration: {maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 30},
                 cacheableResponse: {statuses: [0, 200]},
               },
             },

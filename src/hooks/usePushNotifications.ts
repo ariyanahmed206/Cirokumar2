@@ -24,23 +24,33 @@ function getClientMode(): 'pwa' | 'browser' {
 async function ensurePushServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
+    const existing = await navigator.serviceWorker.getRegistration('/');
     if (existing) {
-      if (existing.active) return existing;
-      // Wait briefly for existing SW to activate
-      const ready = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<null>((r) => setTimeout(() => r(null), VAPID_WAIT_TIMEOUT_MS)),
-      ]);
-      if (ready) return ready;
+      const activeScript = existing.active?.scriptURL || '';
+      if (import.meta.env.PROD && activeScript.endsWith('/sw-push.js')) {
+        // Reclaim scope '/' with the unified Workbox /sw.js (which imports /sw-push.js)
+        await existing.unregister().catch(() => undefined);
+      } else if (existing.active) {
+        return existing;
+      } else {
+        const ready = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise<null>((r) => setTimeout(() => r(null), VAPID_WAIT_TIMEOUT_MS)),
+        ]);
+        if (ready) return ready;
+      }
     }
     let reg: ServiceWorkerRegistration | null = null;
     if (import.meta.env.PROD) {
-      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => null);
+      reg = await navigator.serviceWorker
+        .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+        .catch(() => null);
+    } else {
+      reg = await navigator.serviceWorker
+        .register('/sw-push.js', { scope: '/', updateViaCache: 'none' })
+        .catch(() => null);
     }
-    if (!reg) {
-      reg = await navigator.serviceWorker.register('/sw-push.js', { scope: '/' });
-    }
+    if (!reg) return null;
     const ready = await Promise.race([
       navigator.serviceWorker.ready,
       new Promise<ServiceWorkerRegistration>((resolve) => setTimeout(() => resolve(reg!), 2500)),
