@@ -6195,7 +6195,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
       : hasPhotoField
         ? await normalizeUploadedImageForStorage(
             resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl),
-            { maxDim: 960, quality: 76, maxBytes: STORAGE_IMAGE_TARGET_BYTES },
+            { maxDim: 1600, quality: 88, maxBytes: 450_000 },
           )
         : existingEntry?.photoUrl || null;
 
@@ -6272,7 +6272,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
       ? req.body?.photoUrl
         ? await normalizeUploadedImageForStorage(
             resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl),
-            { maxDim: 960, quality: 76, maxBytes: STORAGE_IMAGE_TARGET_BYTES },
+            { maxDim: 1600, quality: 88, maxBytes: 450_000 },
           )
         : null
       : existingEntry?.photoUrl || null;

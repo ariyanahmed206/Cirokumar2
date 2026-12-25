@@ -928,19 +928,42 @@ export function DigitalIdCardModal({
 
       drawCardToCanvas(canvas, photoForDownload, 1);
 
+      const exportScale = activeCommittee ? 3 : 2;
       const exportCanvas = document.createElement('canvas');
-      drawCardToCanvas(exportCanvas, photoForDownload, 2);
-      const dataUrl = exportCanvas.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = buildDownloadFilename();
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      drawCardToCanvas(exportCanvas, photoForDownload, exportScale);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        exportCanvas.toBlob((b) => resolve(b), 'image/png'),
+      );
+      if (blob) {
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = buildDownloadFilename();
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      } else {
+        const dataUrl = exportCanvas.toDataURL('image/png');
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = buildDownloadFilename();
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
 
       if (autoEnhanced) {
-        setStatusNote('ছবিটি HD ক্লিয়ার করে হাই-রেজুলেশন ফটোকার্ড ডাউনলোড করা হয়েছে।');
-        showToast('হাই-রেজুলেশন ফটোকার্ড ডাউনলোড হয়েছে');
+        setStatusNote(
+          activeCommittee
+            ? 'ছবিটি HD ক্লিয়ার করে আল্ট্রা হাই-রেজুলেশন (২৮৮০×২৮৮০) ফটোকার্ড ডাউনলোড করা হয়েছে।'
+            : 'ছবিটি HD ক্লিয়ার করে হাই-রেজুলেশন ফটোকার্ড ডাউনলোড করা হয়েছে।',
+        );
+        showToast(
+          activeCommittee
+            ? 'আল্ট্রা হাই-রেজুলেশন (২৮৮০×২৮৮০) ফটোকার্ড ডাউনলোড হয়েছে'
+            : 'হাই-রেজুলেশন ফটোকার্ড ডাউনলোড হয়েছে',
+        );
       }
     } finally {
       setDownloadingCard(false);

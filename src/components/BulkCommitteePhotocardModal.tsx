@@ -20,8 +20,11 @@ import {
   loadMemberPhotoForCard,
   loadTemplateImage,
 } from '../utils/photocardCache';
+import { enhancePortraitImage } from '../utils/photoEnhance';
 
 const CARD_SIZE = 960;
+const BULK_EXPORT_SCALE = 2; // 1920x1920 HD PNG for ZIP export
+const SINGLE_EXPORT_SCALE = 3; // 2880x2880 Ultra-HD PNG for single card download
 const PHOTO_X = 258;
 const PHOTO_Y = 282;
 const PHOTO_W = 444;
@@ -136,16 +139,18 @@ function renderCommitteeCardToCanvas(
   role: string,
   framing: FramingState,
   facebookUrl?: string,
+  scale = 1,
 ) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  if (canvas.width !== CARD_SIZE) canvas.width = CARD_SIZE;
-  if (canvas.height !== CARD_SIZE) canvas.height = CARD_SIZE;
+  const pixelSize = Math.round(CARD_SIZE * scale);
+  if (canvas.width !== pixelSize) canvas.width = pixelSize;
+  if (canvas.height !== pixelSize) canvas.height = pixelSize;
 
   const fontStack = `"${CARD_FONT_FAMILY}", "LiShadhinata2Site", sans-serif`;
   ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
@@ -566,6 +571,60 @@ export function BulkCommitteePhotocardModal({
     dragRef.current = null;
   };
 
+  const [downloadingSingle, setDownloadingSingle] = useState(false);
+
+  const handleDownloadSingleHd = async () => {
+    if (!templateImg || !currentEntry || downloadingSingle || exportProgress) return;
+    setDownloadingSingle(true);
+    try {
+      await ensureCardFontLoaded();
+      const rawImg = await loadPhotoForEntry(currentEntry, currentFraming.overrideDataUrl);
+      let finalImg = rawImg;
+      if (rawImg) {
+        try {
+          finalImg = await enhancePortraitImage(rawImg, 'balanced');
+        } catch {
+          finalImg = rawImg;
+        }
+      }
+      const offscreen = document.createElement('canvas');
+      renderCommitteeCardToCanvas(
+        offscreen,
+        templateImg,
+        defaultLogoImg,
+        finalImg,
+        committee.name,
+        currentEntry.name,
+        currentEntry.role,
+        currentFraming,
+        facebookUrl,
+        SINGLE_EXPORT_SCALE,
+      );
+      const blob = await new Promise<Blob | null>((resolve) =>
+        offscreen.toBlob((b) => resolve(b), 'image/png'),
+      );
+      if (!blob) {
+        onDoneToast('ফটোকার্ড তৈরি করা যায়নি', 'error');
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const safeName = safeFileSegment(currentEntry.name) || 'member';
+      const safeRole = safeFileSegment(currentEntry.role) || 'role';
+      a.href = url;
+      a.download = `${safeName}_${safeRole}_HD.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onDoneToast(`'${currentEntry.name}' এর হাই-রেজুলেশন (২৮৮০×২৮৮০) কার্ড ডাউনলোড হয়েছে!`);
+    } catch {
+      onDoneToast('ফটোকার্ড ডাউনলোড করতে সমস্যা হয়েছে', 'error');
+    } finally {
+      setDownloadingSingle(false);
+    }
+  };
+
   const handleDownloadAllZip = async () => {
     if (!templateImg || entries.length === 0) return;
     setExportProgress({ done: 0, total: entries.length });
@@ -573,23 +632,34 @@ export function BulkCommitteePhotocardModal({
       await ensureCardFontLoaded();
       const zip = new JSZip();
       const offscreen = document.createElement('canvas');
-      offscreen.width = CARD_SIZE;
-      offscreen.height = CARD_SIZE;
 
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i];
         const framing = framings[entry.memberId] || DEFAULT_FRAMING;
-        const img = await loadPhotoForEntry(entry, framing.overrideDataUrl);
+        const rawImg = await loadPhotoForEntry(entry, framing.overrideDataUrl);
+        let finalImg = rawImg;
+        if (rawImg) {
+          const nw = rawImg.naturalWidth || rawImg.width || 0;
+          const nh = rawImg.naturalHeight || rawImg.height || 0;
+          if (nw > 0 && nh > 0 && Math.min(nw, nh) < 1000) {
+            try {
+              finalImg = await enhancePortraitImage(rawImg, 'balanced');
+            } catch {
+              finalImg = rawImg;
+            }
+          }
+        }
         renderCommitteeCardToCanvas(
           offscreen,
           templateImg,
           defaultLogoImg,
-          img,
+          finalImg,
           committee.name,
           entry.name,
           entry.role,
           framing,
           facebookUrl,
+          BULK_EXPORT_SCALE,
         );
         const blob = await new Promise<Blob | null>((resolve) =>
           offscreen.toBlob((b) => resolve(b), 'image/png'),
@@ -608,12 +678,14 @@ export function BulkCommitteePhotocardModal({
       const a = document.createElement('a');
       const safeComm = safeFileSegment(committee.name) || 'committee';
       a.href = url;
-      a.download = `${safeComm}_photocards.zip`;
+      a.download = `${safeComm}_photocards_HD.zip`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      onDoneToast(`${toBnDigits(entries.length)}টি কমিটির ফটোকার্ড ZIP হিসেবে ডাউনলোড হয়েছে!`);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      onDoneToast(
+        `${toBnDigits(entries.length)}টি হাই-রেজুলেশন (১৯২০×১৯২০) ফটোকার্ড ZIP হিসেবে ডাউনলোড হয়েছে!`,
+      );
     } catch {
       onDoneToast('ফটোকার্ড ZIP তৈরি করতে সমস্যা হয়েছে', 'error');
     } finally {
@@ -797,7 +869,24 @@ export function BulkCommitteePhotocardModal({
                 <Camera className="w-3.5 h-3.5" />
                 <span>{currentPhotoImg ? 'ছবি বদলান' : 'ছবি দিন'}</span>
               </button>
+
+              <button
+                type="button"
+                disabled={downloadingSingle || Boolean(exportProgress) || !templateImg}
+                onClick={() => void handleDownloadSingleHd()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-45"
+              >
+                {downloadingSingle ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>এই কার্ড HD ডাউনলোড</span>
+              </button>
             </div>
+            <p className="text-[11px] text-slate-500">
+              একক ডাউনলোড: <strong>২৮৮০×২৮৮০ HD</strong> · বাল্ক ZIP: <strong>১৯২০×১৯২০ HD PNG</strong>
+            </p>
 
             {exportProgress ? (
               <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 space-y-1.5">
