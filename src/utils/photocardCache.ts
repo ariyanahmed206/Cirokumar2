@@ -382,3 +382,160 @@ export function preloadPhotocardAssets(
     void loadMemberPhotoForCard(member).catch(() => undefined);
   }
 }
+
+/**
+ * Draws the official full-width dark navy bottom link bar matching the standard
+ * Chirokumar photocard design (`#052B4F`, 48px tall on a 960x960 card):
+ *   [globe] ওয়েবসাইট: cirokumar.vercel.app  •  [f] পেজ: https://www.facebook.com/cirokumarsanghabd
+ */
+export function drawCommitteeFooterBar(
+  ctx: CanvasRenderingContext2D,
+  cardSize: number,
+  facebookUrl?: string,
+): void {
+  const barH = Math.round((48 / 960) * cardSize);
+  const barY = cardSize - barH;
+  const centerY = barY + barH / 2;
+
+  const siteHost =
+    typeof window !== 'undefined' &&
+    window.location.hostname &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1' &&
+    !window.location.hostname.includes('ai.studio') &&
+    !window.location.hostname.includes('run.app')
+      ? window.location.hostname.replace(/^www\./i, '')
+      : 'cirokumar.vercel.app';
+
+  const rawFb = (facebookUrl || '').trim();
+  const fbFullUrl = rawFb
+    ? /^https?:\/\//i.test(rawFb)
+      ? rawFb.replace(/\/+$/, '')
+      : `https://${rawFb.replace(/^\/+/, '').replace(/\/+$/, '')}`
+    : 'https://www.facebook.com/cirokumarsanghabd';
+
+  const webText = `ওয়েবসাইট: ${siteHost}`;
+  const fbText = `পেজ: ${fbFullUrl}`;
+  const dotChar = '•';
+  const maxContentW = cardSize - 48;
+
+  const footerFontFamily = '"Hind Siliguri", "Noto Sans Bengali", "Inter", "Segoe UI", Arial, sans-serif';
+
+  // Solid dark navy strip flush at the bottom of the card
+  ctx.save();
+  ctx.fillStyle = '#052B4F';
+  ctx.fillRect(0, barY, cardSize, barH);
+
+  // Compute font size & layout so everything sits crisp and centered on one line
+  let fontSize = Math.round((19.5 / 960) * cardSize);
+  const minFontSize = Math.round((13 / 960) * cardSize);
+  let iconR = 0;
+  let iconGap = 0;
+  let sepGap = 0;
+  let webW = 0;
+  let fbW = 0;
+  let dotW = 0;
+  let totalW = 0;
+
+  while (fontSize >= minFontSize) {
+    ctx.font = `500 ${fontSize}px ${footerFontFamily}`;
+    iconR = fontSize * 0.56;
+    iconGap = fontSize * 0.36;
+    sepGap = fontSize * 0.72;
+    webW = ctx.measureText(webText).width;
+    fbW = ctx.measureText(fbText).width;
+    dotW = ctx.measureText(dotChar).width;
+    totalW =
+      iconR * 2 +
+      iconGap +
+      webW +
+      sepGap +
+      dotW +
+      sepGap +
+      iconR * 2 +
+      iconGap +
+      fbW;
+    if (totalW <= maxContentW || fontSize <= minFontSize) break;
+    fontSize -= 0.5;
+  }
+
+  let cursorX = (cardSize - totalW) / 2;
+
+  // 1. Crisp vector globe icon (white outline)
+  const globeCx = cursorX + iconR;
+  const globeCy = centerY;
+  ctx.save();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = Math.max(1.2, iconR * 0.14);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Outer circle
+  ctx.beginPath();
+  ctx.arc(globeCx, globeCy, iconR, 0, Math.PI * 2);
+  ctx.stroke();
+  // Vertical meridian ellipse
+  ctx.beginPath();
+  ctx.ellipse(globeCx, globeCy, iconR * 0.44, iconR, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  // Center vertical line
+  ctx.beginPath();
+  ctx.moveTo(globeCx, globeCy - iconR);
+  ctx.lineTo(globeCx, globeCy + iconR);
+  ctx.stroke();
+  // Equator line
+  ctx.beginPath();
+  ctx.moveTo(globeCx - iconR, globeCy);
+  ctx.lineTo(globeCx + iconR, globeCy);
+  ctx.stroke();
+  // Upper & lower latitude lines
+  const latYOffset = iconR * 0.5;
+  const latHalfW = Math.sqrt(Math.max(0, iconR * iconR - latYOffset * latYOffset));
+  ctx.beginPath();
+  ctx.moveTo(globeCx - latHalfW, globeCy - latYOffset);
+  ctx.lineTo(globeCx + latHalfW, globeCy - latYOffset);
+  ctx.moveTo(globeCx - latHalfW, globeCy + latYOffset);
+  ctx.lineTo(globeCx + latHalfW, globeCy + latYOffset);
+  ctx.stroke();
+  ctx.restore();
+
+  cursorX += iconR * 2 + iconGap;
+
+  // 2. Website label + URL
+  ctx.font = `500 ${fontSize}px ${footerFontFamily}`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(webText, cursorX, centerY + 0.5);
+  cursorX += webW + sepGap;
+
+  // 3. Separator bullet
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.fillText(dotChar, cursorX, centerY + 0.5);
+  cursorX += dotW + sepGap;
+
+  // 4. Crisp circular white Facebook icon with dark navy lowercase 'f'
+  const fbCx = cursorX + iconR;
+  const fbCy = centerY;
+  ctx.save();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(fbCx, fbCy, iconR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#052B4F';
+  ctx.font = `800 ${iconR * 1.9}px "Arial", "Helvetica Neue", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('f', fbCx + iconR * 0.04, fbCy + iconR * 0.22);
+  ctx.restore();
+
+  cursorX += iconR * 2 + iconGap;
+
+  // 5. Facebook page label + full URL
+  ctx.font = `500 ${fontSize}px ${footerFontFamily}`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(fbText, cursorX, centerY + 0.5);
+
+  ctx.restore();
+}

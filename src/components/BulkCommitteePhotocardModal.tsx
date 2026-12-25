@@ -16,6 +16,7 @@ import { ASSETS } from '../data/seed';
 import { getInitials, readImageFile, toBnDigits } from '../utils/bengali';
 import {
   CARD_FONT_FAMILY,
+  drawCommitteeFooterBar,
   ensureCardFontLoaded,
   loadMemberPhotoForCard,
   loadTemplateImage,
@@ -33,35 +34,6 @@ const PHOTO_R = 24;
 const PILL_Y = 748;
 const PILL_H = 84;
 const PILL_R = 14;
-function formatCommitteeCardFooterLinks(facebookUrl?: string): string {
-  const host =
-    typeof window !== 'undefined' &&
-    window.location.hostname &&
-    window.location.hostname !== 'localhost' &&
-    window.location.hostname !== '127.0.0.1' &&
-    !window.location.hostname.includes('ai.studio') &&
-    !window.location.hostname.includes('run.app')
-      ? window.location.hostname.replace(/^www\./i, '')
-      : 'cirokumarsanghabd.com';
-  let fbPart = 'fb.com/cirokumarsanghabd';
-  const rawFb = (facebookUrl || '').trim();
-  if (rawFb) {
-    try {
-      const normalized = /^https?:\/\//i.test(rawFb) ? rawFb : `https://${rawFb}`;
-      const u = new URL(normalized);
-      const path = u.pathname.replace(/\/+$/, '');
-      if (path && path !== '/') {
-        fbPart = `fb.com${path}`;
-      }
-    } catch {
-      const cleaned = rawFb
-        .replace(/^https?:\/\/(www\.|m\.)?(facebook|fb)\.com/i, '')
-        .replace(/^\/+/, '');
-      if (cleaned) fbPart = `fb.com/${cleaned}`;
-    }
-  }
-  return `${host}   •   ${fbPart}`;
-}
 
 interface FramingState {
   cx: number;
@@ -318,23 +290,8 @@ function renderCommitteeCardToCanvas(
   ctx.fillText(roleLineText, CARD_SIZE / 2, 880);
   ctx.restore();
 
-  // 6. Website & Facebook Page Links (replaces bottom slogan on committee photocards)
-  const footerLinks = formatCommitteeCardFooterLinks(facebookUrl);
-  let footerFontSize = 20;
-  ctx.save();
-  while (footerFontSize > 14) {
-    ctx.font = `600 ${footerFontSize}px "Inter", "Segoe UI", Arial, sans-serif`;
-    if (ctx.measureText(footerLinks).width <= 880) break;
-    footerFontSize -= 1;
-  }
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
-  ctx.shadowBlur = 5;
-  ctx.shadowOffsetY = 1;
-  ctx.fillStyle = '#E2E8F0';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(footerLinks, CARD_SIZE / 2, 932);
-  ctx.restore();
+  // 6. Official dark navy bottom bar with website & Facebook page links (replaces slogan)
+  drawCommitteeFooterBar(ctx, CARD_SIZE, facebookUrl);
 
   ctx.restore();
 }
