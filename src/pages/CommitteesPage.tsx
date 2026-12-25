@@ -100,7 +100,7 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
       ? {
           id: activeAssignment.memberId,
           memberNo: activeIsExternal ? 'তালিকার বাইরে' : 'স্থায়ী সদস্য',
-          name: activeAssignment.name || 'নাম নেই',
+          name: activeAssignment.name?.trim() || 'নাম নেই',
           age: 0,
           profession: activeAssignment.role || 'সদস্য',
           area: '',
@@ -112,7 +112,14 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
           photoVisible: Boolean(activeAssignment.photoUrl),
           joinedAt: '',
         }
-      : activeMemberFromStore
+      : activeMemberFromStore && activeAssignment
+        ? {
+            ...activeMemberFromStore,
+            name: activeAssignment.name?.trim() || activeMemberFromStore.name,
+            photoUrl: activeAssignment.photoUrl || activeMemberFromStore.photoUrl,
+            photoVisible: Boolean(activeAssignment.photoUrl || activeMemberFromStore.photoUrl),
+          }
+        : activeMemberFromStore
     : null;
 
   useEffect(() => {
@@ -123,7 +130,13 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
       const m = assignment.isExternal
         ? null
         : state.members.find((mem) => mem.id === assignment.memberId) || null;
-      if (m && m.photoVisible && m.photoUrl) {
+      if (assignment.photoUrl && assignment.photoUrl !== m?.photoUrl) {
+        preloadPhotocardAssets({
+          id: assignment.memberId,
+          photoUrl: assignment.photoUrl,
+          photoVisible: true,
+        });
+      } else if (m && m.photoVisible && m.photoUrl) {
         preloadPhotocardAssets(m);
       } else if (assignment.photoUrl) {
         preloadPhotocardAssets({
@@ -200,9 +213,11 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
                 const member = isExternal
                   ? null
                   : state.members.find((m) => m.id === assignment.memberId) || null;
-                const displayName = member?.name || assignment.name || 'নাম নেই';
-                const displayPhoto = member?.photoUrl || assignment.photoUrl;
-                const usesSnapshotPhoto = Boolean(!member?.photoUrl && assignment.photoUrl);
+                const displayName = assignment.name?.trim() || member?.name || 'নাম নেই';
+                const displayPhoto = assignment.photoUrl || member?.photoUrl;
+                const usesSnapshotPhoto = Boolean(
+                  assignment.photoUrl && assignment.photoUrl !== member?.photoUrl,
+                );
                 const canOpenProfile = Boolean(member);
                 const canOpenCard = Boolean(member || isExternal || assignment.name || assignment.photoUrl);
                 const preloadTarget = usesSnapshotPhoto

@@ -434,6 +434,7 @@ export interface LiveChatThread {
   lastSender: 'visitor' | 'admin' | 'facebook';
   unreadByAdmin: number;
   unreadByVisitor: number;
+  expiresAt?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -118,7 +118,12 @@ interface StoreContextValue {
   // Committees
   addCommittee: (data: Omit<Committee, 'id' | 'assignments'>) => Promise<boolean>;
   deleteCommittee: (id: string) => Promise<boolean>;
-  assignCommitteeMember: (committeeId: string, memberId: string, role: string) => Promise<boolean>;
+  assignCommitteeMember: (
+    committeeId: string,
+    memberId: string,
+    role: string,
+    overrides?: { name?: string; photoUrl?: string | null; removePhoto?: boolean },
+  ) => Promise<boolean>;
   assignExternalCommitteeMember: (
     committeeId: string,
     data: {
@@ -2390,12 +2395,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const assignCommitteeMember = useCallback(
-    async (committeeId: string, memberId: string, role: string): Promise<boolean> => {
+    async (
+      committeeId: string,
+      memberId: string,
+      role: string,
+      overrides?: { name?: string; photoUrl?: string | null; removePhoto?: boolean },
+    ): Promise<boolean> => {
       if (isCloudSynced) {
+        const payload: Record<string, unknown> = { memberId, role };
+        if (overrides) {
+          if (Object.prototype.hasOwnProperty.call(overrides, 'name')) {
+            payload.name = overrides.name?.trim() || '';
+          }
+          if (overrides.removePhoto) {
+            payload.removePhoto = true;
+          } else if (Object.prototype.hasOwnProperty.call(overrides, 'photoUrl')) {
+            payload.photoUrl = overrides.photoUrl ?? '';
+          }
+        }
         const res = await fetch(`/api/committees/${encodeURIComponent(committeeId)}/members`, {
           method: 'POST',
           headers: authHeaders(),
-          body: JSON.stringify({ memberId, role }),
+          body: JSON.stringify(payload),
         });
         if (!res.ok) {
           await reportAdminError(res, 'সদস্য যুক্ত করা যায়নি');
@@ -2410,10 +2431,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         committees: prev.committees.map((c) => {
           if (c.id !== committeeId) return c;
           const idx = c.assignments.findIndex((a) => a.memberId === memberId);
+          const existing = idx >= 0 ? c.assignments[idx] : undefined;
+          const nextName =
+            overrides && Object.prototype.hasOwnProperty.call(overrides, 'name')
+              ? overrides.name?.trim() || undefined
+              : existing?.name;
+          const nextPhoto = overrides?.removePhoto
+            ? undefined
+            : overrides && Object.prototype.hasOwnProperty.call(overrides, 'photoUrl')
+              ? overrides.photoUrl || undefined
+              : existing?.photoUrl;
+          const nextEntry = {
+            memberId,
+            role: cleanRole,
+            ...(nextName ? { name: nextName } : {}),
+            ...(nextPhoto ? { photoUrl: nextPhoto } : {}),
+            ...(existing?.lockedAt ? { lockedAt: existing.lockedAt } : {}),
+          };
           const next =
             idx >= 0
-              ? c.assignments.map((a, i) => (i === idx ? { memberId, role: cleanRole } : a))
-              : [...c.assignments, { memberId, role: cleanRole }];
+              ? c.assignments.map((a, i) => (i === idx ? nextEntry : a))
+              : [...c.assignments, nextEntry];
           return { ...c, assignments: next };
         }),
       }));

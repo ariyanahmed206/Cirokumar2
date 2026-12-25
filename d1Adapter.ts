@@ -222,6 +222,9 @@ export interface D1FailoverStatus {
   backupSchemaReady: boolean;
   lastFailoverAt: string | null;
   lastFailoverReason: string | null;
+  syncDegraded?: boolean;
+  pendingOutboxCount?: number;
+  epoch?: number;
 }
 
 const D1_SCHEMA_STATEMENTS: string[] = [
@@ -442,10 +445,46 @@ const D1_SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_admins_username_nocase ON admins (username COLLATE NOCASE)`,
   `CREATE INDEX IF NOT EXISTS idx_live_chat_threads_status_updated ON live_chat_threads (status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_live_chat_threads_token_hash ON live_chat_threads (visitor_token_hash)`,
+  `CREATE INDEX IF NOT EXISTS idx_live_chat_threads_short_code ON live_chat_threads (short_code)`,
   `CREATE INDEX IF NOT EXISTS idx_member_edit_requests_status_created ON member_edit_requests (status, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_polls_created_at ON polls (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_poll_votes_poll_id ON poll_votes (poll_id)`,
   `CREATE INDEX IF NOT EXISTS idx_live_chat_messages_thread_id ON live_chat_messages (thread_id, created_at ASC)`,
+  `CREATE TABLE IF NOT EXISTS d1_sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    active_source TEXT NOT NULL DEFAULT 'primary',
+    epoch INTEGER NOT NULL DEFAULT 1,
+    lease_until TEXT,
+    last_sync_ok_at TEXT,
+    degraded INTEGER NOT NULL DEFAULT 0,
+    degraded_reason TEXT,
+    updated_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS d1_outbox (
+    id TEXT PRIMARY KEY,
+    table_name TEXT NOT NULL,
+    op TEXT NOT NULL,
+    row_id TEXT,
+    payload_json TEXT NOT NULL,
+    target_source TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS d1_tombstones (
+    id TEXT PRIMARY KEY,
+    table_name TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    deleted_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS d1_id_sequences (
+    name TEXT PRIMARY KEY,
+    next_value INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_d1_outbox_created ON d1_outbox (created_at ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_d1_tombstones_table ON d1_tombstones (table_name, row_id)`,
+  `INSERT OR IGNORE INTO d1_sync_state (id, active_source, epoch, degraded) VALUES (1, 'primary', 1, 0)`,
   `INSERT OR IGNORE INTO payments (id, label, number, type, accent_hex) VALUES
     ('bkash', 'বিকাশ', '01700-000000', 'ব্যক্তিগত', '#D12053'),
     ('nagad', 'নগদ', '01800-000000', 'ব্যক্তিগত', '#EC1C24'),
@@ -470,6 +509,10 @@ function isFailoverWorthyError(err: QueryError | null, status: number): boolean 
 
 interface D1ClientHandle {
   client: SupabaseClient;
+  runSql: (
+    sql: string,
+    params?: Array<string | number | null>,
+  ) => Promise<{ rows: Record<string, any>[]; error: QueryError | null; status: number }>;
   isQuotaBlocked: () => boolean;
   ensureSchema: () => Promise<{ ok: boolean; error?: string }>;
   isSchemaReady: () => boolean;
@@ -1039,6 +1082,7 @@ function createD1ClientHandle(config: D1Config): D1ClientHandle {
 
   return {
     client,
+    runSql,
     isQuotaBlocked: () => quotaBlockedUntil > Date.now(),
     ensureSchema,
     isSchemaReady: () => schemaReady,
@@ -1105,6 +1149,51 @@ const SYNC_TABLES: Array<{ name: string; idCol: string; batchSize: number; singl
   { name: 'moderator_activities', idCol: 'id', batchSize: 5 },
 ];
 
+const AUTO_CREATED_AT_TABLES = new Set([
+  'members', 'committees', 'events', 'notices', 'news',
+  'moderator_activities', 'member_edit_requests', 'polls', 'poll_votes',
+  'push_subscriptions', 'push_config', 'live_chat_threads', 'live_chat_messages',
+]);
+const AUTO_INSERTED_AT_TABLES = new Set(['notifications', 'contact_messages']);
+const INTERNAL_SYNC_TABLES = new Set(['d1_sync_state', 'd1_outbox', 'd1_tombstones', 'd1_id_sequences']);
+
+function stampDeterministicTimestamps(table: string, op: OpKind, calls: RecordedCall[], nowIso: string): RecordedCall[] {
+  if (op !== 'insert' && op !== 'upsert') return calls;
+  const wantCreated = AUTO_CREATED_AT_TABLES.has(table);
+  const wantInserted = AUTO_INSERTED_AT_TABLES.has(table);
+  const wantUpdated = table === 'live_chat_threads';
+  if (!wantCreated && !wantInserted && !wantUpdated) return calls;
+
+  return calls.map((c) => {
+    if (c.method !== op || !c.args.length) return c;
+    const rawPayload = c.args[0];
+    const stampOne = (row: unknown) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+      const copy: Record<string, any> = { ...(row as Record<string, any>) };
+      if (wantCreated && !copy.created_at) copy.created_at = nowIso;
+      if (wantInserted && !copy.inserted_at) copy.inserted_at = nowIso;
+      if (wantUpdated && !copy.updated_at) copy.updated_at = nowIso;
+      return copy;
+    };
+    const nextPayload = Array.isArray(rawPayload) ? rawPayload.map(stampOne) : stampOne(rawPayload);
+    return { method: c.method, args: [nextPayload, ...c.args.slice(1)] };
+  });
+}
+
+function extractDeletedIds(calls: RecordedCall[]): string[] {
+  const ids: string[] = [];
+  for (const c of calls) {
+    if (c.method === 'eq' && c.args[0] === 'id' && c.args[1] !== undefined && c.args[1] !== null) {
+      ids.push(String(c.args[1]));
+    } else if (c.method === 'in' && c.args[0] === 'id' && Array.isArray(c.args[1])) {
+      for (const v of c.args[1]) {
+        if (v !== undefined && v !== null) ids.push(String(v));
+      }
+    }
+  }
+  return [...new Set(ids)];
+}
+
 export function createFailoverD1SupabaseAdapter(
   primaryConfig: D1Config,
   backupConfig: D1Config,
@@ -1115,21 +1204,296 @@ export function createFailoverD1SupabaseAdapter(
   ensureBothSchemas: () => Promise<{ primary: { ok: boolean; error?: string }; backup: { ok: boolean; error?: string } }>;
   getCounts: () => Promise<{ primaryMembers: number | null; backupMembers: number | null }>;
   syncBothDatabases: (opts?: { dryRun?: boolean }) => Promise<D1DualSyncResult>;
+  drainOutbox: () => Promise<{ replayed: number; remaining: number }>;
+  reserveNextMemberNo: (fallbackMax?: number) => Promise<string | null>;
 } {
   const primary = createD1ClientHandle(primaryConfig);
   const backup = createD1ClientHandle(backupConfig);
   let activeSource: 'primary' | 'backup' = 'primary';
+  let epoch = 1;
   let lastFailoverAt: string | null = null;
   let lastFailoverReason: string | null = null;
+  let syncDegraded = false;
+  let pendingOutboxCount = 0;
+  let lastStateRefreshAt = 0;
+  let outboxDrainInFlight: Promise<{ replayed: number; remaining: number }> | null = null;
+  const STATE_CACHE_TTL_MS = 60_000;
 
   const getHandle = (name: 'primary' | 'backup') => (name === 'primary' ? primary : backup);
   const otherOf = (name: 'primary' | 'backup'): 'primary' | 'backup' =>
     name === 'primary' ? 'backup' : 'primary';
 
+  const makeId = (prefix: string) =>
+    `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+
+  const persistSyncState = async (
+    targetName: 'primary' | 'backup',
+    degraded: boolean,
+    reason: string | null,
+    bumpEpoch = false,
+  ) => {
+    try {
+      if (bumpEpoch) epoch += 1;
+      const nowIso = new Date().toISOString();
+      const target = getHandle(targetName);
+      if (target.isQuotaBlocked()) return;
+      await target.runSql(
+        `INSERT INTO d1_sync_state (id, active_source, epoch, last_sync_ok_at, degraded, degraded_reason, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           active_source = excluded.active_source,
+           epoch = MAX(d1_sync_state.epoch, excluded.epoch),
+           last_sync_ok_at = CASE WHEN excluded.degraded = 0 THEN excluded.last_sync_ok_at ELSE d1_sync_state.last_sync_ok_at END,
+           degraded = excluded.degraded,
+           degraded_reason = excluded.degraded_reason,
+           updated_at = excluded.updated_at`,
+        [
+          activeSource,
+          epoch,
+          degraded ? null : nowIso,
+          degraded ? 1 : 0,
+          reason ? reason.slice(0, 220) : null,
+          nowIso,
+        ],
+      );
+    } catch {
+      // ignore metadata write errors
+    }
+  };
+
+  const refreshPersistedStateIfStale = async () => {
+    if (Date.now() - lastStateRefreshAt < STATE_CACHE_TTL_MS) return;
+    lastStateRefreshAt = Date.now();
+    try {
+      const h = getHandle(activeSource);
+      if (h.isQuotaBlocked() || !h.isSchemaReady()) return;
+      const res = await h.runSql(
+        `SELECT active_source, epoch, degraded, degraded_reason FROM d1_sync_state WHERE id = 1`,
+      );
+      if (!res.error && res.rows[0]) {
+        const row = res.rows[0];
+        const remoteEpoch = Number(row.epoch || 1);
+        if (remoteEpoch >= epoch) {
+          epoch = remoteEpoch;
+          if (row.active_source === 'primary' || row.active_source === 'backup') {
+            if (!getHandle(row.active_source).isQuotaBlocked()) {
+              activeSource = row.active_source;
+            }
+          }
+          syncDegraded = Number(row.degraded || 0) === 1;
+          if (syncDegraded && row.degraded_reason) {
+            lastFailoverReason = String(row.degraded_reason).slice(0, 220);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const markFailover = (to: 'primary' | 'backup', reason: string) => {
     activeSource = to;
+    syncDegraded = true;
     lastFailoverAt = new Date().toISOString();
     lastFailoverReason = reason.slice(0, 220);
+    void persistSyncState(to, true, lastFailoverReason, true);
+  };
+
+  const recordOutbox = async (
+    holderName: 'primary' | 'backup',
+    targetName: 'primary' | 'backup',
+    table: string,
+    op: OpKind,
+    calls: RecordedCall[],
+    errMessage: string,
+  ) => {
+    if (INTERNAL_SYNC_TABLES.has(table)) return;
+    try {
+      const holder = getHandle(holderName);
+      if (holder.isQuotaBlocked()) return;
+      const delIds = op === 'delete' ? extractDeletedIds(calls) : [];
+      const rowId = delIds[0] || null;
+      await holder.runSql(
+        `INSERT INTO d1_outbox (id, table_name, op, row_id, payload_json, target_source, attempts, last_error, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        [
+          makeId('obx'),
+          table,
+          op,
+          rowId,
+          JSON.stringify(calls),
+          targetName,
+          errMessage.slice(0, 240),
+          new Date().toISOString(),
+        ],
+      );
+      pendingOutboxCount += 1;
+      syncDegraded = true;
+    } catch {
+      // avoid throwing during outbox logging
+    }
+  };
+
+  const recordTombstones = async (
+    holderName: 'primary' | 'backup',
+    table: string,
+    ids: string[],
+    nowIso: string,
+  ) => {
+    if (ids.length === 0 || INTERNAL_SYNC_TABLES.has(table)) return;
+    const holder = getHandle(holderName);
+    if (holder.isQuotaBlocked()) return;
+    for (const rid of ids.slice(0, 100)) {
+      try {
+        await holder.runSql(
+          `INSERT OR REPLACE INTO d1_tombstones (id, table_name, row_id, deleted_at) VALUES (?, ?, ?, ?)`,
+          [`${table}:${rid}`, table, rid, nowIso],
+        );
+      } catch {
+        // non-fatal
+      }
+    }
+  };
+
+  const drainOutboxOn = async (
+    holderName: 'primary' | 'backup',
+  ): Promise<{ replayed: number; remaining: number }> => {
+    const targetName = otherOf(holderName);
+    const holder = getHandle(holderName);
+    const target = getHandle(targetName);
+    if (holder.isQuotaBlocked() || target.isQuotaBlocked()) {
+      return { replayed: 0, remaining: pendingOutboxCount };
+    }
+    let replayed = 0;
+    const res = await holder.runSql(
+      `SELECT id, table_name, op, payload_json, attempts FROM d1_outbox WHERE target_source = ? ORDER BY created_at ASC LIMIT 40`,
+      [targetName],
+    );
+    if (res.error) return { replayed: 0, remaining: pendingOutboxCount };
+    for (const item of res.rows) {
+      let calls: RecordedCall[];
+      try {
+        calls = JSON.parse(String(item.payload_json || '[]'));
+      } catch {
+        await holder.runSql(`DELETE FROM d1_outbox WHERE id = ?`, [String(item.id)]);
+        continue;
+      }
+      const replayRes = await replayQuery(target.client, String(item.table_name), calls);
+      if (!replayRes.error) {
+        await holder.runSql(`DELETE FROM d1_outbox WHERE id = ?`, [String(item.id)]);
+        replayed += 1;
+      } else if (isFailoverWorthyError(replayRes.error, replayRes.status)) {
+        // Stop draining if target hit quota/network again
+        break;
+      } else {
+        const nextAttempts = Number(item.attempts || 0) + 1;
+        if (nextAttempts >= 5) {
+          await holder.runSql(
+            `UPDATE d1_outbox SET attempts = ?, last_error = ? WHERE id = ?`,
+            [nextAttempts, String(replayRes.error.message || '').slice(0, 240), String(item.id)],
+          );
+        } else {
+          await holder.runSql(
+            `UPDATE d1_outbox SET attempts = ?, last_error = ? WHERE id = ?`,
+            [nextAttempts, String(replayRes.error.message || '').slice(0, 240), String(item.id)],
+          );
+        }
+      }
+    }
+    const cntRes = await holder.runSql(`SELECT COUNT(*) AS cnt FROM d1_outbox`);
+    const remaining = cntRes.error ? pendingOutboxCount : Number(cntRes.rows[0]?.cnt ?? 0);
+    return { replayed, remaining };
+  };
+
+  const drainOutbox = async (): Promise<{ replayed: number; remaining: number }> => {
+    if (outboxDrainInFlight) return outboxDrainInFlight;
+    outboxDrainInFlight = (async () => {
+      try {
+        const [r1, r2] = await Promise.all([drainOutboxOn('primary'), drainOutboxOn('backup')]);
+        const remaining = r1.remaining + r2.remaining;
+        pendingOutboxCount = remaining;
+        if (remaining === 0 && !primary.isQuotaBlocked() && !backup.isQuotaBlocked()) {
+          syncDegraded = false;
+          void persistSyncState(activeSource, false, null, false);
+        }
+        return { replayed: r1.replayed + r2.replayed, remaining };
+      } finally {
+        outboxDrainInFlight = null;
+      }
+    })();
+    return outboxDrainInFlight;
+  };
+
+  const reserveNextMemberNo = async (fallbackMax = 100): Promise<string | null> => {
+    try {
+      await Promise.all([primary.ensureSchema(), backup.ensureSchema()]);
+      const seqReads = await Promise.all([
+        primary.isQuotaBlocked()
+          ? Promise.resolve(null)
+          : primary.runSql(`SELECT next_value FROM d1_id_sequences WHERE name = 'member_no'`),
+        backup.isQuotaBlocked()
+          ? Promise.resolve(null)
+          : backup.runSql(`SELECT next_value FROM d1_id_sequences WHERE name = 'member_no'`),
+      ]);
+      const maxReads = await Promise.all([
+        primary.isQuotaBlocked()
+          ? Promise.resolve(null)
+          : primary.runSql(`SELECT MAX(CAST(REPLACE(UPPER("member_no"), 'CKS-', '') AS INTEGER)) AS m FROM "members"`),
+        backup.isQuotaBlocked()
+          ? Promise.resolve(null)
+          : backup.runSql(`SELECT MAX(CAST(REPLACE(UPPER("member_no"), 'CKS-', '') AS INTEGER)) AS m FROM "members"`),
+      ]);
+      let candidate = Math.max(101, fallbackMax + 1);
+      for (const r of seqReads) {
+        if (r && !r.error && r.rows[0]?.next_value) {
+          candidate = Math.max(candidate, Number(r.rows[0].next_value));
+        }
+      }
+      for (const r of maxReads) {
+        if (r && !r.error && r.rows[0]?.m) {
+          candidate = Math.max(candidate, Number(r.rows[0].m) + 1);
+        }
+      }
+
+      // Guard loop: verify candidate does NOT exist in EITHER reachable DB
+      for (let guard = 0; guard < 15; guard++) {
+        const label = `CKS-${candidate}`;
+        const checks = await Promise.all([
+          primary.isQuotaBlocked()
+            ? Promise.resolve(null)
+            : primary.runSql(`SELECT id FROM members WHERE member_no = ? COLLATE NOCASE LIMIT 1`, [label]),
+          backup.isQuotaBlocked()
+            ? Promise.resolve(null)
+            : backup.runSql(`SELECT id FROM members WHERE member_no = ? COLLATE NOCASE LIMIT 1`, [label]),
+        ]);
+        const existsAnywhere = checks.some((c) => c && !c.error && c.rows.length > 0);
+        if (!existsAnywhere) {
+          const nowIso = new Date().toISOString();
+          const nextVal = candidate + 1;
+          await Promise.all([
+            primary.isQuotaBlocked()
+              ? Promise.resolve()
+              : primary.runSql(
+                  `INSERT INTO d1_id_sequences (name, next_value, updated_at) VALUES ('member_no', ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET next_value = MAX(d1_id_sequences.next_value, excluded.next_value), updated_at = excluded.updated_at`,
+                  [nextVal, nowIso],
+                ),
+            backup.isQuotaBlocked()
+              ? Promise.resolve()
+              : backup.runSql(
+                  `INSERT INTO d1_id_sequences (name, next_value, updated_at) VALUES ('member_no', ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET next_value = MAX(d1_id_sequences.next_value, excluded.next_value), updated_at = excluded.updated_at`,
+                  [nextVal, nowIso],
+                ),
+          ]);
+          return label;
+        }
+        candidate += 1;
+      }
+      return null;
+    } catch {
+      return null;
+    }
   };
 
   class FailoverQueryBuilder implements PromiseLike<QueryResponse> {
@@ -1214,55 +1578,110 @@ export function createFailoverD1SupabaseAdapter(
       return this.record('maybeSingle', []);
     }
 
-    private async runOn(targetName: 'primary' | 'backup'): Promise<QueryResponse> {
+    private async runOn(targetName: 'primary' | 'backup', callsToRun: RecordedCall[]): Promise<QueryResponse> {
       const target = getHandle(targetName);
-      if (targetName === 'backup' && !target.isSchemaReady()) {
+      if (!target.isSchemaReady()) {
         await target.ensureSchema();
       }
-      let res = await replayQuery(target.client, this.table, this.calls);
-      if (targetName === 'backup' && res.error?.code === 'PGRST205') {
+      let res = await replayQuery(target.client, this.table, callsToRun);
+      if (res.error?.code === 'PGRST205') {
         await target.ensureSchema();
-        res = await replayQuery(target.client, this.table, this.calls);
+        res = await replayQuery(target.client, this.table, callsToRun);
       }
       return res;
     }
 
-    private mirrorWriteTo(targetName: 'primary' | 'backup') {
+    private async mirrorWriteAwait(
+      holderName: 'primary' | 'backup',
+      targetName: 'primary' | 'backup',
+      callsToRun: RecordedCall[],
+      nowIso: string,
+    ): Promise<void> {
+      if (INTERNAL_SYNC_TABLES.has(this.table)) return;
       const target = getHandle(targetName);
-      if (target.isQuotaBlocked()) return;
-      void (async () => {
-        try {
-          await this.runOn(targetName);
-        } catch {
-          // Never fail or block the active healthy DB write on background mirror errors
+      if (this.op === 'delete') {
+        const delIds = extractDeletedIds(callsToRun);
+        if (delIds.length > 0) {
+          await recordTombstones(holderName, this.table, delIds, nowIso);
         }
-      })();
+      }
+      if (target.isQuotaBlocked()) {
+        await recordOutbox(holderName, targetName, this.table, this.op, callsToRun, 'Target DB quota-blocked');
+        return;
+      }
+      try {
+        const mirrorRes = await this.runOn(targetName, callsToRun);
+        if (mirrorRes.error) {
+          await recordOutbox(
+            holderName,
+            targetName,
+            this.table,
+            this.op,
+            callsToRun,
+            mirrorRes.error.message || mirrorRes.error.code,
+          );
+        } else {
+          if (this.op === 'delete') {
+            const delIds = extractDeletedIds(callsToRun);
+            if (delIds.length > 0) await recordTombstones(targetName, this.table, delIds, nowIso);
+          }
+          if (pendingOutboxCount > 0) {
+            void drainOutbox();
+          }
+        }
+      } catch (err: any) {
+        await recordOutbox(
+          holderName,
+          targetName,
+          this.table,
+          this.op,
+          callsToRun,
+          err?.message || 'Mirror write exception',
+        );
+      }
     }
 
     private async execute(): Promise<QueryResponse> {
       const isWrite = this.op !== 'select';
+      const nowIso = new Date().toISOString();
+      const effectiveCalls = isWrite
+        ? stampDeterministicTimestamps(this.table, this.op, this.calls, nowIso)
+        : this.calls;
 
-      // Bidirectional order: prefer currently activeSource if not quota-blocked, else try other first
+      if (!isWrite) {
+        void refreshPersistedStateIfStale();
+      }
+
       let first: 'primary' | 'backup' = activeSource;
       if (getHandle(first).isQuotaBlocked() && !getHandle(otherOf(first)).isQuotaBlocked()) {
         first = otherOf(first);
       }
       const second: 'primary' | 'backup' = otherOf(first);
 
-      // If preferred DB is NOT blocked, try it first
       if (!getHandle(first).isQuotaBlocked()) {
-        const firstRes = await this.runOn(first);
+        const firstRes = await this.runOn(first, effectiveCalls);
         if (!firstRes.error) {
           activeSource = first;
-          if (isWrite) this.mirrorWriteTo(second);
+          if (isWrite) {
+            await this.mirrorWriteAwait(first, second, effectiveCalls, nowIso);
+          }
           return firstRes;
         }
         if (isFailoverWorthyError(firstRes.error, firstRes.status)) {
-          // Try the other database seamlessly (works BOTH primary -> backup AND backup -> primary)
           if (!getHandle(second).isQuotaBlocked()) {
-            const secondRes = await this.runOn(second);
+            const secondRes = await this.runOn(second, effectiveCalls);
             if (!secondRes.error || !isFailoverWorthyError(secondRes.error, secondRes.status)) {
               markFailover(second, firstRes.error.message || firstRes.error.code);
+              if (isWrite && !secondRes.error) {
+                await recordOutbox(
+                  second,
+                  first,
+                  this.table,
+                  this.op,
+                  effectiveCalls,
+                  firstRes.error.message || 'Failover write queued for recovery',
+                );
+              }
               return secondRes;
             }
           }
@@ -1270,11 +1689,12 @@ export function createFailoverD1SupabaseAdapter(
         return firstRes;
       }
 
-      // Both appear blocked right now — attempt second anyway (in case UTC midnight reset passed)
-      const fallbackRes = await this.runOn(second);
+      const fallbackRes = await this.runOn(second, effectiveCalls);
       if (!fallbackRes.error) {
         markFailover(second, 'Recovered from quota block');
-        if (isWrite) this.mirrorWriteTo(first);
+        if (isWrite) {
+          await this.mirrorWriteAwait(second, first, effectiveCalls, nowIso);
+        }
       }
       return fallbackRes;
     }
@@ -1384,6 +1804,10 @@ export function createFailoverD1SupabaseAdapter(
     const dryRun = Boolean(opts?.dryRun);
     try {
       await Promise.all([primary.ensureSchema(), backup.ensureSchema()]);
+      if (!dryRun) {
+        // First replay any pending durable outbox entries so writes/updates/deletes propagate safely
+        await drainOutbox();
+      }
       const [pBefore, bBefore] = await Promise.all([
         countMembersOn(primary),
         countMembersOn(backup),
@@ -1438,18 +1862,45 @@ export function createFailoverD1SupabaseAdapter(
             ? new Set(bRows.map((r) => String(r.member_no || '').trim().toLowerCase()).filter(Boolean))
             : undefined;
 
+        // Respect tombstones so deleted rows are NEVER resurrected during reconciliation
+        const tombstoneSet = new Set<string>();
+        try {
+          const [tp, tb] = await Promise.all([
+            primary.runSql(`SELECT row_id FROM d1_tombstones WHERE table_name = ?`, [tbl.name]),
+            backup.runSql(`SELECT row_id FROM d1_tombstones WHERE table_name = ?`, [tbl.name]),
+          ]);
+          for (const tr of [...(tp.rows || []), ...(tb.rows || [])]) {
+            if (tr?.row_id !== undefined && tr?.row_id !== null) {
+              tombstoneSet.add(String(tr.row_id));
+            }
+          }
+        } catch {
+          // non-fatal
+        }
+
         const missingInBackupIds = pRows
           .map((r) => r[tbl.idCol])
-          .filter((id) => !bIdSet.has(String(id)));
+          .filter((id) => !bIdSet.has(String(id)) && !tombstoneSet.has(String(id)));
         const missingInPrimaryIds = bRows
           .map((r) => r[tbl.idCol])
-          .filter((id) => !pIdSet.has(String(id)));
+          .filter((id) => !pIdSet.has(String(id)) && !tombstoneSet.has(String(id)));
 
         let copiedToBackup = 0;
         let copiedToPrimary = 0;
         let skippedConflicts = 0;
 
         if (!dryRun) {
+          // Remove any row still lingering on one DB that was tombstoned (deleted) on the other
+          if (tombstoneSet.size > 0) {
+            const staleInP = pRows.map((r) => String(r[tbl.idCol])).filter((id) => tombstoneSet.has(id));
+            const staleInB = bRows.map((r) => String(r[tbl.idCol])).filter((id) => tombstoneSet.has(id));
+            if (staleInP.length > 0) {
+              await primary.client.from(tbl.name).delete().in(tbl.idCol, staleInP);
+            }
+            if (staleInB.length > 0) {
+              await backup.client.from(tbl.name).delete().in(tbl.idCol, staleInB);
+            }
+          }
           // For singletons and critical system config rows (sys_site_extras_v1 / sys_sync_rev_v1), always mirror from winner -> other
           if (tbl.singleton) {
             const winRows = winner === 'primary' ? pRows : bRows;
@@ -1523,6 +1974,11 @@ export function createFailoverD1SupabaseAdapter(
         countMembersOn(backup),
       ]);
 
+      if (!dryRun && pendingOutboxCount === 0 && !primary.isQuotaBlocked() && !backup.isQuotaBlocked()) {
+        syncDegraded = false;
+        void persistSyncState(activeSource, false, null, false);
+      }
+
       return {
         ok: true,
         winner,
@@ -1564,6 +2020,9 @@ export function createFailoverD1SupabaseAdapter(
       backupSchemaReady: backup.isSchemaReady(),
       lastFailoverAt,
       lastFailoverReason,
+      syncDegraded,
+      pendingOutboxCount,
+      epoch,
     }),
     ensureBackupSchema: () => backup.ensureSchema(),
     ensureBothSchemas: async () => {
@@ -1578,5 +2037,7 @@ export function createFailoverD1SupabaseAdapter(
       return { primaryMembers, backupMembers };
     },
     syncBothDatabases,
+    drainOutbox,
+    reserveNextMemberNo,
   };
 }

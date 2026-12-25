@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -12,6 +14,7 @@ import {
   Search,
   Send,
   Settings,
+  Square,
   Trash2,
   UserCheck,
   X,
@@ -19,6 +22,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { FbBridgeStatus, LiveChatMessage, LiveChatThread, Member } from '../types';
 import { getInitials, toBnDigits } from '../utils/bengali';
+import { ConfirmActionModal } from './ConfirmActionModal';
 import { ResilientImage } from './ResilientImage';
 import {
   LiveChatImageLightbox,
@@ -40,6 +44,21 @@ function formatShortTimeBn(iso?: string): string {
   });
 }
 
+function formatInboxTimeBn(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+  }
+  return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' });
+}
+
 export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count: number) => void }) {
   const { state, currentRole, isCloudSynced, getAuthHeaders, adminUpdateMemberCredentials, showToast } =
     useStore();
@@ -52,11 +71,18 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [query, setQuery] = useState('');
+  const [filterTab, setFilterTab] = useState<'all' | 'unread'>('all');
   const [replyDraft, setReplyDraft] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [fbBusy, setFbBusy] = useState(false);
+
+  // Multi-select & delete state (admin-only soft delete, 12h retention on member device)
+  const [selectMode, setSelectMode] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const [deleteTargetIds, setDeleteTargetIds] = useState<string[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const handleMediaError = useCallback((msg: string) => showToast(msg, 'error'), [showToast]);
   const media = useLiveChatMediaComposer(handleMediaError);
@@ -74,6 +100,21 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const autoCheckedSetupRef = useRef(false);
+  const threadUpdatedAtByIdRef = useRef<Record<string, string>>({});
+  const loadedThreadIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const map: Record<string, string> = {};
+    for (const t of threads) {
+      map[t.id] = t.updatedAt;
+    }
+    threadUpdatedAtByIdRef.current = map;
+  }, [threads]);
+
+  useEffect(() => {
+    const totalUnread = threads.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0);
+    onUnreadChange?.(totalUnread);
+  }, [threads, onUnreadChange]);
 
   const fetchThreads = useCallback(
     async (silent = false) => {
@@ -108,16 +149,23 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
             setSetupOpen(true);
           }
         }
-        const totalUnread = list.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0);
-        onUnreadChange?.(totalUnread);
-        setSelectedId((prev) => (prev && list.some((t) => t.id === prev) ? prev : null));
+        const liveIds = new Set(list.map((t) => t.id));
+        setSelectedId((prev) => (prev && liveIds.has(prev) ? prev : null));
+        setCheckedIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set<string>();
+          prev.forEach((id) => {
+            if (liveIds.has(id)) next.add(id);
+          });
+          return next.size === prev.size ? prev : next;
+        });
       } catch {
         // ignore transient errors
       } finally {
         if (!silent) setLoadingThreads(false);
       }
     },
-    [isCloudSynced, getAuthHeaders, onUnreadChange],
+    [isCloudSynced, getAuthHeaders, isSuperAdmin],
   );
 
   const fetchThreadMessages = useCallback(
@@ -125,18 +173,30 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
       if (!isCloudSynced || !threadId) return;
       if (!silent) setLoadingMessages(true);
       try {
-        const res = await fetch(`/api/admin/chat/threads/${encodeURIComponent(threadId)}/messages`, {
-          headers: getAuthHeaders(),
-          credentials: 'include',
-        });
+        const knownUpdatedAt =
+          silent && loadedThreadIdRef.current === threadId
+            ? threadUpdatedAtByIdRef.current[threadId] || ''
+            : '';
+        const qs = knownUpdatedAt
+          ? `?knownUpdatedAt=${encodeURIComponent(knownUpdatedAt)}`
+          : '';
+        const res = await fetch(
+          `/api/admin/chat/threads/${encodeURIComponent(threadId)}/messages${qs}`,
+          {
+            headers: getAuthHeaders(),
+            credentials: 'include',
+          },
+        );
         if (!res.ok) return;
         const body = (await res.json().catch(() => null)) as {
+          unchanged?: boolean;
           thread?: LiveChatThread;
           messages?: LiveChatMessage[];
         } | null;
         if (!body) return;
-        if (Array.isArray(body.messages)) {
+        if (!body.unchanged && Array.isArray(body.messages)) {
           setMessages(body.messages);
+          loadedThreadIdRef.current = threadId;
         }
         if (body.thread) {
           setThreads((prev) =>
@@ -236,7 +296,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         void fetchThreads(true);
         if (selectedId) void fetchThreadMessages(selectedId, true);
       }
-    }, 25_000);
+    }, 35_000);
     return () => window.clearInterval(timer);
   }, [isCloudSynced, selectedId, fetchThreads, fetchThreadMessages]);
 
@@ -247,30 +307,143 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
     }
   }, [messages.length, selectedId]);
 
+  const totalUnread = useMemo(
+    () => threads.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0),
+    [threads],
+  );
+
+  const unreadThreadCount = useMemo(
+    () => threads.filter((t) => (t.unreadByAdmin || 0) > 0).length,
+    [threads],
+  );
+
   const filteredThreads = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return threads;
-    return threads.filter(
-      (t) =>
+    return threads.filter((t) => {
+      if (filterTab === 'unread' && !(t.unreadByAdmin > 0)) return false;
+      if (!q) return true;
+      return (
         t.visitorName.toLowerCase().includes(q) ||
         t.shortCode.toLowerCase().includes(q) ||
         (t.memberNo && t.memberNo.toLowerCase().includes(q)) ||
         (t.memberName && t.memberName.toLowerCase().includes(q)) ||
         (t.visitorMemberNo && t.visitorMemberNo.toLowerCase().includes(q)) ||
         (t.visitorPhone && t.visitorPhone.toLowerCase().includes(q)) ||
-        t.lastMessage.toLowerCase().includes(q),
-    );
-  }, [threads, query]);
+        t.lastMessage.toLowerCase().includes(q)
+      );
+    });
+  }, [threads, query, filterTab]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === selectedId) || null,
     [threads, selectedId],
   );
 
-  const totalUnread = useMemo(
-    () => threads.reduce((acc, t) => acc + (t.unreadByAdmin || 0), 0),
-    [threads],
+  const activeMatchedMember = useMemo(
+    () =>
+      activeThread?.memberId
+        ? state.members.find((m) => m.id === activeThread.memberId)
+        : undefined,
+    [activeThread, state.members],
   );
+
+  const allFilteredChecked =
+    filteredThreads.length > 0 && filteredThreads.every((t) => checkedIds.has(t.id));
+
+  const toggleCheck = (id: string) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleCheckAllFiltered = () => {
+    setCheckedIds((prev) => {
+      if (allFilteredChecked) {
+        const next = new Set(prev);
+        for (const t of filteredThreads) next.delete(t.id);
+        return next;
+      }
+      const next = new Set(prev);
+      for (const t of filteredThreads) next.add(t.id);
+      return next;
+    });
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setCheckedIds(new Set());
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetIds || deleteTargetIds.length === 0) return;
+    setDeleting(true);
+    try {
+      let deletedSet = new Set<string>();
+      if (deleteTargetIds.length === 1) {
+        const targetId = deleteTargetIds[0];
+        const res = await fetch(`/api/admin/chat/threads/${encodeURIComponent(targetId)}`, {
+          method: 'DELETE',
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        });
+        if (!res.ok) {
+          showToast('চ্যাট মুছে ফেলা যায়নি', 'error');
+          return;
+        }
+        deletedSet.add(targetId);
+      } else {
+        const res = await fetch('/api/admin/chat/threads/delete-bulk', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ ids: deleteTargetIds }),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          deletedIds?: string[];
+          error?: string;
+        };
+        if (!res.ok || !body.ok) {
+          showToast(body.error || 'নির্বাচিত চ্যাটগুলো মুছে ফেলা যায়নি', 'error');
+          return;
+        }
+        deletedSet = new Set(
+          Array.isArray(body.deletedIds) && body.deletedIds.length > 0
+            ? body.deletedIds
+            : deleteTargetIds,
+        );
+      }
+
+      setThreads((prev) => prev.filter((t) => !deletedSet.has(t.id)));
+      if (selectedId && deletedSet.has(selectedId)) {
+        setSelectedId(null);
+      }
+      setCheckedIds((prev) => {
+        const next = new Set<string>();
+        prev.forEach((id) => {
+          if (!deletedSet.has(id)) next.add(id);
+        });
+        return next;
+      });
+      if (selectMode && deletedSet.size >= checkedIds.size) {
+        setSelectMode(false);
+      }
+      showToast(
+        deletedSet.size > 1
+          ? `${toBnDigits(deletedSet.size)}টি চ্যাট ইনবক্স থেকে মুছে ফেলা হয়েছে (সদস্যের ডিভাইসে ১২ ঘন্টা থাকবে)`
+          : 'চ্যাট ইনবক্স থেকে মুছে ফেলা হয়েছে (সদস্যের ডিভাইসে ১২ ঘন্টা থাকবে)',
+        'info',
+      );
+      setDeleteTargetIds(null);
+    } catch {
+      showToast('মুছে ফেলা যায়নি', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -312,7 +485,12 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
       }
       setMessages((prev) => [...prev, body.message!]);
       if (body.thread) {
-        setThreads((prev) => prev.map((t) => (t.id === body.thread!.id ? body.thread! : t)));
+        setThreads((prev) => {
+          const updated = prev.map((t) => (t.id === body.thread!.id ? body.thread! : t));
+          return updated.sort(
+            (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+          );
+        });
       }
       setReplyDraft('');
       media.clearPendingMedia();
@@ -345,30 +523,6 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
       }
     } catch {
       showToast('স্ট্যাটাস পরিবর্তন করা যায়নি', 'error');
-    }
-  };
-
-  const handleDeleteThread = async (thread: LiveChatThread) => {
-    try {
-      const res = await fetch(`/api/admin/chat/threads/${encodeURIComponent(thread.id)}`, {
-        method: 'DELETE',
-        headers: getAuthHeaders(),
-        credentials: 'include',
-      });
-      if (!res.ok) {
-        showToast('মুছে ফেলা যায়নি', 'error');
-        return;
-      }
-      setThreads((prev) => {
-        const remaining = prev.filter((t) => t.id !== thread.id);
-        if (selectedId === thread.id) {
-          setSelectedId(null);
-        }
-        return remaining;
-      });
-      showToast('কথোপকথন মুছে ফেলা হয়েছে', 'info');
-    } catch {
-      showToast('মুছে ফেলা যায়নি', 'error');
     }
   };
 
@@ -484,25 +638,36 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
     );
   }
 
+  const activeDisplayName = activeThread
+    ? activeThread.memberName || activeMatchedMember?.name || activeThread.visitorName
+    : '';
+  const activeDisplayMemberNo = activeThread
+    ? activeThread.memberNo || activeMatchedMember?.memberNo
+    : undefined;
+  const activeDisplayPhoto = activeThread
+    ? activeThread.memberPhotoUrl || activeMatchedMember?.photoUrl
+    : undefined;
+  const activeIsVerified = Boolean(activeThread?.memberId && activeDisplayMemberNo);
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Top Status & Controls */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <MessageCircle className="w-5 h-5 text-blue-700" />
-              <h2 className="text-lg font-bold text-slate-900">
-                লাইভ চ্যাট ও ফেসবুক ইনবক্স ({toBnDigits(threads.length)})
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                লাইভ চ্যাট ইনবক্স ({toBnDigits(threads.length)})
               </h2>
               {totalUnread > 0 ? (
-                <span className="px-2 py-0.5 text-xs font-bold bg-amber-100 text-amber-800 rounded-full tabular-nums">
+                <span className="px-2 py-0.5 text-xs font-bold bg-blue-700 text-white rounded-full tabular-nums">
                   {toBnDigits(totalUnread)} নতুন
                 </span>
               ) : null}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              ওয়েবসাইটের সকল চ্যাট ও ফেসবুক পেজের মেসেজ এখান থেকেই দেখুন এবং উত্তর দিন।
+              এখান থেকে চ্যাট ডিলিট করলে তা শুধু আপনার ইনবক্স থেকে যাবে; সদস্যের ডিভাইসে ১২ ঘন্টা থাকবে এবং এর মাঝে মেসেজ দিলে আগের সব মেসেজসহ ফিরে আসবে।
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -543,18 +708,16 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
           </div>
         </div>
 
-        {/* Always-visible warning when Website -> Facebook forwarding is incomplete or errored */}
+        {/* Warning when Website -> Facebook forwarding is incomplete or errored */}
         {isSuperAdmin &&
         fbStatus &&
         (!fbStatus.hasPageToken || !fbStatus.adminPsidLinked || fbStatus.lastError) ? (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-            <span className="leading-relaxed">
-              {!fbStatus.hasPageToken
-                ? 'ওয়েবসাইটের মেসেজ ফেসবুক পেজে পাঠাতে Vercel Environment Variables-এ FB_PAGE_ACCESS_TOKEN যোগ করে Redeploy করুন।'
-                : !fbStatus.adminPsidLinked
-                  ? 'ওয়েবসাইটের মেসেজ ফেসবুকে ফরওয়ার্ড করতে নিচের লিংক কোড পেজে পাঠান অথবা নিচের যেকোনো Messenger কথোপকথনে "এডমিন ইনবক্স লিংক" চাপুন।'
-                  : `সর্বশেষ ফেসবুক ফরওয়ার্ড ত্রুটি: ${fbStatus.lastError}`}
-            </span>
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+            {!fbStatus.hasPageToken
+              ? 'ওয়েবসাইটের মেসেজ ফেসবুক পেজে পাঠাতে Vercel Environment Variables-এ FB_PAGE_ACCESS_TOKEN যোগ করে Redeploy করুন।'
+              : !fbStatus.adminPsidLinked
+                ? 'ওয়েবসাইটের মেসেজ ফেসবুকে ফরওয়ার্ড করতে নিচের লিংক কোড পেজে পাঠান অথবা যেকোনো Messenger কথোপকথনে "এডমিন ইনবক্স লিংক" চাপুন।'
+                : `সর্বশেষ ফেসবুক ফরওয়ার্ড ত্রুটি: ${fbStatus.lastError}`}
           </div>
         ) : null}
 
@@ -726,478 +889,694 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         ) : null}
       </div>
 
-      {/* Sender Names List with In-Place Expandable Inbox */}
-      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="p-3 border-b border-slate-200 flex items-center justify-between gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="নাম বা কোড (#১০১) খুঁজুন..."
-              className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-            />
+      {/* Messenger / Inbox Split-Pane Container */}
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-[340px_1fr] min-h-[540px] lg:h-[640px]">
+        {/* Left Pane: Conversation Inbox List */}
+        <div
+          className={`flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 min-h-0 ${
+            activeThread ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
+          {/* Inbox Toolbar: Search + Tabs + Multi-select toggle */}
+          <div className="p-3 border-b border-slate-200 space-y-2.5 bg-slate-50/70 shrink-0">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="নাম, কোড বা মেসেজ খুঁজুন..."
+                className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+
+            {selectMode ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-2">
+                <button
+                  type="button"
+                  onClick={toggleCheckAllFiltered}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-900 cursor-pointer"
+                >
+                  {allFilteredChecked ? (
+                    <CheckSquare className="w-4 h-4 text-blue-700" />
+                  ) : (
+                    <Square className="w-4 h-4 text-slate-500" />
+                  )}
+                  <span>{allFilteredChecked ? 'সব বাদ' : 'সবগুলো'}</span>
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={checkedIds.size === 0}
+                    onClick={() => setDeleteTargetIds(Array.from(checkedIds))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-md hover:bg-red-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>মুছুন ({toBnDigits(checkedIds.size)})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exitSelectMode}
+                    className="px-2 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFilterTab('all')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                      filterTab === 'all'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    সব ({toBnDigits(threads.length)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilterTab('unread')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                      filterTab === 'unread'
+                        ? 'bg-blue-700 text-white'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    না পড়া ({toBnDigits(unreadThreadCount)})
+                  </button>
+                </div>
+                {threads.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setSelectMode(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer shrink-0"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>সিলেক্ট</span>
+                  </button>
+                ) : null}
+              </div>
+            )}
           </div>
-          <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
-            মোট {toBnDigits(filteredThreads.length)} জন
-          </span>
-        </div>
 
-        <div className="divide-y divide-slate-200">
-          {loadingThreads && threads.length === 0 ? (
-            <p className="p-6 text-xs text-slate-500 text-center">তালিকা লোড হচ্ছে...</p>
-          ) : filteredThreads.length === 0 ? (
-            <p className="p-6 text-xs text-slate-500 text-center">কেউ এখনো মেসেজ পাঠায়নি</p>
-          ) : (
-            filteredThreads.map((t) => {
-              const isOpen = t.id === selectedId;
-              const matchedStoreMember = t.memberId
-                ? state.members.find((m) => m.id === t.memberId)
-                : undefined;
-              const displayName = t.memberName || matchedStoreMember?.name || t.visitorName;
-              const displayMemberNo = t.memberNo || matchedStoreMember?.memberNo;
-              const displayPhoto = t.memberPhotoUrl || matchedStoreMember?.photoUrl;
-              const isVerifiedMember = Boolean(t.memberId && displayMemberNo);
+          {/* Scrollable Thread Rows */}
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+            {loadingThreads && threads.length === 0 ? (
+              <p className="p-8 text-xs text-slate-500 text-center">ইনবক্স লোড হচ্ছে...</p>
+            ) : filteredThreads.length === 0 ? (
+              <div className="p-8 text-center space-y-1.5">
+                <MessageCircle className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-xs font-medium text-slate-500">
+                  {filterTab === 'unread'
+                    ? 'কোনো না পড়া মেসেজ নেই'
+                    : query.trim()
+                      ? 'খোঁজার সাথে কোনো চ্যাট মেলেনি'
+                      : 'কেউ এখনো মেসেজ পাঠায়নি'}
+                </p>
+              </div>
+            ) : (
+              filteredThreads.map((t) => {
+                const isActive = t.id === selectedId;
+                const isChecked = checkedIds.has(t.id);
+                const hasUnread = (t.unreadByAdmin || 0) > 0;
+                const matchedStoreMember = t.memberId
+                  ? state.members.find((m) => m.id === t.memberId)
+                  : undefined;
+                const displayName = t.memberName || matchedStoreMember?.name || t.visitorName;
+                const displayMemberNo = t.memberNo || matchedStoreMember?.memberNo;
+                const displayPhoto = t.memberPhotoUrl || matchedStoreMember?.photoUrl;
+                const isVerifiedMember = Boolean(t.memberId && displayMemberNo);
+                const previewPrefix =
+                  t.lastSender === 'admin'
+                    ? 'আপনি: '
+                    : t.lastSender === 'facebook'
+                      ? 'পেজ: '
+                      : '';
+                const previewText = t.lastMessage
+                  ? `${previewPrefix}${t.lastMessage}`
+                  : t.source === 'messenger'
+                    ? 'ফেসবুক Messenger'
+                    : 'নতুন বার্তা';
 
-              return (
-                <div key={t.id} className={isOpen ? 'bg-blue-50/25' : ''}>
-                  {/* Sender Name Row */}
-                  <div className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors">
+                return (
+                  <div
+                    key={t.id}
+                    className={`group flex items-center gap-2.5 px-3 py-3 transition-colors ${
+                      isChecked
+                        ? 'bg-red-50/60'
+                        : isActive
+                          ? 'bg-blue-50/80'
+                          : hasUnread
+                            ? 'bg-blue-50/30 hover:bg-slate-50'
+                            : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    {selectMode ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleCheck(t.id)}
+                        aria-label={`${displayName} নির্বাচন করুন`}
+                        className="p-1 shrink-0 cursor-pointer"
+                      >
+                        {isChecked ? (
+                          <CheckSquare className="w-4.5 h-4.5 text-red-600" />
+                        ) : (
+                          <Square className="w-4.5 h-4.5 text-slate-400" />
+                        )}
+                      </button>
+                    ) : null}
+
                     <button
                       type="button"
                       onClick={() => {
-                        if (isOpen) {
-                          setSelectedId(null);
-                        } else {
+                        if (selectMode) {
+                          toggleCheck(t.id);
+                          return;
+                        }
+                        if (t.id !== selectedId) {
                           setMessages([]);
                           setSelectedId(t.id);
                         }
                       }}
-                      className="flex-1 min-w-0 text-left cursor-pointer flex items-center gap-3"
+                      className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                     >
-                      {displayPhoto ? (
-                        <ResilientImage
-                          src={displayPhoto}
-                          alt={displayName}
-                          className="w-10 h-10 rounded-full object-cover border border-blue-200 shrink-0"
-                        />
-                      ) : (
-                        <div
-                          className={`w-10 h-10 rounded-full text-xs font-bold flex items-center justify-center shrink-0 border ${
-                            isVerifiedMember
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {getInitials(displayName)}
-                        </div>
-                      )}
+                      <div className="relative shrink-0">
+                        {displayPhoto ? (
+                          <ResilientImage
+                            src={displayPhoto}
+                            alt={displayName}
+                            className="w-11 h-11 rounded-full object-cover border border-slate-200"
+                          />
+                        ) : (
+                          <div
+                            className={`w-11 h-11 rounded-full text-xs font-bold flex items-center justify-center border ${
+                              isVerifiedMember
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {getInitials(displayName)}
+                          </div>
+                        )}
+                        {hasUnread ? (
+                          <span className="w-3 h-3 rounded-full bg-blue-700 border-2 border-white absolute -top-0.5 -right-0.5" />
+                        ) : null}
+                      </div>
+
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                            <span className="text-xs font-bold text-blue-700 tabular-nums shrink-0">
-                              #{toBnDigits(t.shortCode)}
-                            </span>
-                            <span className="text-sm font-bold text-slate-900 truncate">
-                              {displayName}
-                            </span>
-                            {isVerifiedMember ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md tabular-nums shrink-0">
-                                <UserCheck className="w-3 h-3" />
-                                <span>{displayMemberNo}</span>
-                              </span>
-                            ) : t.visitorMemberNo ? (
-                              <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 rounded-md tabular-nums shrink-0">
-                                সদস্য নং (প্রদত্ত): {t.visitorMemberNo}
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {t.unreadByAdmin > 0 ? (
-                              <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums">
-                                {toBnDigits(t.unreadByAdmin)} নতুন
-                              </span>
-                            ) : null}
-                            <span className="text-[11px] text-slate-400 tabular-nums">
-                              {formatShortTimeBn(t.updatedAt)}
-                            </span>
-                          </div>
+                          <p
+                            className={`text-sm truncate ${
+                              hasUnread ? 'font-bold text-slate-950' : 'font-semibold text-slate-900'
+                            }`}
+                          >
+                            {displayName}
+                          </p>
+                          <span
+                            className={`text-[10px] tabular-nums shrink-0 ${
+                              hasUnread ? 'font-bold text-blue-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {formatInboxTimeBn(t.updatedAt)}
+                          </span>
                         </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                          {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট'}
-                          {isVerifiedMember ? ' · লগইনকৃত সদস্য' : ''}
-                          {t.status === 'closed' ? ' · সমাপ্ত' : ''}
-                        </p>
+
+                        <div className="flex items-center justify-between gap-2 mt-0.5">
+                          <p
+                            className={`text-xs truncate ${
+                              hasUnread ? 'font-semibold text-slate-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {previewText}
+                          </p>
+                          {hasUnread ? (
+                            <span className="min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center text-[10px] font-bold bg-blue-700 text-white rounded-full tabular-nums shrink-0">
+                              {toBnDigits(t.unreadByAdmin)}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 mt-1 text-[10px] text-slate-400 truncate">
+                          <span className="font-semibold text-blue-700 tabular-nums">
+                            #{toBnDigits(t.shortCode)}
+                          </span>
+                          <span>·</span>
+                          <span>{t.source === 'messenger' ? 'Messenger' : 'ওয়েবসাইট'}</span>
+                          {isVerifiedMember ? (
+                            <>
+                              <span>·</span>
+                              <span className="text-emerald-700 font-semibold tabular-nums">
+                                {displayMemberNo}
+                              </span>
+                            </>
+                          ) : t.visitorMemberNo ? (
+                            <>
+                              <span>·</span>
+                              <span className="tabular-nums">{t.visitorMemberNo}</span>
+                            </>
+                          ) : null}
+                          {t.status === 'closed' ? (
+                            <>
+                              <span>·</span>
+                              <span>সমাপ্ত</span>
+                            </>
+                          ) : null}
+                        </div>
                       </div>
                     </button>
 
-                    {isOpen ? (
+                    {!selectMode ? (
                       <button
                         type="button"
-                        onClick={() => setSelectedId(null)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 rounded-lg hover:bg-slate-900 cursor-pointer shrink-0"
+                        onClick={() => setDeleteTargetIds([t.id])}
+                        aria-label={`${displayName} চ্যাট মুছুন`}
+                        title="ইনবক্স থেকে মুছুন"
+                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer shrink-0 opacity-80 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity"
                       >
-                        <X className="w-3.5 h-3.5" />
-                        <span>বন্ধ করুন</span>
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     ) : null}
                   </div>
+                );
+              })
+            )}
+          </div>
+        </div>
 
-                  {/* In-Place Opened Inbox (only opens right here when clicked) */}
-                  {isOpen ? (
-                    <div className="mx-3 mb-3 rounded-xl border border-blue-200 bg-white overflow-hidden shadow-xs">
-                      {/* Inbox Controls Bar */}
-                      <div className="px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {displayPhoto ? (
-                            <ResilientImage
-                              src={displayPhoto}
-                              alt={displayName}
-                              className="w-9 h-9 rounded-full object-cover border border-blue-200 shrink-0"
-                            />
-                          ) : null}
-                          <div className="min-w-0">
-                            {isVerifiedMember ? (
-                              <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
-                                <span>{displayName}</span>
-                                <span className="text-emerald-700 tabular-nums">
-                                  (সদস্য নং: {displayMemberNo})
-                                </span>
-                              </p>
-                            ) : null}
-                            <p className="text-xs font-semibold text-slate-700 truncate">
-                              মাধ্যম:{' '}
-                              {t.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
-                              {t.status === 'closed' ? 'সমাপ্ত' : 'চলমান'}
-                              {!isVerifiedMember && t.visitorMemberNo
-                                ? ` · প্রদত্ত সদস্য নং: ${t.visitorMemberNo}`
-                                : ''}
-                              {t.visitorPhone ? ` · ${t.visitorPhone}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          {isSuperAdmin ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextOpen = !credOpen;
-                                setCredOpen(nextOpen);
-                                if (nextOpen) {
-                                  if (matchedStoreMember) {
-                                    setCredMember(matchedStoreMember);
-                                    setCredEmail(matchedStoreMember.email || '');
-                                    setCredMemberQuery(matchedStoreMember.memberNo);
-                                  } else if (!credMemberQuery) {
-                                    const hint =
-                                      displayMemberNo ||
-                                      t.visitorMemberNo ||
-                                      t.visitorPhone ||
-                                      (displayName !== 'অতিথি' && displayName !== 'ভিজিটর'
-                                        ? displayName
-                                        : '');
-                                    setCredMemberQuery(hint);
-                                  }
-                                }
-                              }}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
-                                credOpen
-                                  ? 'bg-emerald-700 text-white border-emerald-700'
-                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                              }`}
-                            >
-                              <KeyRound className="w-3 h-3" />
-                              <span>ইমেইল ও পাসওয়ার্ড সেট</span>
-                            </button>
-                          ) : null}
-                          {isSuperAdmin && t.source === 'messenger' ? (
-                            <button
-                              type="button"
-                              disabled={fbBusy}
-                              onClick={() => handleLinkMessengerThreadAsAdmin(t)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
-                            >
-                              <Link2 className="w-3 h-3" />
-                              <span>এডমিন ইনবক্স লিংক</span>
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            onClick={() => handleToggleStatus(t)}
-                            className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
-                          >
-                            {t.status === 'closed' ? 'পুনরায় খুলুন' : 'চ্যাট সমাপ্ত'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteThread(t)}
-                            aria-label="কথোপকথন মুছুন"
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedId(null)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-200/80 rounded-lg hover:bg-slate-300 cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                            <span>বন্ধ করুন</span>
-                          </button>
-                        </div>
-                      </div>
+        {/* Right Pane: Active Conversation Inbox */}
+        <div
+          className={`flex flex-col min-h-0 bg-slate-50/40 ${
+            activeThread ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          {activeThread ? (
+            <>
+              {/* Active Thread Header */}
+              <div className="px-3.5 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(null)}
+                    aria-label="ইনবক্স তালিকায় ফিরুন"
+                    className="lg:hidden inline-flex items-center gap-1 px-2 py-1.5 -ml-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer shrink-0"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>ইনবক্স</span>
+                  </button>
 
-                      {isSuperAdmin && credOpen ? (
-                        <div className="p-3.5 border-b border-emerald-200 bg-emerald-50/60 space-y-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-xs font-bold text-emerald-950">
-                              সদস্যের ইমেইল পরিবর্তন ও নতুন পাসওয়ার্ড সেট করুন
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => setCredOpen(false)}
-                              className="text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
-                            >
-                              বন্ধ করুন
-                            </button>
-                          </div>
+                  {activeDisplayPhoto ? (
+                    <ResilientImage
+                      src={activeDisplayPhoto}
+                      alt={activeDisplayName}
+                      className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div
+                      className={`w-9 h-9 rounded-full text-xs font-bold flex items-center justify-center border shrink-0 ${
+                        activeIsVerified
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {getInitials(activeDisplayName)}
+                    </div>
+                  )}
 
-                          <div className="relative">
-                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                            <input
-                              type="text"
-                              value={credMemberQuery}
-                              onChange={(e) => setCredMemberQuery(e.target.value)}
-                              placeholder="নাম, সদস্য নম্বর (যেমন CKS-101), ফোন বা ইমেইল দিয়ে খুঁজুন..."
-                              className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none"
-                            />
-                          </div>
-
-                          <div className="flex flex-wrap gap-1.5">
-                            {credMatchedMembers.map((m) => {
-                              const picked = credMember?.id === m.id;
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onClick={() => {
-                                    setCredMember(m);
-                                    setCredEmail(m.email || '');
-                                    setCredSavedReply('');
-                                  }}
-                                  className={`px-2.5 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
-                                    picked
-                                      ? 'bg-emerald-700 text-white border-emerald-700'
-                                      : 'bg-white text-slate-800 border-slate-300 hover:border-emerald-500'
-                                  }`}
-                                >
-                                  <span className="font-bold">{m.name}</span>{' '}
-                                  <span className="opacity-80 tabular-nums">({m.memberNo})</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {credMember ? (
-                            <form
-                              onSubmit={handleSaveMemberCredentials}
-                              className="rounded-lg border border-emerald-200 bg-white p-3 space-y-2.5"
-                            >
-                              <div className="text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
-                                <span>
-                                  নির্বাচিত সদস্য:{' '}
-                                  <strong className="text-slate-900">
-                                    {credMember.name} ({credMember.memberNo})
-                                  </strong>
-                                </span>
-                                <span className="text-[11px] text-slate-500">
-                                  বর্তমান ইমেইল: {credMember.email || 'নেই'}
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                <input
-                                  type="email"
-                                  value={credEmail}
-                                  onChange={(e) => setCredEmail(e.target.value)}
-                                  placeholder="নতুন ইমেইল ঠিকানা"
-                                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none"
-                                />
-                                <input
-                                  type="text"
-                                  value={credNewPassword}
-                                  disabled={credResetToDefault}
-                                  onChange={(e) => setCredNewPassword(e.target.value)}
-                                  placeholder={
-                                    credResetToDefault
-                                      ? 'ডিফল্ট ১২৩৪ সেট হবে'
-                                      : 'নতুন পাসওয়ার্ড (ঐচ্ছিক, কমপক্ষে ৪ অক্ষর)'
-                                  }
-                                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none disabled:bg-slate-100"
-                                />
-                              </div>
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                <div className="flex flex-wrap items-center gap-3">
-                                  <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={credResetToDefault}
-                                      onChange={(e) => setCredResetToDefault(e.target.checked)}
-                                      className="accent-emerald-700"
-                                    />
-                                    <span>পাসওয়ার্ড ডিফল্ট (১২৩৪) করুন</span>
-                                  </label>
-                                  <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={credSendEmail}
-                                      onChange={(e) => setCredSendEmail(e.target.checked)}
-                                      className="accent-emerald-700"
-                                    />
-                                    <span>ইমেইলেও জানিয়ে দিন</span>
-                                  </label>
-                                </div>
-                                <button
-                                  type="submit"
-                                  disabled={credSaving}
-                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-                                >
-                                  {credSaving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
-                                </button>
-                              </div>
-
-                              {credSavedReply ? (
-                                <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                                  <span className="text-emerald-800 font-medium">
-                                    তথ্য সেভ হয়েছে! নিচের বাটনে ক্লিক করে চ্যাটে উত্তর বসাতে পারেন।
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setReplyDraft(credSavedReply)}
-                                    className="px-3 py-1 rounded-md bg-blue-700 text-white text-[11px] font-semibold hover:bg-blue-800 cursor-pointer"
-                                  >
-                                    চ্যাটে উত্তর বসাও
-                                  </button>
-                                </div>
-                              ) : null}
-                            </form>
-                          ) : null}
-                        </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-sm font-bold text-slate-900 truncate">
+                        {activeDisplayName}
+                      </span>
+                      <span className="text-[11px] font-bold text-blue-700 tabular-nums">
+                        #{toBnDigits(activeThread.shortCode)}
+                      </span>
+                      {activeIsVerified ? (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded tabular-nums">
+                          <UserCheck className="w-3 h-3" />
+                          <span>{activeDisplayMemberNo}</span>
+                        </span>
                       ) : null}
+                    </div>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {activeThread.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
+                      {activeThread.status === 'closed' ? 'সমাপ্ত' : 'চলমান'}
+                      {!activeIsVerified && activeThread.visitorMemberNo
+                        ? ` · প্রদত্ত সদস্য নং: ${activeThread.visitorMemberNo}`
+                        : ''}
+                      {activeThread.visitorPhone ? ` · ${activeThread.visitorPhone}` : ''}
+                    </p>
+                  </div>
+                </div>
 
-                      {/* Message Feed (scrolls strictly inside this box, never moves page) */}
-                      <div
-                        ref={messagesContainerRef}
-                        className="max-h-[340px] min-h-[200px] overflow-y-auto p-3.5 space-y-2.5 bg-slate-50/70"
-                      >
-                        {loadingMessages && messages.length === 0 ? (
-                          <p className="text-xs text-slate-500 text-center py-6">বার্তা লোড হচ্ছে...</p>
-                        ) : messages.length === 0 ? (
-                          <p className="text-xs text-slate-500 text-center py-6">কোনো বার্তা নেই</p>
-                        ) : (
-                          messages.map((msg) => {
-                            const isStaffSide = msg.sender === 'admin' || msg.sender === 'facebook';
-                            return (
-                              <div
-                                key={msg.id}
-                                className={`flex flex-col ${isStaffSide ? 'items-end' : 'items-start'}`}
-                              >
-                                <div
-                                  className={`max-w-[84%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
-                                    msg.sender === 'admin'
-                                      ? 'bg-blue-700 text-white rounded-br-sm'
-                                      : msg.sender === 'facebook'
-                                        ? 'bg-indigo-700 text-white rounded-br-sm'
-                                        : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
-                                  }`}
-                                >
-                                  <p
-                                    className={`text-[10px] font-bold mb-0.5 ${
-                                      isStaffSide ? 'text-blue-100' : 'text-blue-700'
-                                    }`}
-                                  >
-                                    {msg.senderName ||
-                                      (msg.sender === 'facebook'
-                                        ? 'ফেসবুক পেজ'
-                                        : msg.sender === 'admin'
-                                          ? 'এডমিন'
-                                          : t.visitorName)}
-                                    {msg.sender === 'facebook' ? ' (ফেসবুক থেকে উত্তর)' : ''}
-                                  </p>
-                                  <LiveChatMessageContent
-                                    msg={msg}
-                                    isSelfSide={isStaffSide}
-                                    onPreviewImage={setLightboxImage}
-                                  />
-                                </div>
-                                <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
-                                  {formatShortTimeBn(msg.createdAt)}
-                                </span>
-                              </div>
-                            );
-                          })
-                        )}
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {isSuperAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextOpen = !credOpen;
+                        setCredOpen(nextOpen);
+                        if (nextOpen) {
+                          if (activeMatchedMember) {
+                            setCredMember(activeMatchedMember);
+                            setCredEmail(activeMatchedMember.email || '');
+                            setCredMemberQuery(activeMatchedMember.memberNo);
+                          } else if (!credMemberQuery) {
+                            const hint =
+                              activeDisplayMemberNo ||
+                              activeThread.visitorMemberNo ||
+                              activeThread.visitorPhone ||
+                              (activeDisplayName !== 'অতিথি' && activeDisplayName !== 'ভিজিটর'
+                                ? activeDisplayName
+                                : '');
+                            setCredMemberQuery(hint);
+                          }
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                        credOpen
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                      }`}
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span className="hidden sm:inline">ইমেইল ও পাসওয়ার্ড</span>
+                    </button>
+                  ) : null}
+                  {isSuperAdmin && activeThread.source === 'messenger' ? (
+                    <button
+                      type="button"
+                      disabled={fbBusy}
+                      onClick={() => handleLinkMessengerThreadAsAdmin(activeThread)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      <span className="hidden sm:inline">ইনবক্স লিংক</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStatus(activeThread)}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                  >
+                    {activeThread.status === 'closed' ? 'খুলুন' : 'সমাপ্ত'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTargetIds([activeThread.id])}
+                    aria-label="কথোপকথন মুছুন"
+                    title="ইনবক্স থেকে মুছুন"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">মুছুন</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Super Admin Credential Helper */}
+              {isSuperAdmin && credOpen ? (
+                <div className="p-3.5 border-b border-emerald-200 bg-emerald-50/70 space-y-3 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-emerald-950">
+                      সদস্যের ইমেইল পরিবর্তন ও নতুন পাসওয়ার্ড সেট করুন
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setCredOpen(false)}
+                      className="text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      বন্ধ করুন
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={credMemberQuery}
+                      onChange={(e) => setCredMemberQuery(e.target.value)}
+                      placeholder="নাম, সদস্য নম্বর (যেমন CKS-101), ফোন বা ইমেইল দিয়ে খুঁজুন..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {credMatchedMembers.map((m) => {
+                      const picked = credMember?.id === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setCredMember(m);
+                            setCredEmail(m.email || '');
+                            setCredSavedReply('');
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
+                            picked
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-white text-slate-800 border-slate-300 hover:border-emerald-500'
+                          }`}
+                        >
+                          <span className="font-bold">{m.name}</span>{' '}
+                          <span className="opacity-80 tabular-nums">({m.memberNo})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {credMember ? (
+                    <form
+                      onSubmit={handleSaveMemberCredentials}
+                      className="rounded-lg border border-emerald-200 bg-white p-3 space-y-2.5"
+                    >
+                      <div className="text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          নির্বাচিত সদস্য:{' '}
+                          <strong className="text-slate-900">
+                            {credMember.name} ({credMember.memberNo})
+                          </strong>
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          বর্তমান ইমেইল: {credMember.email || 'নেই'}
+                        </span>
                       </div>
-
-                      <LiveChatPendingMediaBar
-                        pendingImage={media.pendingImage}
-                        pendingAudio={media.pendingAudio}
-                        processingImage={media.processingImage}
-                        recording={media.recording}
-                        recordSeconds={media.recordSeconds}
-                        onClear={media.clearPendingMedia}
-                        onStopRecording={media.stopRecording}
-                        onCancelRecording={media.cancelRecording}
-                      />
-
-                      {/* Reply Form */}
-                      <form
-                        onSubmit={handleSendReply}
-                        className="p-2.5 border-t border-slate-200 bg-white flex items-center gap-1.5"
-                      >
-                        <LiveChatMediaButtons
-                          fileInputRef={media.fileInputRef}
-                          recording={media.recording}
-                          disabled={sendingReply || media.processingImage}
-                          onOpenImagePicker={media.openImagePicker}
-                          onFileChange={media.handleImageFileChange}
-                          onStartRecording={() => void media.startRecording()}
-                          onStopRecording={media.stopRecording}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="email"
+                          value={credEmail}
+                          onChange={(e) => setCredEmail(e.target.value)}
+                          placeholder="নতুন ইমেইল ঠিকানা"
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none"
                         />
                         <input
                           type="text"
-                          value={replyDraft}
-                          onChange={(e) => setReplyDraft(e.target.value)}
+                          value={credNewPassword}
+                          disabled={credResetToDefault}
+                          onChange={(e) => setCredNewPassword(e.target.value)}
                           placeholder={
-                            media.hasPendingMedia
-                              ? 'ক্যাপশন লিখুন (ঐচ্ছিক)...'
-                              : 'এখানে উত্তর লিখুন (ভিজিটর সাথে সাথেই পাবেন)...'
+                            credResetToDefault
+                              ? 'ডিফল্ট ১২৩৪ সেট হবে'
+                              : 'নতুন পাসওয়ার্ড (ঐচ্ছিক, কমপক্ষে ৪ অক্ষর)'
                           }
-                          maxLength={1500}
-                          className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:border-emerald-600 focus:outline-none disabled:bg-slate-100"
                         />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={credResetToDefault}
+                              onChange={(e) => setCredResetToDefault(e.target.checked)}
+                              className="accent-emerald-700"
+                            />
+                            <span>পাসওয়ার্ড ডিফল্ট (১২৩৪) করুন</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={credSendEmail}
+                              onChange={(e) => setCredSendEmail(e.target.checked)}
+                              className="accent-emerald-700"
+                            />
+                            <span>ইমেইলেও জানিয়ে দিন</span>
+                          </label>
+                        </div>
                         <button
                           type="submit"
-                          disabled={
-                            (!replyDraft.trim() && !media.hasPendingMedia) ||
-                            sendingReply ||
-                            media.recording ||
-                            media.processingImage
-                          }
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                          disabled={credSaving}
+                          className="px-3.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                         >
-                          <Send className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">পাঠান</span>
+                          {credSaving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
                         </button>
-                      </form>
-                    </div>
+                      </div>
+
+                      {credSavedReply ? (
+                        <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-emerald-800 font-medium">
+                            তথ্য সেভ হয়েছে! নিচের বাটনে ক্লিক করে চ্যাটে উত্তর বসাতে পারেন।
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setReplyDraft(credSavedReply)}
+                            className="px-3 py-1 rounded-md bg-blue-700 text-white text-[11px] font-semibold hover:bg-blue-800 cursor-pointer"
+                          >
+                            চ্যাটে উত্তর বসাও
+                          </button>
+                        </div>
+                      ) : null}
+                    </form>
                   ) : null}
                 </div>
-              );
-            })
+              ) : null}
+
+              {/* Message Feed */}
+              <div
+                ref={messagesContainerRef}
+                className="flex-1 overflow-y-auto p-4 space-y-2.5 min-h-[260px]"
+              >
+                {loadingMessages && messages.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-8">বার্তা লোড হচ্ছে...</p>
+                ) : messages.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-8">কোনো বার্তা নেই</p>
+                ) : (
+                  messages.map((msg) => {
+                    const isStaffSide = msg.sender === 'admin' || msg.sender === 'facebook';
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex flex-col ${isStaffSide ? 'items-end' : 'items-start'}`}
+                      >
+                        <div
+                          className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3.5 py-2 text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                            msg.sender === 'admin'
+                              ? 'bg-blue-700 text-white rounded-br-sm'
+                              : msg.sender === 'facebook'
+                                ? 'bg-indigo-700 text-white rounded-br-sm'
+                                : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
+                          }`}
+                        >
+                          <p
+                            className={`text-[10px] font-bold mb-0.5 ${
+                              isStaffSide ? 'text-blue-100' : 'text-blue-700'
+                            }`}
+                          >
+                            {msg.senderName ||
+                              (msg.sender === 'facebook'
+                                ? 'ফেসবুক পেজ'
+                                : msg.sender === 'admin'
+                                  ? 'এডমিন'
+                                  : activeThread.visitorName)}
+                            {msg.sender === 'facebook' ? ' (ফেসবুক থেকে উত্তর)' : ''}
+                          </p>
+                          <LiveChatMessageContent
+                            msg={msg}
+                            isSelfSide={isStaffSide}
+                            onPreviewImage={setLightboxImage}
+                          />
+                        </div>
+                        <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
+                          {formatShortTimeBn(msg.createdAt)}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <LiveChatPendingMediaBar
+                pendingImage={media.pendingImage}
+                pendingAudio={media.pendingAudio}
+                processingImage={media.processingImage}
+                recording={media.recording}
+                recordSeconds={media.recordSeconds}
+                onClear={media.clearPendingMedia}
+                onStopRecording={media.stopRecording}
+                onCancelRecording={media.cancelRecording}
+              />
+
+              {/* Reply Composer */}
+              <form
+                onSubmit={handleSendReply}
+                className="p-3 border-t border-slate-200 bg-white flex items-center gap-2 shrink-0"
+              >
+                <LiveChatMediaButtons
+                  fileInputRef={media.fileInputRef}
+                  recording={media.recording}
+                  disabled={sendingReply || media.processingImage}
+                  onOpenImagePicker={media.openImagePicker}
+                  onFileChange={media.handleImageFileChange}
+                  onStartRecording={() => void media.startRecording()}
+                  onStopRecording={media.stopRecording}
+                />
+                <input
+                  type="text"
+                  value={replyDraft}
+                  onChange={(e) => setReplyDraft(e.target.value)}
+                  placeholder={
+                    media.hasPendingMedia
+                      ? 'ক্যাপশন লিখুন (ঐচ্ছিক)...'
+                      : 'এখানে উত্তর লিখুন (সদস্য সাথে সাথেই পাবেন)...'
+                  }
+                  maxLength={1500}
+                  className="flex-1 min-w-0 px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    (!replyDraft.trim() && !media.hasPendingMedia) ||
+                    sendingReply ||
+                    media.recording ||
+                    media.processingImage
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                  <span className="hidden sm:inline">পাঠান</span>
+                </button>
+              </form>
+            </>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
+              <div className="w-14 h-14 rounded-full bg-blue-50 text-blue-700 flex items-center justify-center">
+                <MessageCircle className="w-7 h-7" />
+              </div>
+              <h3 className="text-base font-bold text-slate-900">যেকোনো একটি চ্যাট নির্বাচন করুন</h3>
+              <p className="text-xs text-slate-500 max-w-xs leading-relaxed">
+                বাম পাশের ইনবক্স তালিকা থেকে একজন সদস্যের নামে ক্লিক করে তার সাথে কথা বলুন। একসাথে একাধিক চ্যাট মুছতে “সিলেক্ট” বাটন ব্যবহার করুন।
+              </p>
+            </div>
           )}
         </div>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmActionModal
+        open={Boolean(deleteTargetIds && deleteTargetIds.length > 0)}
+        title={
+          deleteTargetIds && deleteTargetIds.length > 1
+            ? `${toBnDigits(deleteTargetIds.length)}টি চ্যাট মুছে ফেলবেন?`
+            : 'এই চ্যাটটি মুছে ফেলবেন?'
+        }
+        message={
+          'এই চ্যাটটি শুধু আপনার ইনবক্স থেকে মুছে যাবে।\n\n• সদস্য বা ওই ডিভাইসে চ্যাটটি আরও ১২ ঘন্টা পর্যন্ত থাকবে।\n• ১২ ঘন্টার মধ্যে সদস্য আবার মেসেজ করলে আগের সব মেসেজসহ তার নাম আবার আপনার ইনবক্সে চলে আসবে।\n• ১২ ঘন্টা পর তার ডিভাইস থেকেও চ্যাটটি অটোমেটিক মুছে যাবে।'
+        }
+        confirmLabel="ইনবক্স থেকে মুছুন"
+        cancelLabel="বাতিল"
+        busyLabel="মুছে ফেলা হচ্ছে..."
+        tone="danger"
+        busy={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deleting) setDeleteTargetIds(null);
+        }}
+      />
+
       <LiveChatImageLightbox imageUrl={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );

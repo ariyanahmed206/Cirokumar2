@@ -30,7 +30,35 @@ const PHOTO_R = 24;
 const PILL_Y = 748;
 const PILL_H = 84;
 const PILL_R = 14;
-const MOTTO_TEXT = 'সিঙ্গেল আছি, থাকবো, পুঁজিবাদী প্রেমের বিরুদ্ধে লড়বো।';
+function formatCommitteeCardFooterLinks(facebookUrl?: string): string {
+  const host =
+    typeof window !== 'undefined' &&
+    window.location.hostname &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1' &&
+    !window.location.hostname.includes('ai.studio') &&
+    !window.location.hostname.includes('run.app')
+      ? window.location.hostname.replace(/^www\./i, '')
+      : 'cirokumarsanghabd.com';
+  let fbPart = 'fb.com/cirokumarsanghabd';
+  const rawFb = (facebookUrl || '').trim();
+  if (rawFb) {
+    try {
+      const normalized = /^https?:\/\//i.test(rawFb) ? rawFb : `https://${rawFb}`;
+      const u = new URL(normalized);
+      const path = u.pathname.replace(/\/+$/, '');
+      if (path && path !== '/') {
+        fbPart = `fb.com${path}`;
+      }
+    } catch {
+      const cleaned = rawFb
+        .replace(/^https?:\/\/(www\.|m\.)?(facebook|fb)\.com/i, '')
+        .replace(/^\/+/, '');
+      if (cleaned) fbPart = `fb.com/${cleaned}`;
+    }
+  }
+  return `${host}   •   ${fbPart}`;
+}
 
 interface FramingState {
   cx: number;
@@ -55,6 +83,7 @@ interface BulkCommitteePhotocardModalProps {
   committee: Committee;
   membersById: Map<string, Member>;
   logoUrl?: string;
+  facebookUrl?: string;
   onClose: () => void;
   onDoneToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -106,6 +135,7 @@ function renderCommitteeCardToCanvas(
   memberName: string,
   role: string,
   framing: FramingState,
+  facebookUrl?: string,
 ) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -283,16 +313,22 @@ function renderCommitteeCardToCanvas(
   ctx.fillText(roleLineText, CARD_SIZE / 2, 880);
   ctx.restore();
 
-  // 6. Motto
+  // 6. Website & Facebook Page Links (replaces bottom slogan on committee photocards)
+  const footerLinks = formatCommitteeCardFooterLinks(facebookUrl);
+  let footerFontSize = 20;
   ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+  while (footerFontSize > 14) {
+    ctx.font = `600 ${footerFontSize}px "Inter", "Segoe UI", Arial, sans-serif`;
+    if (ctx.measureText(footerLinks).width <= 880) break;
+    footerFontSize -= 1;
+  }
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
   ctx.shadowBlur = 5;
   ctx.shadowOffsetY = 1;
   ctx.fillStyle = '#E2E8F0';
-  ctx.font = `400 22px ${fontStack}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 932);
+  ctx.fillText(footerLinks, CARD_SIZE / 2, 932);
   ctx.restore();
 
   ctx.restore();
@@ -302,14 +338,15 @@ export function BulkCommitteePhotocardModal({
   committee,
   membersById,
   logoUrl,
+  facebookUrl,
   onClose,
   onDoneToast,
 }: BulkCommitteePhotocardModalProps) {
   const entries = useMemo<BulkCardEntry[]>(() => {
     return committee.assignments.map((a) => {
       const mem = a.isExternal ? undefined : membersById.get(a.memberId);
-      const displayName = mem?.name || a.name || 'নাম নেই';
-      const displayPhoto = mem?.photoUrl || a.photoUrl;
+      const displayName = a.name?.trim() || mem?.name || 'নাম নেই';
+      const displayPhoto = a.photoUrl || mem?.photoUrl;
       const memberObj: Member = mem || {
         id: a.memberId,
         memberNo: a.isExternal ? 'তালিকার বাইরে' : 'স্থায়ী সদস্য',
@@ -450,6 +487,7 @@ export function BulkCommitteePhotocardModal({
       currentEntry.name,
       currentEntry.role,
       currentFraming,
+      facebookUrl,
     );
   }, [
     templateImg,
@@ -459,6 +497,7 @@ export function BulkCommitteePhotocardModal({
     committee.name,
     currentEntry,
     currentFraming,
+    facebookUrl,
   ]);
 
   useEffect(() => {
@@ -550,6 +589,7 @@ export function BulkCommitteePhotocardModal({
           entry.name,
           entry.role,
           framing,
+          facebookUrl,
         );
         const blob = await new Promise<Blob | null>((resolve) =>
           offscreen.toBlob((b) => resolve(b), 'image/png'),

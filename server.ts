@@ -1212,6 +1212,14 @@ function mapMemberRow(
 let cachedMaxMemberNo = 0;
 
 async function computeNextMemberNo(client: SupabaseClient): Promise<string> {
+  if (d1FailoverController) {
+    const reserved = await d1FailoverController.reserveNextMemberNo(cachedMaxMemberNo || 100);
+    if (reserved) {
+      const m = reserved.match(/(\d+)/);
+      if (m) cachedMaxMemberNo = Math.max(cachedMaxMemberNo, Number(m[1]));
+      return reserved;
+    }
+  }
   // Fast path: check single indexed row for the next sequential number before doing a full scan
   if (cachedMaxMemberNo >= 100) {
     const candidate = `CKS-${cachedMaxMemberNo + 1}`;
@@ -1321,12 +1329,12 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 60_000 : 120_000;
-const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
-const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
-const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
-const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
-const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 180_000 : 300_000;
+const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 1_800_000 : 3_600_000;
+const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 3_600_000 : 5_400_000;
+const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 300_000 : 600_000;
+const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 1_800_000 : 3_600_000;
 const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
 const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
 const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
@@ -1648,6 +1656,7 @@ function clearLocalRamCachesOnly(keepMedia = false) {
   storedGroupsInFlight = null;
   groupMsgRowsCache = null;
   groupMsgRowsInFlight = null;
+  chatMemberSummaryCache.clear();
   if (!keepMedia) {
     binaryMediaCache.clear();
     binaryCacheBytes = 0;
@@ -2247,6 +2256,8 @@ interface LiveChatThreadMeta {
   memberNo?: string;
   memberName?: string;
   visitorMemberNo?: string;
+  adminDeletedAt?: string;
+  visitorExpiresAt?: string;
 }
 
 interface StoredDmThreadState {
@@ -3210,14 +3221,14 @@ app.get('/api/bootstrap', async (req, res) => {
     return;
   }
   if (!result.isStaff && !result.hasAuthAttempt) {
-    // Public bootstrap response: Edge CDN caches 90s with 20m SWR to drastically reduce D1 row reads
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=90, stale-while-revalidate=1200');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=90, stale-while-revalidate=1200');
+    // Public bootstrap response: Edge CDN caches 3m with 1h SWR to drastically reduce D1 row reads and speed up loads
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=3600');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=3600');
     sendCompressedJson(
       req,
       res,
       result.payload,
-      'public, max-age=0, s-maxage=90, stale-while-revalidate=1200',
+      'public, max-age=0, s-maxage=180, stale-while-revalidate=3600',
       result.cacheEntry,
       'Accept-Encoding',
     );
@@ -4267,13 +4278,13 @@ app.get('/api/media-manifest', async (req, res) => {
   }
 
   if (!isStaff && !hasAuthAttempt) {
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
     sendCompressedJson(
       req,
       res,
       { ...entry.publicManifest, syncRev, mediaRev: currentMediaRev },
-      'public, max-age=0, s-maxage=60, stale-while-revalidate=600',
+      'public, max-age=0, s-maxage=300, stale-while-revalidate=3600',
       undefined,
       'Accept-Encoding',
     );
@@ -6248,10 +6259,46 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     return;
   }
   const existsIdx = current.findIndex((a: any) => a.memberId === memberId);
+  const existingEntry = existsIdx >= 0 ? current[existsIdx] : null;
+  const hasNameField = Object.prototype.hasOwnProperty.call(req.body || {}, 'name');
+  const nextNameRaw = hasNameField ? cleanText(req.body?.name, 160) : existingEntry?.name || '';
+  const nextName = nextNameRaw ? nextNameRaw : undefined;
+
+  const removePhoto = Boolean(req.body?.removePhoto);
+  const hasPhotoField = Object.prototype.hasOwnProperty.call(req.body || {}, 'photoUrl');
+  const nextPhotoUrl = removePhoto
+    ? null
+    : hasPhotoField
+      ? req.body?.photoUrl
+        ? await normalizeUploadedImageForStorage(
+            resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl),
+            { maxDim: 960, quality: 76, maxBytes: STORAGE_IMAGE_TARGET_BYTES },
+          )
+        : null
+      : existingEntry?.photoUrl || null;
+
+  if (!removePhoto && hasPhotoField && req.body?.photoUrl && !nextPhotoUrl) {
+    res.status(400).json({ error: 'অবৈধ ছবি ফরম্যাট — অনুগ্রহ করে বৈধ ছবি আপলোড করুন' });
+    return;
+  }
+
+  const lockedAt =
+    typeof existingEntry?.lockedAt === 'string' && existingEntry.lockedAt.trim()
+      ? existingEntry.lockedAt.trim()
+      : undefined;
+
+  const entryRecord: Record<string, any> = {
+    memberId,
+    role,
+    ...(nextName ? { name: nextName } : {}),
+    ...(nextPhotoUrl ? { photoUrl: nextPhotoUrl } : {}),
+    ...(lockedAt ? { lockedAt } : {}),
+  };
+
   const next =
     existsIdx >= 0
-      ? current.map((a: any, i: number) => (i === existsIdx ? { memberId, role } : a))
-      : [...current, { memberId, role }];
+      ? current.map((a: any, i: number) => (i === existsIdx ? entryRecord : a))
+      : [...current, entryRecord];
   const { error } = await supabase!
     .from('committees')
     .update({ assignments: next })
@@ -6259,6 +6306,16 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
   if (error) {
     res.status(500).json({ error: 'সদস্য যুক্ত করা যায়নি' });
     return;
+  }
+
+  if (hasPhotoField || removePhoto) {
+    const cacheKey = `comm-member:${committeeId}:${memberId}`;
+    if (nextPhotoUrl) {
+      parseAndCacheRawMedia(cacheKey, nextPhotoUrl);
+    } else {
+      binaryMediaCache.delete(cacheKey);
+    }
+    void updateThumbBundleForExtMember(committeeId, memberId, nextPhotoUrl);
   }
 
   const clientBefore = mapCommitteeAssignmentsForClient(committeeId, current);
@@ -6270,7 +6327,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     entityId: committeeId,
     summary:
       existsIdx >= 0
-        ? `'${com.name}' কমিটিতে সদস্যের পদ '${role}'-এ পরিবর্তন করেছেন`
+        ? `'${com.name}' কমিটিতে সদস্যের তথ্য/পদ (${role}) আপডেট করেছেন`
         : `'${com.name}' কমিটিতে সদস্য (${role}) যুক্ত করেছেন`,
     beforeData: { committeeId, assignments: clientBefore },
     afterData: { committeeId, assignments: clientNext },
@@ -10662,6 +10719,16 @@ interface ChatThreadPublicExtra {
   memberNo?: string;
   memberName?: string;
   memberPhotoUrl?: string;
+  expiresAt?: string;
+}
+
+const CHAT_ADMIN_DELETE_TTL_MS = 12 * 60 * 60 * 1000;
+let lastChatExpirySweepAt = 0;
+
+function isChatMetaExpired(meta: LiveChatThreadMeta | undefined, nowMs = Date.now()): boolean {
+  if (!meta?.visitorExpiresAt) return false;
+  const ts = new Date(meta.visitorExpiresAt).getTime();
+  return Number.isFinite(ts) && ts <= nowMs;
 }
 
 function toPublicChatThread(t: StoredChatThread, extra?: ChatThreadPublicExtra) {
@@ -10681,10 +10748,14 @@ function toPublicChatThread(t: StoredChatThread, extra?: ChatThreadPublicExtra) 
     lastSender: t.lastSender,
     unreadByAdmin: t.unreadByAdmin,
     unreadByVisitor: t.unreadByVisitor,
+    expiresAt: extra?.expiresAt,
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
   };
 }
+
+const CHAT_MEMBER_SUMMARY_TTL_MS = 10 * 60_000;
+const chatMemberSummaryCache = new Map<string, { row: Record<string, any> | null; ts: number }>();
 
 async function resolveAdminChatThreadMetaMap(
   threads: StoredChatThread[],
@@ -10699,14 +10770,34 @@ async function resolveAdminChatThreadMetaMap(
     ),
   );
 
+  const nowMs = Date.now();
   const memberById = new Map<string, Record<string, any>>();
-  if (supabase && memberIds.length > 0) {
+  const missingIds: string[] = [];
+  for (const id of memberIds) {
+    const cached = chatMemberSummaryCache.get(id);
+    if (cached && nowMs - cached.ts < CHAT_MEMBER_SUMMARY_TTL_MS) {
+      if (cached.row) memberById.set(id, cached.row);
+    } else {
+      missingIds.push(id);
+    }
+  }
+  if (supabase && missingIds.length > 0) {
     const { data } = await supabase
       .from('members')
       .select('id, name, member_no, photo_url')
-      .in('id', memberIds);
+      .in('id', missingIds);
+    const foundIds = new Set<string>();
     for (const row of data || []) {
-      memberById.set(String((row as any).id), row as Record<string, any>);
+      const id = String((row as any).id);
+      foundIds.add(id);
+      const rec = row as Record<string, any>;
+      memberById.set(id, rec);
+      chatMemberSummaryCache.set(id, { row: rec, ts: nowMs });
+    }
+    for (const id of missingIds) {
+      if (!foundIds.has(id)) {
+        chatMemberSummaryCache.set(id, { row: null, ts: nowMs });
+      }
     }
   }
 
@@ -10778,24 +10869,46 @@ function mapChatThreadFallback(r: any): StoredChatThread | null {
   };
 }
 
-async function chatListThreads(limit = 200): Promise<StoredChatThread[]> {
+const CHAT_THREADS_CACHE_TTL_MS = 20_000;
+let chatThreadsCache: { threads: StoredChatThread[]; limit: number; ts: number } | null = null;
+let cachedMaxChatShortCode = 0;
+
+function invalidateChatThreadsCache(): void {
+  chatThreadsCache = null;
+}
+
+async function chatListThreads(limit = 150): Promise<StoredChatThread[]> {
   if (!supabase) return [];
+  const now = Date.now();
+  if (
+    chatThreadsCache &&
+    chatThreadsCache.limit >= limit &&
+    now - chatThreadsCache.ts < CHAT_THREADS_CACHE_TTL_MS
+  ) {
+    return chatThreadsCache.threads.slice(0, limit);
+  }
   const { data, error } = await supabase
     .from('live_chat_threads')
     .select('*')
     .order('updated_at', { ascending: false })
     .limit(limit);
-  if (!error) return (data || []).map(mapChatThreadRow);
+  if (!error) {
+    const mapped = (data || []).map(mapChatThreadRow);
+    chatThreadsCache = { threads: mapped, limit, ts: now };
+    return mapped;
+  }
   if (isMissingSchemaError(error)) {
     const { data: fbRows } = await supabase
       .from('moderator_activities')
       .select('id, entity_id, after_data, created_at')
       .eq('entity_type', 'live_chat_thread')
       .limit(limit);
-    return (fbRows || [])
+    const mapped = (fbRows || [])
       .map(mapChatThreadFallback)
       .filter((x): x is StoredChatThread => x !== null)
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    chatThreadsCache = { threads: mapped, limit, ts: now };
+    return mapped;
   }
   return [];
 }
@@ -10869,17 +10982,32 @@ async function chatFindMessengerThreadByPsid(psid: string): Promise<StoredChatTh
 }
 
 async function chatComputeNextShortCode(): Promise<string> {
+  // Fast path: check single indexed row for the next sequential chat code instead of scanning 500 threads
+  if (supabase && cachedMaxChatShortCode >= 100) {
+    const candidate = String(cachedMaxChatShortCode + 1);
+    const { data: existing, error } = await supabase
+      .from('live_chat_threads')
+      .select('id')
+      .eq('short_code', candidate)
+      .limit(1);
+    if (!error && (!existing || existing.length === 0)) {
+      cachedMaxChatShortCode += 1;
+      return candidate;
+    }
+  }
   const threads = await chatListThreads(500);
   let max = 100;
   for (const t of threads) {
     const n = Number(t.shortCode);
     if (Number.isFinite(n) && n > max) max = n;
   }
-  return String(max + 1);
+  cachedMaxChatShortCode = max + 1;
+  return String(cachedMaxChatShortCode);
 }
 
 async function chatSaveThread(thread: StoredChatThread): Promise<boolean> {
   if (!supabase) return false;
+  invalidateChatThreadsCache();
   const primaryRow = {
     id: thread.id,
     short_code: thread.shortCode,
@@ -11103,6 +11231,7 @@ async function chatFindMessageByFbMid(fbMid: string): Promise<StoredChatMessage 
 
 async function chatDeleteThread(threadId: string): Promise<boolean> {
   if (!supabase || !threadId) return false;
+  invalidateChatThreadsCache();
   const { error } = await supabase.from('live_chat_threads').delete().eq('id', threadId);
   if (!error) {
     await Promise.all([
@@ -11131,24 +11260,101 @@ async function chatDeleteThread(threadId: string): Promise<boolean> {
   return false;
 }
 
+async function chatPurgeThreadWithMeta(threadId: string, existingExtras?: StoredSiteExtras): Promise<void> {
+  await chatDeleteThread(threadId);
+  const extras = existingExtras || (await loadSiteExtras());
+  if (extras.liveChatThreadMeta?.[threadId]) {
+    const nextMeta = { ...extras.liveChatThreadMeta };
+    delete nextMeta[threadId];
+    await saveSiteExtras({ liveChatThreadMeta: nextMeta });
+  }
+}
+
+async function chatSweepExpiredThreads(force = false): Promise<StoredSiteExtras> {
+  const extras = await loadSiteExtras();
+  const nowMs = Date.now();
+  if (!force && nowMs - lastChatExpirySweepAt < 5 * 60_000) {
+    return extras;
+  }
+  lastChatExpirySweepAt = nowMs;
+  const metaMap = extras.liveChatThreadMeta || {};
+  const expiredIds = Object.keys(metaMap).filter((id) => isChatMetaExpired(metaMap[id], nowMs));
+  if (expiredIds.length === 0) return extras;
+
+  const nextMeta = { ...metaMap };
+  for (const id of expiredIds) {
+    await chatDeleteThread(id);
+    delete nextMeta[id];
+  }
+  await saveSiteExtras({ liveChatThreadMeta: nextMeta });
+  return { ...extras, liveChatThreadMeta: nextMeta };
+}
+
+async function chatSoftDeleteThreadsForAdmin(rawIds: string[]): Promise<{
+  deletedIds: string[];
+  expiresAt: string;
+}> {
+  const uniqueIds = Array.from(
+    new Set(rawIds.map((x) => cleanText(x, 80)).filter(Boolean)),
+  ).slice(0, 200);
+  const nowMs = Date.now();
+  const deletedAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + CHAT_ADMIN_DELETE_TTL_MS).toISOString();
+  if (uniqueIds.length === 0) return { deletedIds: [], expiresAt };
+
+  const extras = await loadSiteExtras();
+  const nextMeta: Record<string, LiveChatThreadMeta> = { ...(extras.liveChatThreadMeta || {}) };
+  const deletedIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    const thread = await chatFindThreadById(id);
+    if (!thread) continue;
+    nextMeta[id] = {
+      ...(nextMeta[id] || {}),
+      adminDeletedAt: deletedAt,
+      visitorExpiresAt: expiresAt,
+    };
+    if (thread.unreadByAdmin > 0) {
+      thread.unreadByAdmin = 0;
+      await chatSaveThread(thread);
+    }
+    deletedIds.push(id);
+  }
+
+  if (deletedIds.length > 0) {
+    await saveSiteExtras({ liveChatThreadMeta: nextMeta });
+  }
+  return { deletedIds, expiresAt };
+}
+
+const FB_BRIDGE_CACHE_TTL_MS = IS_SERVERLESS ? 300_000 : 600_000;
+let fbBridgeConfigCache: { data: StoredFbConfig; ts: number } | null = null;
+
 async function getFbBridgeConfig(): Promise<StoredFbConfig> {
   if (!supabase) return {};
+  const now = Date.now();
+  if (fbBridgeConfigCache && now - fbBridgeConfigCache.ts < FB_BRIDGE_CACHE_TTL_MS) {
+    return fbBridgeConfigCache.data;
+  }
   const { data, error } = await supabase
     .from('live_chat_fb_config')
     .select('*')
     .eq('id', 1)
     .maybeSingle();
   if (!error) {
-    if (!data) return {};
-    return {
-      adminPsid: data.admin_psid ? String(data.admin_psid) : undefined,
-      pageName: data.page_name ? String(data.page_name) : undefined,
-      linkCode: data.link_code ? String(data.link_code) : undefined,
-      linkCodeExpiresAt: data.link_code_expires_at ? String(data.link_code_expires_at) : undefined,
-      lastWebhookAt: data.last_webhook_at ? String(data.last_webhook_at) : undefined,
-      lastForwardedAt: data.last_forwarded_at ? String(data.last_forwarded_at) : undefined,
-      lastError: data.last_error ? String(data.last_error) : undefined,
-    };
+    const out: StoredFbConfig = data
+      ? {
+          adminPsid: data.admin_psid ? String(data.admin_psid) : undefined,
+          pageName: data.page_name ? String(data.page_name) : undefined,
+          linkCode: data.link_code ? String(data.link_code) : undefined,
+          linkCodeExpiresAt: data.link_code_expires_at ? String(data.link_code_expires_at) : undefined,
+          lastWebhookAt: data.last_webhook_at ? String(data.last_webhook_at) : undefined,
+          lastForwardedAt: data.last_forwarded_at ? String(data.last_forwarded_at) : undefined,
+          lastError: data.last_error ? String(data.last_error) : undefined,
+        }
+      : {};
+    fbBridgeConfigCache = { data: out, ts: now };
+    return out;
   }
   if (isMissingSchemaError(error)) {
     const { data: fbRow } = await supabase
@@ -11157,14 +11363,17 @@ async function getFbBridgeConfig(): Promise<StoredFbConfig> {
       .eq('id', 'sys_live_chat_fb_v1')
       .maybeSingle();
     const d = fbRow?.after_data as StoredFbConfig | undefined;
-    return d && typeof d === 'object' ? d : {};
+    const out = d && typeof d === 'object' ? d : {};
+    fbBridgeConfigCache = { data: out, ts: now };
+    return out;
   }
-  return {};
+  return fbBridgeConfigCache?.data || {};
 }
 
 async function saveFbBridgeConfig(patch: Partial<StoredFbConfig>): Promise<StoredFbConfig> {
   const current = await getFbBridgeConfig();
   const next: StoredFbConfig = { ...current, ...patch };
+  fbBridgeConfigCache = { data: next, ts: Date.now() };
   if (!supabase) return next;
   const { error } = await supabase.from('live_chat_fb_config').upsert({
     id: 1,
@@ -11313,28 +11522,33 @@ async function sendFacebookMessengerText(
 // Visitor Chat Session Restore (survives tab close & browser restart via localStorage token)
 app.get('/api/chat/session', requireSupabase, async (req, res) => {
   const token = cleanText(req.query.token, 80);
-  const [cfg, memberSession] = await Promise.all([
-    getFbBridgeConfig(),
-    resolveMemberSessionWithMeta(req),
-  ]);
+  const knownUpdatedAt = cleanText(req.query.knownUpdatedAt, 60);
+  const cfg = await getFbBridgeConfig();
   const fbConnected = Boolean(FB_PAGE_ACCESS_TOKEN && getEffectiveAdminPsid(cfg));
   if (!isValidVisitorToken(token)) {
     res.json({ hasThread: false, thread: null, messages: [], fbConnected });
     return;
   }
-  const thread = await chatFindThreadByTokenHash(hashVisitorToken(token));
+  const [memberSession, thread, extras] = await Promise.all([
+    resolveMemberSessionWithMeta(req),
+    chatFindThreadByTokenHash(hashVisitorToken(token)),
+    loadSiteExtras(),
+  ]);
   if (!thread) {
     res.json({ hasThread: false, thread: null, messages: [], fbConnected });
     return;
   }
-  const extras = await loadSiteExtras();
   const threadMeta = extras.liveChatThreadMeta?.[thread.id];
+  if (isChatMetaExpired(threadMeta)) {
+    await chatPurgeThreadWithMeta(thread.id, extras);
+    res.json({ hasThread: false, thread: null, messages: [], fbConnected, expired: true });
+    return;
+  }
   const authMemberId = memberSession ? String(memberSession.memberRow.id) : null;
   if (threadMeta?.memberId && authMemberId !== threadMeta.memberId) {
     res.json({ hasThread: false, thread: null, messages: [], fbConnected });
     return;
   }
-  const messages = await chatListMessages(thread.id);
   const publicExtra: ChatThreadPublicExtra | undefined =
     threadMeta?.memberId && authMemberId === threadMeta.memberId && memberSession
       ? {
@@ -11347,11 +11561,27 @@ app.get('/api/chat/session', requireSupabase, async (req, res) => {
                 `/api/media/member/${encodeURIComponent(authMemberId)}`,
               )
             : undefined,
+          expiresAt: threadMeta?.visitorExpiresAt,
         }
-      : threadMeta?.visitorMemberNo
-        ? { visitorMemberNo: threadMeta.visitorMemberNo }
+      : threadMeta?.visitorMemberNo || threadMeta?.visitorExpiresAt
+        ? {
+            visitorMemberNo: threadMeta?.visitorMemberNo,
+            expiresAt: threadMeta?.visitorExpiresAt,
+          }
         : undefined;
 
+  // Fast path: 0 message rows read if client already has the latest thread snapshot
+  if (knownUpdatedAt && thread.updatedAt === knownUpdatedAt && thread.unreadByVisitor === 0) {
+    res.json({
+      hasThread: true,
+      unchanged: true,
+      thread: toPublicChatThread(thread, publicExtra),
+      fbConnected,
+    });
+    return;
+  }
+
+  const messages = await chatListMessages(thread.id);
   res.json({
     hasThread: true,
     thread: toPublicChatThread(thread, publicExtra),
@@ -11403,11 +11633,19 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
   let visitorToken = isValidVisitorToken(rawToken) ? rawToken : '';
   let thread = visitorToken ? await chatFindThreadByTokenHash(hashVisitorToken(visitorToken)) : null;
 
-  // Never mix threads across a different member or between a logged-in member thread and a guest
+  // Never mix threads across a different member or between a logged-in member thread and a guest;
+  // also purge threads whose 12-hour post-delete window already expired.
+  let wasRestoredFromAdminDelete = false;
   if (thread) {
     const existingMeta = extras.liveChatThreadMeta?.[thread.id];
-    if (existingMeta?.memberId && existingMeta.memberId !== authMemberId) {
+    if (isChatMetaExpired(existingMeta)) {
+      await chatPurgeThreadWithMeta(thread.id, extras);
       thread = null;
+    } else if (existingMeta?.memberId && existingMeta.memberId !== authMemberId) {
+      thread = null;
+    } else if (existingMeta?.adminDeletedAt || existingMeta?.visitorExpiresAt) {
+      // User replied within 12 hours: restore thread into Admin Inbox with full history!
+      wasRestoredFromAdminDelete = true;
     }
   }
 
@@ -11474,20 +11712,25 @@ app.post('/api/chat/messages', requireSupabase, rateLimit('live-chat-msg', 25, 6
       memberId: authMemberId,
       memberNo: authMemberNo,
       memberName: authMemberName,
+      visitorMemberNo: prevThreadMeta.visitorMemberNo,
     };
-  } else if (incomingMemberNo || prevThreadMeta.visitorMemberNo) {
+  } else if (incomingMemberNo || prevThreadMeta.visitorMemberNo || wasRestoredFromAdminDelete) {
     updatedThreadMeta = {
       ...prevThreadMeta,
       visitorMemberNo: incomingMemberNo || prevThreadMeta.visitorMemberNo,
     };
   }
   if (updatedThreadMeta) {
-    await saveSiteExtras({
-      liveChatThreadMeta: {
-        ...(extras.liveChatThreadMeta || {}),
-        [thread.id]: updatedThreadMeta,
-      },
-    });
+    // Ensure soft-delete markers are cleared whenever the thread is active again
+    delete updatedThreadMeta.adminDeletedAt;
+    delete updatedThreadMeta.visitorExpiresAt;
+    const latestMetaMap = { ...(extras.liveChatThreadMeta || {}) };
+    if (Object.keys(updatedThreadMeta).length > 0) {
+      latestMetaMap[thread.id] = updatedThreadMeta;
+    } else {
+      delete latestMetaMap[thread.id];
+    }
+    await saveSiteExtras({ liveChatThreadMeta: latestMetaMap });
   }
 
   const msg: StoredChatMessage = {
@@ -11831,6 +12074,25 @@ app.post('/api/facebook/webhook', async (req: any, res) => {
       // 2C: Direct Messenger user messaging the Facebook Page
       if (senderId) {
         let mThread = await chatFindMessengerThreadByPsid(senderId);
+        const extras = await loadSiteExtras();
+        if (mThread) {
+          const mMeta = extras.liveChatThreadMeta?.[mThread.id];
+          if (isChatMetaExpired(mMeta)) {
+            await chatPurgeThreadWithMeta(mThread.id, extras);
+            mThread = null;
+          } else if (mMeta?.adminDeletedAt || mMeta?.visitorExpiresAt) {
+            const nextMeta = { ...(extras.liveChatThreadMeta || {}) };
+            const cleaned: LiveChatThreadMeta = { ...mMeta };
+            delete cleaned.adminDeletedAt;
+            delete cleaned.visitorExpiresAt;
+            if (Object.keys(cleaned).length > 0) {
+              nextMeta[mThread.id] = cleaned;
+            } else {
+              delete nextMeta[mThread.id];
+            }
+            await saveSiteExtras({ liveChatThreadMeta: nextMeta });
+          }
+        }
         const ts = new Date().toISOString();
         if (!mThread) {
           const fbName = (await fetchFacebookUserName(senderId)) || 'Messenger ব্যবহারকারী';
@@ -11877,7 +12139,15 @@ app.post('/api/facebook/webhook', async (req: any, res) => {
 
 // Admin & Moderator Live Chat Inbox APIs
 app.get('/api/admin/chat/threads', requireSupabase, requireStaff, async (req, res) => {
-  let [threads, cfg] = await Promise.all([chatListThreads(200), getFbBridgeConfig()]);
+  const extras = await chatSweepExpiredThreads(false);
+  let [allThreads, cfg] = await Promise.all([chatListThreads(150), getFbBridgeConfig()]);
+  const metaMap = extras.liveChatThreadMeta || {};
+  // Hide threads deleted from admin's inbox (they stay alive on member's device for 12h
+  // and reappear automatically if the member replies within that window).
+  const threads = allThreads.filter((t) => {
+    const m = metaMap[t.id];
+    return !m?.adminDeletedAt && !isChatMetaExpired(m);
+  });
   if (FB_PAGE_ACCESS_TOKEN && !cfg.pageName) {
     const fetchedPageName = await fetchFacebookPageProfileName();
     if (fetchedPageName) {
@@ -11893,9 +12163,23 @@ app.get('/api/admin/chat/threads', requireSupabase, requireStaff, async (req, re
 
 app.get('/api/admin/chat/threads/:id/messages', requireSupabase, requireStaff, async (req, res) => {
   const id = cleanText(req.params.id, 80);
-  const thread = await chatFindThreadById(id);
+  const knownUpdatedAt = cleanText(req.query.knownUpdatedAt, 60);
+  const [thread, extras] = await Promise.all([chatFindThreadById(id), loadSiteExtras()]);
   if (!thread) {
     res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
+    return;
+  }
+  if (isChatMetaExpired(extras.liveChatThreadMeta?.[id])) {
+    await chatPurgeThreadWithMeta(id, extras);
+    res.status(404).json({ error: 'চ্যাট কথোপকথনটির মেয়াদ শেষ হয়েছে' });
+    return;
+  }
+  if (knownUpdatedAt && thread.updatedAt === knownUpdatedAt && thread.unreadByAdmin === 0) {
+    const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
+    res.json({
+      unchanged: true,
+      thread: toPublicChatThread(thread, metaByThread[thread.id]),
+    });
     return;
   }
   if (thread.unreadByAdmin > 0) {
@@ -12023,20 +12307,29 @@ app.put('/api/admin/chat/threads/:id/status', requireSupabase, requireStaff, asy
   res.json({ ok: true, thread: toPublicChatThread(thread, metaByThread[thread.id]) });
 });
 
-app.delete('/api/admin/chat/threads/:id', requireSupabase, requireStaff, async (req, res) => {
-  const id = cleanText(req.params.id, 80);
-  const ok = await chatDeleteThread(id);
-  if (!ok) {
-    res.status(500).json({ error: 'মুছে ফেলা যায়নি' });
+app.post('/api/admin/chat/threads/delete-bulk', requireSupabase, requireStaff, async (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : [];
+  if (rawIds.length === 0) {
+    res.status(400).json({ error: 'কোনো চ্যাট নির্বাচন করা হয়নি' });
     return;
   }
-  const extras = await loadSiteExtras();
-  if (extras.liveChatThreadMeta?.[id]) {
-    const nextMeta = { ...extras.liveChatThreadMeta };
-    delete nextMeta[id];
-    await saveSiteExtras({ liveChatThreadMeta: nextMeta });
+  const result = await chatSoftDeleteThreadsForAdmin(rawIds);
+  res.json({
+    ok: true,
+    deletedIds: result.deletedIds,
+    deletedCount: result.deletedIds.length,
+    expiresAt: result.expiresAt,
+  });
+});
+
+app.delete('/api/admin/chat/threads/:id', requireSupabase, requireStaff, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const result = await chatSoftDeleteThreadsForAdmin([id]);
+  if (result.deletedIds.length === 0) {
+    res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
+    return;
   }
-  res.json({ ok: true });
+  res.json({ ok: true, deletedId: id, expiresAt: result.expiresAt });
 });
 
 app.post('/api/admin/chat/fb-link-code', requireSupabase, requireSuperAdmin, async (req, res) => {
@@ -16801,6 +17094,10 @@ async function startServer() {
             if (!bRes.ok) console.warn('Backup D1 schema/index init warning:', bRes.error || 'unknown error');
           }
           if (process.env.VERCEL) return;
+          const drained = await d1FailoverController.drainOutbox();
+          if (drained.replayed > 0 || drained.remaining > 0) {
+            console.log(`Dual D1 outbox drain — replayed: ${drained.replayed}, remaining: ${drained.remaining}`);
+          }
           const counts = await d1FailoverController.getCounts();
           lastDualMemberCounts = counts;
           console.log(
@@ -16811,20 +17108,9 @@ async function startServer() {
             counts.backupMembers !== null &&
             counts.primaryMembers !== counts.backupMembers
           ) {
-            console.log(
-              `Dual D1 counts differ (${counts.primaryMembers} vs ${counts.backupMembers}); starting safe additive sync (zero deletes)...`,
+            console.warn(
+              `Dual D1 counts differ (${counts.primaryMembers} vs ${counts.backupMembers}); automatic blind merge disabled to protect Member IDs and prevent split-brain resurrection. Use Super Admin sync after reviewing dryRun.`,
             );
-            const syncRes = await runDualD1Sync({ dryRun: false });
-            if (syncRes.ok) {
-              const totalToBackup = syncRes.tables.reduce((acc, t) => acc + t.copiedToBackup, 0);
-              const totalToPrimary = syncRes.tables.reduce((acc, t) => acc + t.copiedToPrimary, 0);
-              console.log(
-                `Dual D1 sync complete (winner=${syncRes.winner}): primary ${syncRes.primaryMembersBefore}->${syncRes.primaryMembersAfter}, backup ${syncRes.backupMembersBefore}->${syncRes.backupMembersAfter}, copiedToBackup=${totalToBackup}, copiedToPrimary=${totalToPrimary}`,
-              );
-              invalidateBootstrapCache();
-            } else {
-              console.warn('Dual D1 startup sync warning:', syncRes.error || 'unknown error');
-            }
           }
         })
         .catch(() => undefined);

@@ -22,7 +22,7 @@
     { "source": "/letter/(.*)", "destination": "/api/index.ts" },
     { "source": "/committee/(.*)", "destination": "/api/index.ts" },
     {
-      "source": "/((?!assets/|src/assets/|fonts/|favicon\\.ico|manifest\\.webmanifest|manifest\\.json|sw\\.js|sw-push\\.js|registerSW\\.js|workbox-.*\\.js|pwa-.*\\.png|apple-touch-icon(?:-precomposed)?\\.png|icon\\.svg).*)",
+      "source": "/((?!assets/|src/assets/|fonts/|downloads/|favicon\\.ico|manifest\\.webmanifest|manifest\\.json|sw\\.js|sw-push\\.js|registerSW\\.js|workbox-.*\\.js|pwa-.*\\.png|apple-touch-icon(?:-precomposed)?\\.png|icon\\.svg).*)",
       "destination": "/index.html"
     }
   ],

@@ -39,11 +39,32 @@ function saveToken(token: string) {
   }
 }
 
+function clearStoredChat(clearTokenToo = false) {
+  try {
+    localStorage.removeItem(CHAT_CACHE_KEY);
+    if (clearTokenToo) {
+      localStorage.removeItem(VISITOR_TOKEN_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function isThreadExpired(t: LiveChatThread | null | undefined): boolean {
+  if (!t?.expiresAt) return false;
+  const ts = new Date(t.expiresAt).getTime();
+  return Number.isFinite(ts) && ts <= Date.now();
+}
+
 function loadCachedChat(): CachedChatState {
   try {
     const raw = localStorage.getItem(CHAT_CACHE_KEY);
     if (!raw) return { thread: null, messages: [] };
     const parsed = JSON.parse(raw) as Partial<CachedChatState>;
+    if (parsed.thread && isThreadExpired(parsed.thread)) {
+      clearStoredChat(true);
+      return { thread: null, messages: [], fbConnected: Boolean(parsed.fbConnected) };
+    }
     return {
       thread: parsed.thread || null,
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
@@ -126,6 +147,13 @@ export function LiveChatWidget() {
 
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const threadUpdatedAtRef = useRef<string>('');
+  const hasMessagesRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    threadUpdatedAtRef.current = thread?.updatedAt || '';
+    hasMessagesRef.current = messages.length > 0;
+  }, [thread?.updatedAt, messages.length]);
 
   const safeFacebookUrl = getSafeExternalUrl(state.settings.facebookUrl);
 
@@ -150,8 +178,15 @@ export function LiveChatWidget() {
     async (activeToken?: string) => {
       if (!isCloudSynced) return;
       const tok = activeToken ?? token;
+      // Do not hit the backend for casual visitors who neither have a chat nor opened the widget
+      if (!tok && !open) return;
       try {
-        const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
+        const params = new URLSearchParams();
+        if (tok) params.set('token', tok);
+        if (tok && hasMessagesRef.current && threadUpdatedAtRef.current && !activeToken) {
+          params.set('knownUpdatedAt', threadUpdatedAtRef.current);
+        }
+        const qs = params.toString() ? `?${params.toString()}` : '';
         const res = await fetch(`/api/chat/session${qs}`, {
           headers: currentMemberAuth ? getMemberAuthHeaders() : undefined,
           credentials: 'include',
@@ -159,6 +194,8 @@ export function LiveChatWidget() {
         if (!res.ok) return;
         const body = (await res.json().catch(() => null)) as {
           hasThread?: boolean;
+          unchanged?: boolean;
+          expired?: boolean;
           thread?: LiveChatThread | null;
           messages?: LiveChatMessage[];
           fbConnected?: boolean;
@@ -166,7 +203,11 @@ export function LiveChatWidget() {
         if (!body) return;
         const nextFbConnected = Boolean(body.fbConnected);
         setFbConnected(nextFbConnected);
-        if (body.hasThread && body.thread) {
+        if (body.hasThread && body.thread && !isThreadExpired(body.thread)) {
+          if (body.unchanged) {
+            setThread(body.thread);
+            return;
+          }
           const nextMsgs = Array.isArray(body.messages) ? body.messages : [];
           setThread(body.thread);
           setMessages(nextMsgs);
@@ -181,7 +222,12 @@ export function LiveChatWidget() {
         } else if (tok && body.hasThread === false) {
           setThread(null);
           setMessages([]);
-          saveCachedChat({ thread: null, messages: [], fbConnected: nextFbConnected });
+          if (body.expired) {
+            setToken('');
+            clearStoredChat(true);
+          } else {
+            saveCachedChat({ thread: null, messages: [], fbConnected: nextFbConnected });
+          }
         }
       } catch {
         // ignore offline polling failure
@@ -190,14 +236,35 @@ export function LiveChatWidget() {
     [isCloudSynced, token, open, markRead, currentMemberAuth, getMemberAuthHeaders],
   );
 
+  // Enforce 12-hour client-side auto-expiry even if device is offline
   useEffect(() => {
+    if (!thread?.expiresAt) return;
+    const msLeft = new Date(thread.expiresAt).getTime() - Date.now();
+    if (msLeft <= 0) {
+      setThread(null);
+      setMessages([]);
+      setToken('');
+      clearStoredChat(true);
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      setThread(null);
+      setMessages([]);
+      setToken('');
+      clearStoredChat(true);
+    }, Math.min(msLeft, 2_147_000_000));
+    return () => window.clearTimeout(timeoutId);
+  }, [thread?.expiresAt]);
+
+  useEffect(() => {
+    if (!open && !token) return;
     void syncSession();
-  }, [syncSession]);
+  }, [open, token, syncSession]);
 
   useEffect(() => {
     if (!isCloudSynced) return;
     if (!open && !token) return;
-    const intervalMs = open ? 15_000 : 180_000;
+    const intervalMs = open ? 25_000 : 300_000;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void syncSession();

@@ -42,6 +42,36 @@ const PILL_H = 84;
 const PILL_R = 14;
 const MOTTO_TEXT = 'সিঙ্গেল আছি, থাকবো, পুঁজিবাদী প্রেমের বিরুদ্ধে লড়বো।';
 
+function formatCommitteeCardFooterLinks(facebookUrl?: string): string {
+  const host =
+    typeof window !== 'undefined' &&
+    window.location.hostname &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1' &&
+    !window.location.hostname.includes('ai.studio') &&
+    !window.location.hostname.includes('run.app')
+      ? window.location.hostname.replace(/^www\./i, '')
+      : 'cirokumarsanghabd.com';
+  let fbPart = 'fb.com/cirokumarsanghabd';
+  const rawFb = (facebookUrl || '').trim();
+  if (rawFb) {
+    try {
+      const normalized = /^https?:\/\//i.test(rawFb) ? rawFb : `https://${rawFb}`;
+      const u = new URL(normalized);
+      const path = u.pathname.replace(/\/+$/, '');
+      if (path && path !== '/') {
+        fbPart = `fb.com${path}`;
+      }
+    } catch {
+      const cleaned = rawFb
+        .replace(/^https?:\/\/(www\.|m\.)?(facebook|fb)\.com/i, '')
+        .replace(/^\/+/, '');
+      if (cleaned) fbPart = `fb.com/${cleaned}`;
+    }
+  }
+  return `${host}   •   ${fbPart}`;
+}
+
 // Unified general-member photocard template (matches /photocard 1024x1024 exactly)
 const GENERAL_TEMPLATE_SRC = '/assets/aistudio/1797996885777_1dbee6e2.jpg';
 const GENERAL_CANVAS_SIZE = 1024;
@@ -757,21 +787,42 @@ export function DigitalIdCardModal({
       ctx.fillText(roleLineText, CARD_SIZE / 2, 880);
       ctx.restore();
 
-      // 6. Bottom Organization Slogan Line
+      // 6. Bottom Line: Website & Facebook Page links on committee photocards, motto otherwise
       ctx.save();
       ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
       ctx.shadowBlur = 5;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 1;
       ctx.fillStyle = '#E2E8F0';
-      ctx.font = `400 22px ${fontStack}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 932);
+      if (activeCommittee) {
+        const footerLinks = formatCommitteeCardFooterLinks(state.settings.facebookUrl);
+        let footerFontSize = 20;
+        while (footerFontSize > 14) {
+          ctx.font = `600 ${footerFontSize}px "Inter", "Segoe UI", Arial, sans-serif`;
+          if (ctx.measureText(footerLinks).width <= 880) break;
+          footerFontSize -= 1;
+        }
+        ctx.fillText(footerLinks, CARD_SIZE / 2, 932);
+      } else {
+        ctx.font = `400 22px ${fontStack}`;
+        ctx.fillText(MOTTO_TEXT, CARD_SIZE / 2, 932);
+      }
       ctx.restore();
       ctx.restore();
     },
-    [templateImg, generalTemplateImg, defaultLogoImg, member.name, activeCommittee, cx, cy, zoom],
+    [
+      templateImg,
+      generalTemplateImg,
+      defaultLogoImg,
+      member.name,
+      activeCommittee,
+      cx,
+      cy,
+      zoom,
+      state.settings.facebookUrl,
+    ],
   );
 
   // Render crisp photocard on canvas without blocking main thread on PNG encoding
