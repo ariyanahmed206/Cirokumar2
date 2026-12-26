@@ -959,9 +959,6 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     if ((eAbout.trim() || null) !== (member.about || null)) {
       payload.about = eAbout.trim() || null;
     }
-    if (ePhotoVisible !== member.photoVisible) {
-      payload.photoVisible = ePhotoVisible;
-    }
     if (photoAction === 'replace' && eNewPhotoUrl) {
       payload.photoUrl = eNewPhotoUrl;
     } else if (photoAction === 'remove' && member.photoUrl) {
@@ -994,9 +991,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       ? undefined
       : photoAction === 'replace' && eNewPhotoUrl
         ? eNewPhotoUrl
-        : member.photoVisible
-          ? member.photoUrl
-          : undefined;
+      : member.photoUrl || undefined;
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1165,7 +1160,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       fromMemberId: member.id,
       fromMemberNo: member.memberNo,
       fromName: member.name,
-      fromPhotoUrl: member.photoVisible ? member.photoUrl : undefined,
+      fromPhotoUrl: member.photoUrl,
       text:
         payload.text ||
         (msgKind === 'image' ? '📷 ছবি পাঠিয়েছেন' : msgKind === 'voice' ? '🎤 ভয়েস মেসেজ' : ''),
@@ -2229,8 +2224,8 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                                       name: candidate.name,
                                       profession: candidate.profession,
                                       area: candidate.area,
-                                      photoUrl: candidate.photoVisible ? candidate.photoUrl : undefined,
-                                      photoVisible: candidate.photoVisible,
+                                      photoUrl: candidate.photoUrl,
+                                      photoVisible: true,
                                       username: candidate.username,
                                       isOnline: liveOnline,
                                       lastSeenAt: presenceMap[candidate.id]?.lastSeenAt,
@@ -4094,7 +4089,6 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                 <p className="text-sm text-blue-100 tabular-nums">
                   সদস্য নং: {member.memberNo}
                   {member.username ? ` · @${member.username}` : ''}
-                  {!member.photoVisible ? ' · ছবি সংরক্ষিত' : ''}
                 </p>
               </div>
 
@@ -4289,15 +4283,6 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                       </button>
                     ) : null}
                   </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={ePhotoVisible}
-                      onChange={(e) => setEPhotoVisible(e.target.checked)}
-                      className="accent-blue-700"
-                    />
-                    <span>সদস্য তালিকায় ছবি দেখান</span>
-                  </label>
                 </div>
               </div>
 

@@ -276,7 +276,6 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
                 <p className="text-sm text-blue-100 tabular-nums">
                   সদস্য নং: {member.memberNo}
                   {member.username ? ` · @${member.username}` : ''}
-                  {!member.photoVisible ? ' · ছবি সংরক্ষিত' : ''}
                 </p>
               </div>
 
@@ -308,7 +307,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
               </div>
             </div>
 
-            {member.photoVisible && member.photoUrl ? (
+            {member.photoUrl ? (
               <button
                 type="button"
                 onClick={() => setPhotoPreviewOpen(true)}
@@ -317,7 +316,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
               >
                 <MemberAvatar
                   src={member.photoUrl}
-                  photoVisible={member.photoVisible}
+                  photoVisible
                   previewSize="thumb"
                   alt={member.name}
                   className="w-20 h-20 sm:w-24 sm:h-24 rounded-full border-3 border-white bg-white shadow-sm hover:opacity-95 transition-opacity"
@@ -453,7 +452,7 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
           </div>
         </div>
       </div>
-      {member.photoVisible && member.photoUrl ? (
+      {member.photoUrl ? (
         <AttachmentPreviewModal
           isOpen={photoPreviewOpen}
           onClose={() => setPhotoPreviewOpen(false)}

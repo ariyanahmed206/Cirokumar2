@@ -240,7 +240,7 @@ export function getMemberCardPhotoUrl(
   member: Pick<Member, 'id' | 'photoUrl' | 'photoVisible'>,
 ): string | null {
   const raw = typeof member.photoUrl === 'string' ? member.photoUrl.trim() : '';
-  if (!raw || !member.photoVisible) return null;
+  if (!raw) return null;
   if (raw.startsWith('data:image/')) return raw;
   if (
     raw.startsWith('/assets/') ||
@@ -311,7 +311,7 @@ export function loadMemberPhotoForCard(
   if (cached) return Promise.resolve(cached);
 
   const rawUrl = typeof member.photoUrl === 'string' ? member.photoUrl.trim() : '';
-  if (!rawUrl || !member.photoVisible) return Promise.resolve(null);
+  if (!rawUrl) return Promise.resolve(null);
 
   const key = getMemberCardPhotoCacheKey(member);
   const existingPromise = inFlightPhotoLoads.get(key);
@@ -378,7 +378,7 @@ export function preloadPhotocardAssets(
   preloadDigitalIdCardModal();
   void ensureCardFontLoaded();
   void loadTemplateImage().catch(() => undefined);
-  if (member && member.photoVisible && member.photoUrl) {
+  if (member && member.photoUrl) {
     void loadMemberPhotoForCard(member).catch(() => undefined);
   }
 }

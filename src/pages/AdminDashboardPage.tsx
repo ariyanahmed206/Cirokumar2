@@ -550,7 +550,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       email: mEmail.trim() || undefined,
       hobbies: mHobbies.trim() || undefined,
       about: mAbout.trim() || undefined,
-      photoVisible: mPhotoVisible,
+      photoVisible: true,
       ...(mPhotoChanged ? { photoUrl: mPhotoUrl || '' } : {}),
     };
     if (editingMemberId) {
@@ -776,15 +776,6 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
               </button>
             ) : null}
           </div>
-          <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={mPhotoVisible}
-              onChange={(e) => setMPhotoVisible(e.target.checked)}
-              className="accent-blue-700"
-            />
-            <span>সদস্য তালিকায় ছবি দেখান</span>
-          </label>
         </div>
       </div>
       {isInlineEdit && editingMemberId && isSuperAdmin ? (

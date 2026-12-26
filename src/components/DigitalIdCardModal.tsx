@@ -158,7 +158,7 @@ export function DigitalIdCardModal({
     getCachedMemberPhotoImage(member),
   );
   const [loadingPhoto, setLoadingPhoto] = useState(() =>
-    Boolean(member.photoVisible && member.photoUrl && !getCachedMemberPhotoImage(member)),
+    Boolean(member.photoUrl && !getCachedMemberPhotoImage(member)),
   );
   const [submittingPic, setSubmittingPic] = useState(false);
   const [picRequestSent, setPicRequestSent] = useState(false);
@@ -299,7 +299,7 @@ export function DigitalIdCardModal({
     setCy(380);
     setZoom(1.0);
 
-    const url = member.photoVisible && member.photoUrl ? member.photoUrl.trim() : '';
+    const url = member.photoUrl ? member.photoUrl.trim() : '';
     if (!url) {
       setPhotoImg(null);
       setLoadingPhoto(false);
@@ -1205,7 +1205,7 @@ export function DigitalIdCardModal({
                   </button>
                 ) : null}
 
-                {!loadingPhoto && !photoImg && member.photoVisible && member.photoUrl ? (
+                {!loadingPhoto && !photoImg && member.photoUrl ? (
                   <button
                     type="button"
                     onClick={() => void loadMemberPhoto()}

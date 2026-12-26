@@ -266,10 +266,7 @@ export async function persistCloudSnapshot(
     ...(meta.mediaRev ? { mediaRev: meta.mediaRev } : {}),
     ...(meta.syncHashes ? { syncHashes: meta.syncHashes } : {}),
     data: {
-      // Strip private admin contact messages & hidden member photos before persisting publicly
-      members: (snapshot.members || []).map((m) =>
-        m.photoVisible ? m : { ...m, photoUrl: undefined },
-      ),
+      members: snapshot.members || [],
       committees: snapshot.committees || [],
       events: snapshot.events || [],
       notices: snapshot.notices || [],
@@ -416,7 +413,7 @@ export function applyDeltaToStoreState(
 
   const nextMembers = mergeCollectionDelta(prev.members, deltas.members, (incoming, old) => {
     if (incoming.photoUrl) return incoming;
-    if (mediaPending && old?.photoUrl && (incoming.photoVisible || options.isStaffUser)) {
+    if (mediaPending && old?.photoUrl) {
       return { ...incoming, photoUrl: old.photoUrl };
     }
     return incoming;

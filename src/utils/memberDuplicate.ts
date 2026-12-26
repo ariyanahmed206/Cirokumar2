@@ -219,8 +219,8 @@ export function findDuplicateMemberInList(
         profession: m.profession,
         phone: m.phone || undefined,
         email: m.email || undefined,
-        photoUrl: m.photoVisible !== false ? m.photoUrl : undefined,
-        photoVisible: m.photoVisible !== false,
+        photoUrl: m.photoUrl,
+        photoVisible: true,
         joinedAt: m.joinedAt,
         matchedFields,
       };

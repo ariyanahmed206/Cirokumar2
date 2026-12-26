@@ -26,7 +26,6 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
   const [hobbies, setHobbies] = useState('');
   const [about, setAbout] = useState('');
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(undefined);
-  const [photoVisible, setPhotoVisible] = useState(true);
   const [pledgeAccepted, setPledgeAccepted] = useState(false);
   const [loginPassword, setLoginPassword] = useState('');
   const [referralCode, setReferralCode] = useState(() => {
@@ -114,7 +113,7 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
       hobbies: hobbies.trim() || undefined,
       about: about.trim() || undefined,
       photoUrl,
-      photoVisible,
+      photoVisible: true,
       ...(loginPassword.trim() ? { password: loginPassword.trim() } : {}),
       ...(referralCode.trim() ? { referralCode: referralCode.trim() } : {}),
     });
@@ -515,41 +514,6 @@ export function BiodataPage({ navigate }: BiodataPageProps) {
                 </button>
               )}
             </div>
-
-            {/* Photo visibility */}
-            <fieldset className="space-y-2">
-              <legend className="text-sm font-medium text-slate-800">ছবি দৃশ্যমানতা</legend>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label
-                  className={`flex items-start gap-2.5 p-3.5 rounded-lg border text-sm cursor-pointer transition-colors ${
-                    photoVisible ? 'border-blue-700 bg-blue-50/50' : 'border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="photoVisible"
-                    checked={photoVisible}
-                    onChange={() => setPhotoVisible(true)}
-                    className="mt-1 accent-blue-700"
-                  />
-                  <span>দেখান (সদস্য তালিকায় ছবি প্রদর্শন করুন)</span>
-                </label>
-                <label
-                  className={`flex items-start gap-2.5 p-3.5 rounded-lg border text-sm cursor-pointer transition-colors ${
-                    !photoVisible ? 'border-blue-700 bg-blue-50/50' : 'border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="photoVisible"
-                    checked={!photoVisible}
-                    onChange={() => setPhotoVisible(false)}
-                    className="mt-1 accent-blue-700"
-                  />
-                  <span>লুকান (শুধুমাত্র কমিটিতে দেখান)</span>
-                </label>
-              </div>
-            </fieldset>
           </div>
 
           {/* Pledge checkbox */}

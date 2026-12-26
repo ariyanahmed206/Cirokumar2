@@ -1172,8 +1172,8 @@ function mapMemberRow(
   extrasUsernames?: Record<string, string>,
   extrasReferrals?: Record<string, StoredMemberReferral>,
 ) {
-  const photoVisible = Boolean(row.photo_visible);
-  const rawPhoto = isAdmin || photoVisible ? row.photo_url || undefined : undefined;
+  const photoVisible = true;
+  const rawPhoto = row.photo_url || undefined;
   const photoUrl = compactMedia
     ? toMediaRef(rawPhoto, `/api/media/member/${encodeURIComponent(String(row.id))}`)
     : rawPhoto;
@@ -2042,13 +2042,9 @@ async function runMediaManifestQuery(startEpoch: number): Promise<MediaManifestC
 
       for (const r of memberMetaRows) {
         const id = String(r.id);
-        const isHidden = !Boolean(r.photo_visible);
-        if (isHidden) hiddenMemberIds.add(id);
         const baseRef = `/api/media/member/${encodeURIComponent(id)}`;
-        staffMembers[id] = isHidden ? `${baseRef}?priv=1` : baseRef;
-        if (!isHidden) {
-          publicMembers[id] = baseRef;
-        }
+        staffMembers[id] = baseRef;
+        publicMembers[id] = baseRef;
       }
 
       const buildCollectionRefs = (
@@ -2230,7 +2226,7 @@ function mapBootstrapMemberRow(
     hobbies: row.hobbies || undefined,
     about: row.about || undefined,
     photoUrl,
-    photoVisible: Boolean(row.photo_visible),
+    photoVisible: true,
     joinedAt: row.joined_at,
     username,
     ...(refInfo
@@ -2304,6 +2300,7 @@ interface StoredSiteExtras {
   referralBackfillNazmulCks101Done?: boolean;
   referralCapNazmul579Done?: boolean;
   noisySignupNotifsCleanedDone?: boolean;
+  allMemberPhotosVisibleDone?: boolean;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -3944,7 +3941,7 @@ async function buildMissingThumbsStep(
 
       const validPublicIds = new Set<string>();
       for (const r of membersMetaRes.data || []) {
-        if (r && r.photo_visible) {
+        if (r) {
           validPublicIds.add(String(r.id));
         }
       }
@@ -4021,7 +4018,7 @@ async function buildMissingThumbsStep(
         }
         for (const row of rows) {
           const mid = String(row.id);
-          if (!row.photo_visible || !row.photo_url) {
+          if (!row.photo_url) {
             nonBundleableIds.add(mid);
             continue;
           }
@@ -4078,7 +4075,7 @@ async function updateThumbBundleForMember(
   if (!supabase || !memberId) return;
   try {
     await loadThumbBundleFromDb();
-    if (!photoVisible || !rawPhotoUrl) {
+    if (!rawPhotoUrl) {
       if (thumbBundleState.members[memberId]) {
         delete thumbBundleState.members[memberId];
         thumbBundleState.mediaRev = currentMediaRev;
@@ -4380,13 +4377,6 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
   const download = parseDownloadFlag(req.query.download);
   const cached = hasV || hasR ? getBinaryCache(cacheKey) : null;
   if (cached && ((hasV && cached.hash && cached.hash === vParam) || (!hasV && hasR))) {
-    if (cached.isHiddenMember) {
-      const staff = await resolveStaffSession(req);
-      if (!staff) {
-        res.status(403).end();
-        return;
-      }
-    }
     if (
       await serveBinaryEntry(res, cached, true, true, {
         size,
@@ -4408,15 +4398,7 @@ app.get('/api/media/member/:id', requireSupabase, async (req, res) => {
     res.status(404).end();
     return;
   }
-  const isHidden = !Boolean(data.photo_visible);
-  if (isHidden) {
-    const staff = await resolveStaffSession(req);
-    if (!staff) {
-      res.status(403).end();
-      return;
-    }
-  }
-  const freshEntry = parseAndCacheRawMedia(cacheKey, data.photo_url, { isHiddenMember: isHidden });
+  const freshEntry = parseAndCacheRawMedia(cacheKey, data.photo_url, { isHiddenMember: false });
   if (
     freshEntry &&
     (await serveBinaryEntry(
@@ -4726,7 +4708,7 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
     quality: 76,
     maxBytes: STORAGE_IMAGE_TARGET_BYTES,
   });
-  const photoVisible = b.photoVisible !== false;
+  const photoVisible = true;
   const id = makeId('mem');
   const joinedAt = todayIso();
 
@@ -5042,7 +5024,7 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   }
   if (b.hobbies !== undefined) updates.hobbies = cleanText(b.hobbies, 240) || null;
   if (b.about !== undefined) updates.about = cleanText(b.about, 1200) || null;
-  if (b.photoVisible !== undefined) updates.photo_visible = Boolean(b.photoVisible);
+  if (b.photoVisible !== undefined) updates.photo_visible = true;
 
   const needsFullBeforePhoto =
     res.locals.adminRole === 'moderator' ||
@@ -5122,9 +5104,9 @@ app.put('/api/members/:id', requireSupabase, requireStaff, async (req, res) => {
   if (memberMediaChanged) {
     binaryMediaCache.delete(`member:${id}`);
     if (data.photo_url) {
-      parseAndCacheRawMedia(`member:${id}`, data.photo_url, { isHiddenMember: !Boolean(data.photo_visible) });
+      parseAndCacheRawMedia(`member:${id}`, data.photo_url, { isHiddenMember: false });
     }
-    void updateThumbBundleForMember(id, data.photo_url, Boolean(data.photo_visible));
+    void updateThumbBundleForMember(id, data.photo_url, true);
   }
   res.json({
     member: mapMemberRow(
@@ -8409,10 +8391,6 @@ app.post(
       const val = cleanText(b.about, 1200) || null;
       if (val !== (liveMember.about || null)) proposedData.about = val;
     }
-    if (b.photoVisible !== undefined) {
-      const val = Boolean(b.photoVisible);
-      if (val !== Boolean(liveMember.photo_visible)) proposedData.photoVisible = val;
-    }
     if (b.photoUrl !== undefined) {
       if (b.photoUrl === null || b.photoUrl === '') {
         if (liveMember.photo_url) proposedData.photoUrl = null;
@@ -8453,8 +8431,7 @@ app.post(
     if (proposedData.email !== undefined) memberUpdates.email = proposedData.email || null;
     if (proposedData.hobbies !== undefined) memberUpdates.hobbies = proposedData.hobbies || null;
     if (proposedData.about !== undefined) memberUpdates.about = proposedData.about || null;
-    if (proposedData.photoVisible !== undefined)
-      memberUpdates.photo_visible = Boolean(proposedData.photoVisible);
+    if (proposedData.photoVisible !== undefined) memberUpdates.photo_visible = true;
     if (proposedData.photoUrl !== undefined) memberUpdates.photo_url = proposedData.photoUrl || null;
 
     if (proposedData.bloodGroup !== undefined) {
@@ -8694,8 +8671,7 @@ app.post(
       if (proposedData.email !== undefined) memberUpdates.email = proposedData.email || null;
       if (proposedData.hobbies !== undefined) memberUpdates.hobbies = proposedData.hobbies || null;
       if (proposedData.about !== undefined) memberUpdates.about = proposedData.about || null;
-      if (proposedData.photoVisible !== undefined)
-        memberUpdates.photo_visible = Boolean(proposedData.photoVisible);
+      if (proposedData.photoVisible !== undefined) memberUpdates.photo_visible = true;
       if (proposedData.photoUrl !== undefined) memberUpdates.photo_url = proposedData.photoUrl || null;
 
       if (proposedData.bloodGroup !== undefined) {
@@ -8881,8 +8857,7 @@ app.post(
     if (proposedData.email !== undefined) memberUpdates.email = proposedData.email || null;
     if (proposedData.hobbies !== undefined) memberUpdates.hobbies = proposedData.hobbies || null;
     if (proposedData.about !== undefined) memberUpdates.about = proposedData.about || null;
-    if (proposedData.photoVisible !== undefined)
-      memberUpdates.photo_visible = Boolean(proposedData.photoVisible);
+    if (proposedData.photoVisible !== undefined) memberUpdates.photo_visible = true;
     if (proposedData.photoUrl !== undefined) memberUpdates.photo_url = proposedData.photoUrl || null;
 
     if (proposedData.bloodGroup !== undefined) {
@@ -9116,8 +9091,8 @@ app.post(
     if (proposedData.about !== undefined) {
       revertUpdates.about = beforeData.about || null;
     }
-    if (proposedData.photoVisible !== undefined && beforeData.photoVisible !== undefined) {
-      revertUpdates.photo_visible = Boolean(beforeData.photoVisible);
+    if (proposedData.photoVisible !== undefined) {
+      revertUpdates.photo_visible = true;
     }
     if (proposedData.photoUrl !== undefined) {
       const prevPhoto = beforeData.photoUrl;
@@ -10160,7 +10135,7 @@ app.post('/api/admin/backup-export-chunk', requireSupabase, requireSuperAdmin, a
         about: m.about || undefined,
         bloodGroup: m.blood_group || undefined,
         photoUrl: typeof m.photo_url === 'string' && m.photo_url.trim() ? m.photo_url : undefined,
-        photoVisible: m.photo_visible !== false,
+        photoVisible: true,
         joinedAt: m.joined_at || todayIso(),
       }));
 
@@ -10278,7 +10253,7 @@ app.post('/api/admin/import', requireSupabase, requireSuperAdmin, async (req, re
           about: cleanText(m.about, 1200) || null,
           ...(bloodGroup ? { blood_group: bloodGroup } : {}),
           photo_url: photoUrl,
-          photo_visible: m.photoVisible !== false,
+          photo_visible: true,
           joined_at: cleanText(m.joinedAt, 20) || todayIso(),
         });
         existingIds.add(incomingId);
@@ -10732,29 +10707,14 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
     cachedCard.hash &&
     cachedCard.hash === vParam
   ) {
-    if (cachedCard.isHiddenMember) {
-      const staff = await resolveStaffSession(req);
-      if (!staff) {
-        res.status(403).end();
-        return;
-      }
-    }
     if (await serveBinaryEntry(res, cachedCard, true, true)) return;
   }
 
   let entry = hasV ? getBinaryCache(memberKey) : null;
   const entryMatchesVersion = Boolean(entry && entry.hash && entry.hash === vParam);
-  let isHidden = Boolean(entryMatchesVersion ? entry?.isHiddenMember : false);
   let rawPhotoUrl = entryMatchesVersion ? entry?.externalUrl || '' : '';
 
   if (entry && entryMatchesVersion) {
-    if (isHidden) {
-      const staff = await resolveStaffSession(req);
-      if (!staff) {
-        res.status(403).end();
-        return;
-      }
-    }
     if (entry.buf && entry.contentType) {
       const verifiedMatch = Boolean(vParam && entry.hash && entry.hash === vParam);
       if (await serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
@@ -10769,16 +10729,8 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
       res.status(404).end();
       return;
     }
-    isHidden = !Boolean(mem.photo_visible);
-    if (isHidden) {
-      const staff = await resolveStaffSession(req);
-      if (!staff) {
-        res.status(403).end();
-        return;
-      }
-    }
     rawPhotoUrl = String(mem.photo_url).trim();
-    entry = parseAndCacheRawMedia(memberKey, rawPhotoUrl, { isHiddenMember: isHidden }) || undefined;
+    entry = parseAndCacheRawMedia(memberKey, rawPhotoUrl, { isHiddenMember: false }) || undefined;
     if (entry && entry.buf && entry.contentType) {
       const verifiedMatch = Boolean(vParam && entry.hash && entry.hash === vParam);
       if (await serveBinaryEntry(res, entry, hasV, verifiedMatch)) return;
@@ -10790,7 +10742,7 @@ app.get('/api/id-card/photo/:memberId', requireSupabase, async (req, res) => {
     return;
   }
 
-  const fetched = await fetchExternalImageEntry(rawPhotoUrl, isHidden);
+  const fetched = await fetchExternalImageEntry(rawPhotoUrl, false);
   if (!fetched.entry) {
     res.status(fetched.status || 422).json({ error: fetched.error || 'ছবি লোড করা যায়নি' });
     return;
@@ -10819,13 +10771,6 @@ app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res)
       cachedCard.contentType &&
       (!reqVParam || (cachedCard.hash && cachedCard.hash === reqVParam))
     ) {
-      if (cachedCard.isHiddenMember) {
-        const staff = await resolveStaffSession(req);
-        if (!staff) {
-          res.status(403).json({ error: 'এই ছবিটি দেখার অনুমতি নেই' });
-          return;
-        }
-      }
       res.json({
         imageDataUrl: `data:${cachedCard.contentType};base64,${cachedCard.buf.toString('base64')}`,
       });
@@ -10837,14 +10782,7 @@ app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res)
       cachedMember &&
       (!reqVParam || (cachedMember.hash && cachedMember.hash === reqVParam))
     ) {
-      if (cachedMember.isHiddenMember) {
-        const staff = await resolveStaffSession(req);
-        if (!staff) {
-          res.status(403).json({ error: 'এই ছবিটি দেখার অনুমতি নেই' });
-          return;
-        }
-      }
-      isHidden = Boolean(cachedMember.isHiddenMember);
+      isHidden = false;
       if (cachedMember.buf && cachedMember.contentType) {
         res.json({
           imageDataUrl: `data:${cachedMember.contentType};base64,${cachedMember.buf.toString('base64')}`,
@@ -10864,14 +10802,7 @@ app.post('/api/id-card/photo', rateLimit('idcrop', 30, 60_000), async (req, res)
         res.status(404).json({ error: 'সদস্যের ছবি পাওয়া যায়নি' });
         return;
       }
-      isHidden = !Boolean(mem.photo_visible);
-      if (isHidden) {
-        const staff = await resolveStaffSession(req);
-        if (!staff) {
-          res.status(403).json({ error: 'এই ছবিটি দেখার অনুমতি নেই' });
-          return;
-        }
-      }
+      isHidden = false;
       effectivePhotoUrl = String(mem.photo_url).trim();
     }
   }
@@ -14113,17 +14044,14 @@ function toInboxPartner(
       ...presence,
     };
   }
-  const photoVisible = Boolean(row.photo_visible);
   return {
     id: String(row.id),
     memberNo: String(row.member_no || ''),
     name: String(row.name || 'সদস্য'),
     profession: String(row.profession || ''),
     area: String(row.area || ''),
-    photoUrl: photoVisible
-      ? `/api/media/member/${encodeURIComponent(String(row.id))}`
-      : undefined,
-    photoVisible,
+    photoUrl: `/api/media/member/${encodeURIComponent(String(row.id))}`,
+    photoVisible: true,
     username: usernames[String(row.id)] || undefined,
     ...getMemberPresence(String(row.id)),
   };
@@ -14807,16 +14735,13 @@ function formatGroupMessageForClient(
   byId: Map<string, Record<string, any>>,
 ) {
   const row = byId.get(m.fromMemberId);
-  const photoVisible = Boolean(row?.photo_visible);
   return {
     id: m.id,
     groupId: m.groupId,
     fromMemberId: m.fromMemberId,
     fromMemberNo: row ? String(row.member_no || '') : '',
     fromName: row ? String(row.name || 'সদস্য') : 'সদস্য',
-    fromPhotoUrl: photoVisible
-      ? `/api/media/member/${encodeURIComponent(m.fromMemberId)}`
-      : undefined,
+    fromPhotoUrl: row ? `/api/media/member/${encodeURIComponent(m.fromMemberId)}` : undefined,
     text: m.text,
     kind: m.kind,
     ...(m.imageUrl ? { imageUrl: m.imageUrl } : {}),
@@ -15552,7 +15477,6 @@ app.get('/api/public/letter-recipient/:ref', requireSupabase, async (req, res) =
   }
   const extras = await loadSiteExtras();
   const id = String(row.id);
-  const photoVisible = Boolean(row.photo_visible);
   res.json({
     ok: true,
     recipient: {
@@ -15561,8 +15485,8 @@ app.get('/api/public/letter-recipient/:ref', requireSupabase, async (req, res) =
       name: String(row.name || 'সদস্য'),
       profession: String(row.profession || ''),
       area: String(row.area || ''),
-      photoVisible,
-      photoUrl: photoVisible ? `/api/media/member/${encodeURIComponent(id)}` : undefined,
+      photoVisible: true,
+      photoUrl: `/api/media/member/${encodeURIComponent(id)}`,
       username: extras.memberUsernames?.[id] || undefined,
     },
   });
@@ -15758,9 +15682,7 @@ app.post(
         recipientMemberId: me,
         recipientMemberNo: String(session.memberRow.member_no || ''),
         recipientName: String(session.memberRow.name || ''),
-        recipientPhotoUrl: session.memberRow.photo_visible
-          ? `/api/media/member/${encodeURIComponent(me)}`
-          : undefined,
+        recipientPhotoUrl: `/api/media/member/${encodeURIComponent(me)}`,
         recipientUsername: session.extras.memberUsernames?.[me],
         senderName: String(updated.senderName || 'অজ্ঞাত'),
         message: String(updated.message || ''),
@@ -15918,14 +15840,13 @@ async function fetchPublicLetterById(letterId: string) {
     loadSiteExtras(),
   ]);
 
-  const photoVisible = Boolean(memberRow?.photo_visible);
   const resolvedId = String(stored.id || row.id);
   return {
     id: resolvedId,
     recipientMemberId: recipientId,
     recipientMemberNo: String(memberRow?.member_no || ''),
     recipientName: String(memberRow?.name || 'সদস্য'),
-    recipientPhotoUrl: photoVisible
+    recipientPhotoUrl: memberRow
       ? `/api/media/member/${encodeURIComponent(recipientId)}`
       : undefined,
     recipientUsername: extras.memberUsernames?.[recipientId] || undefined,
@@ -16423,8 +16344,7 @@ app.get('/api/members/:id/og-image', async (req, res) => {
   }
   const id = cleanText(req.params.id, 80);
   const { data } = await findMemberRowByIdOrNo(id, 'photo_url, photo_visible');
-  const chosen =
-    data?.photo_visible && data.photo_url ? data.photo_url : await fetchSiteHeroOrLogoImage();
+  const chosen = data?.photo_url ? data.photo_url : await fetchSiteHeroOrLogoImage();
   await sendOgImageValue(req, res, chosen, 'src/assets/images/crest_emblem_1796634922950.jpg');
 });
 
@@ -16441,7 +16361,7 @@ app.get('/api/letters/:id/og-image', async (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     if (letter?.recipientMemberId) {
       const { data } = await findMemberRowByIdOrNo(letter.recipientMemberId, 'photo_url, photo_visible');
-      if (data?.photo_visible && data.photo_url) {
+      if (data?.photo_url) {
         chosen = data.photo_url;
       }
     }
@@ -16471,7 +16391,7 @@ app.get('/api/committees/:id/og-image', async (req, res) => {
         .in('id', memberIds);
       for (const mId of memberIds) {
         const m = (members || []).find((x) => x.id === mId);
-        if (m?.photo_visible && m.photo_url) {
+        if (m?.photo_url) {
           chosen = m.photo_url;
           break;
         }
@@ -16501,7 +16421,6 @@ app.get('/api/og-image/page', async (req, res) => {
       const { data } = await supabase
         .from('members')
         .select('photo_url')
-        .eq('photo_visible', true)
         .not('photo_url', 'is', null)
         .limit(5);
       chosen = (data || []).find((r) => typeof r.photo_url === 'string' && r.photo_url.trim())?.photo_url || null;
@@ -17462,6 +17381,38 @@ async function startServer() {
               console.log('One-time cleanup complete: removed noisy member signup notifications.');
             } else {
               console.error('Signup notifications cleanup error:', delErr.message);
+            }
+          }
+          if (!extras.allMemberPhotosVisibleDone) {
+            const { data: allMemVis, error: visErr } = await supabase!
+              .from('members')
+              .select('id, photo_visible')
+              .limit(5000);
+            if (!visErr && Array.isArray(allMemVis)) {
+              const hiddenIds = allMemVis
+                .filter((r) => !Boolean(r.photo_visible))
+                .map((r) => String(r.id));
+              let updatedCount = 0;
+              let hadError = false;
+              for (let i = 0; i < hiddenIds.length; i += 40) {
+                const chunk = hiddenIds.slice(i, i + 40);
+                const { error: uErr } = await supabase!
+                  .from('members')
+                  .update({ photo_visible: true })
+                  .in('id', chunk);
+                if (uErr) {
+                  hadError = true;
+                  console.error('Member photo_visible update chunk error:', uErr.message);
+                  break;
+                }
+                updatedCount += chunk.length;
+              }
+              if (!hadError) {
+                binaryMediaCache.clear();
+                await saveSiteExtras({ allMemberPhotosVisibleDone: true });
+                invalidateBootstrapCache({ mediaChanged: true });
+                console.log(`One-time migration complete: made ${updatedCount} hidden member photos visible.`);
+              }
             }
           }
         } catch (err) {

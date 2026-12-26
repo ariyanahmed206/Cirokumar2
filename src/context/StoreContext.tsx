@@ -591,9 +591,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         mediaRev: mediaRevToStore,
         syncHashes,
         data: {
-          members: snapshot.members.map((m) =>
-            m.photoVisible ? m : { ...m, photoUrl: undefined },
-          ),
+          members: snapshot.members,
           committees: snapshot.committees,
           events: snapshot.events,
           notices: snapshot.notices,
@@ -915,7 +913,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const nextState: StoreState = {
           members: (body.data.members || []).map((m: Member) => {
             if (m.photoUrl) return m;
-            if (mediaPending && (m.photoVisible || isStaffUser)) {
+            if (mediaPending) {
               return { ...m, photoUrl: prevMemberPhotos.get(m.id) };
             }
             return m;

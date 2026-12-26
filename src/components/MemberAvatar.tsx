@@ -64,7 +64,7 @@ export function MemberAvatar({
   committeeId,
 }: MemberAvatarProps) {
   const { state } = useStore();
-  const rawPhoto = photoVisible && typeof src === 'string' ? src.trim() : '';
+  const rawPhoto = typeof src === 'string' ? src.trim() : '';
   const hasPhoto = Boolean(rawPhoto);
   const isPrivateUrl = rawPhoto.includes('priv=1');
   const defaultLogoUrl = state.settings.logoUrl || ASSETS.crest;

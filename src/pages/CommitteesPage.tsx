@@ -136,7 +136,7 @@ export function CommitteeDetailPage({ committeeId, navigate }: CommitteeDetailPa
           photoUrl: assignment.photoUrl,
           photoVisible: true,
         });
-      } else if (m && m.photoVisible && m.photoUrl) {
+      } else if (m && m.photoUrl) {
         preloadPhotocardAssets(m);
       } else if (assignment.photoUrl) {
         preloadPhotocardAssets({
