@@ -983,7 +983,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       }
       setEditOpen(false);
       setSubmittedNotice(true);
-      showToast('আপনার সংশোধন আবেদন জমা হয়েছে — এডমিন অনুমোদন দিলে তথ্য আপডেট হবে');
+      showToast('আপনার তথ্য ও ছবি স্বয়ংক্রিয়ভাবে আপডেট হয়েছে');
     } finally {
       setSubmittingEdit(false);
     }
@@ -1909,9 +1909,9 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex items-start gap-3 text-sm text-emerald-900">
             <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold">তথ্য সংশোধনের আবেদন এডমিনের কাছে পাঠানো হয়েছে</p>
+              <p className="font-semibold">আপনার তথ্য স্বয়ংক্রিয়ভাবে আপডেট হয়েছে</p>
               <p className="text-xs text-emerald-800 mt-0.5">
-                এডমিন ড্যাশবোর্ড থেকে অনুমোদন (Approve) দিলে আপনার নতুন তথ্য ও ছবি প্রোফাইলে প্রদর্শিত হবে। রিজেক্ট করলে পূর্বের তথ্যই বহাল থাকবে।
+                নতুন তথ্য ও ছবি সাথে সাথেই প্রোফাইলে যুক্ত হয়ে গেছে। প্রয়োজনে এডমিন পরিবর্তনটি পর্যালোচনা করে পূর্বাবস্থায় ফিরিয়ে নিতে পারবেন।
               </p>
             </div>
           </div>

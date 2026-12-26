@@ -1171,7 +1171,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   metaText =
                     pendingEditsCount > 0
                       ? `${toBnDigits(pendingEditsCount)} টি অপেক্ষমাণ`
-                      : 'কোনো আবেদন নেই';
+                      : memberEditRequests.length > 0
+                        ? `${toBnDigits(memberEditRequests.length)} টি পরিবর্তন`
+                        : 'স্বয়ংক্রিয় আপডেট লগ';
                   highlightMeta = pendingEditsCount > 0;
                   break;
                 case 'password_resets':

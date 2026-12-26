@@ -216,12 +216,16 @@ interface StoreContextValue {
   refreshMemberEditRequests: () => Promise<void>;
   submitMemberEditRequest: (
     payload: MemberEditProposal & { memberId: string; reason?: string },
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; autoApproved?: boolean; error?: string }>;
   approveMemberEditRequest: (
     id: string,
     reviewNote?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   rejectMemberEditRequest: (
+    id: string,
+    reviewNote?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  revertMemberEditRequest: (
     id: string,
     reviewNote?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
@@ -4287,7 +4291,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const submitMemberEditRequest = useCallback(
     async (
       payload: MemberEditProposal & { memberId: string; reason?: string },
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; autoApproved?: boolean; error?: string }> => {
       if (isCloudSynced) {
         const res = await fetch('/api/member-edit-requests', {
           method: 'POST',
@@ -4296,30 +4300,71 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
-          return { ok: false, error: body.error || 'সংশোধন আবেদন জমা দেওয়া যায়নি' };
+          return { ok: false, error: body.error || 'তথ্য আপডেট করা যায়নি' };
         }
-        return { ok: true };
+        if (body.member) {
+          const updatedMember = body.member as Member;
+          setState((prev) => ({
+            ...prev,
+            members: prev.members.map((m) =>
+              m.id === updatedMember.id ? { ...m, ...updatedMember } : m,
+            ),
+            ...(body.request
+              ? { memberEditRequests: [body.request as MemberEditRequest, ...(prev.memberEditRequests || [])] }
+              : {}),
+          }));
+          setCurrentMemberAuth((prev) =>
+            prev && prev.id === updatedMember.id ? { ...prev, ...updatedMember } : prev,
+          );
+        }
+        return { ok: true, autoApproved: Boolean(body.autoApproved) };
       }
 
       const target = state.members.find((m) => m.id === payload.memberId);
       if (!target) return { ok: false, error: 'সদস্য পাওয়া যায়নি' };
       const { memberId, reason, ...proposedData } = payload;
+      const nowIso = new Date().toISOString();
+      const cleanProposal: Partial<Member> = {};
+      if (proposedData.name !== undefined) cleanProposal.name = proposedData.name;
+      if (proposedData.age !== undefined) cleanProposal.age = proposedData.age;
+      if (proposedData.profession !== undefined) cleanProposal.profession = proposedData.profession;
+      if (proposedData.area !== undefined) cleanProposal.area = proposedData.area;
+      if (proposedData.bloodGroup !== undefined)
+        cleanProposal.bloodGroup = proposedData.bloodGroup || undefined;
+      if (proposedData.education !== undefined)
+        cleanProposal.education = proposedData.education || undefined;
+      if (proposedData.phone !== undefined) cleanProposal.phone = proposedData.phone || undefined;
+      if (proposedData.email !== undefined) cleanProposal.email = proposedData.email || undefined;
+      if (proposedData.hobbies !== undefined)
+        cleanProposal.hobbies = proposedData.hobbies || undefined;
+      if (proposedData.about !== undefined) cleanProposal.about = proposedData.about || undefined;
+      if (proposedData.photoVisible !== undefined)
+        cleanProposal.photoVisible = proposedData.photoVisible;
+      if (proposedData.photoUrl !== undefined)
+        cleanProposal.photoUrl = proposedData.photoUrl || undefined;
       const reqItem: MemberEditRequest = {
         id: generateId('mer'),
         memberId,
         memberNo: target.memberNo,
         memberName: target.name,
         reason,
-        status: 'pending',
+        status: 'approved',
         beforeData: target,
         proposedData,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        reviewedAt: nowIso,
+        reviewedBy: 'auto',
+        reviewNote: 'স্বয়ংক্রিয়ভাবে অনুমোদিত',
       };
       setState((prev) => ({
         ...prev,
+        members: prev.members.map((m) => (m.id === memberId ? { ...m, ...cleanProposal } : m)),
         memberEditRequests: [reqItem, ...(prev.memberEditRequests || [])],
       }));
-      return { ok: true };
+      setCurrentMemberAuth((prev) =>
+        prev && prev.id === memberId ? { ...prev, ...cleanProposal } : prev,
+      );
+      return { ok: true, autoApproved: true };
     },
     [isCloudSynced, state.members],
   );
@@ -4407,6 +4452,64 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return { ok: true };
     },
     [isCloudSynced, authHeaders, refreshMemberEditRequests, currentAdmin],
+  );
+
+  const revertMemberEditRequest = useCallback(
+    async (id: string, reviewNote?: string): Promise<{ ok: boolean; error?: string }> => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/admin/member-edit-requests/${encodeURIComponent(id)}/revert`, {
+          method: 'POST',
+          headers: authHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ reviewNote }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: body.error || 'পূর্বাবস্থায় ফেরানো যায়নি' };
+        await Promise.all([refreshFromServer(), refreshMemberEditRequests()]);
+        return { ok: true };
+      }
+      const reqItem = (state.memberEditRequests || []).find((r) => r.id === id);
+      if (!reqItem || reqItem.status !== 'approved') {
+        return { ok: false, error: 'রেকর্ডটি পাওয়া যায়নি বা ইতিমধ্যে ফেরানো হয়েছে' };
+      }
+      const revertPatch: Partial<Member> = {};
+      const p = reqItem.proposedData;
+      const b = reqItem.beforeData;
+      if (p.name !== undefined && b.name !== undefined) revertPatch.name = b.name;
+      if (p.age !== undefined && b.age !== undefined) revertPatch.age = b.age;
+      if (p.profession !== undefined && b.profession !== undefined)
+        revertPatch.profession = b.profession;
+      if (p.area !== undefined && b.area !== undefined) revertPatch.area = b.area;
+      if (p.bloodGroup !== undefined) revertPatch.bloodGroup = b.bloodGroup;
+      if (p.education !== undefined) revertPatch.education = b.education;
+      if (p.phone !== undefined) revertPatch.phone = b.phone;
+      if (p.email !== undefined) revertPatch.email = b.email;
+      if (p.hobbies !== undefined) revertPatch.hobbies = b.hobbies;
+      if (p.about !== undefined) revertPatch.about = b.about;
+      if (p.photoVisible !== undefined && b.photoVisible !== undefined)
+        revertPatch.photoVisible = b.photoVisible;
+      if (p.photoUrl !== undefined) revertPatch.photoUrl = b.photoUrl;
+
+      setState((prev) => ({
+        ...prev,
+        members: prev.members.map((m) =>
+          m.id === reqItem.memberId ? { ...m, ...revertPatch } : m,
+        ),
+        memberEditRequests: (prev.memberEditRequests || []).map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                status: 'rejected',
+                reviewedAt: new Date().toISOString(),
+                reviewedBy: currentAdmin || 'admin',
+                reviewNote: reviewNote || 'এডমিন কর্তৃক পূর্বাবস্থায় ফিরিয়ে নেওয়া হয়েছে',
+              }
+            : r,
+        ),
+      }));
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, refreshMemberEditRequests, state.memberEditRequests, currentAdmin],
   );
 
   const bulkApproveMemberEditRequests = useCallback(
@@ -4675,6 +4778,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       submitMemberEditRequest,
       approveMemberEditRequest,
       rejectMemberEditRequest,
+      revertMemberEditRequest,
       bulkApproveMemberEditRequests,
       bulkDeleteMemberEditRequests,
       importBackupJson,
@@ -4779,6 +4883,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       submitMemberEditRequest,
       approveMemberEditRequest,
       rejectMemberEditRequest,
+      revertMemberEditRequest,
       bulkApproveMemberEditRequests,
       bulkDeleteMemberEditRequests,
       importBackupJson,

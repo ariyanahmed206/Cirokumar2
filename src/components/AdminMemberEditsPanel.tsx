@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, RefreshCw, Trash2, UserCheck, X } from 'lucide-react';
+import { Check, RefreshCw, Trash2, Undo2, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { MemberEditProposal, MemberEditRequest, MemberEditStatus } from '../types';
 import { ResilientImage } from './ResilientImage';
@@ -43,8 +43,12 @@ function formatDateTimeBn(iso: string): string {
   }
 }
 
+function isRevertedNote(note?: string | null): boolean {
+  return Boolean(note && note.includes('পূর্বাবস্থায়'));
+}
+
 type PendingConfirmState =
-  | { mode: 'single'; req: MemberEditRequest; action: 'approve' | 'reject' }
+  | { mode: 'single'; req: MemberEditRequest; action: 'approve' | 'reject' | 'revert' }
   | { mode: 'bulk_approve' | 'bulk_delete'; ids: string[] }
   | null;
 
@@ -54,12 +58,13 @@ export function AdminMemberEditsPanel() {
     refreshMemberEditRequests,
     approveMemberEditRequest,
     rejectMemberEditRequest,
+    revertMemberEditRequest,
     bulkApproveMemberEditRequests,
     bulkDeleteMemberEditRequests,
     showToast,
   } = useStore();
 
-  const [filter, setFilter] = useState<'all' | MemberEditStatus>('pending');
+  const [filter, setFilter] = useState<'all' | MemberEditStatus>('all');
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -155,6 +160,25 @@ export function AdminMemberEditsPanel() {
     }
   };
 
+  const handleRevert = async (req: MemberEditRequest) => {
+    setBusyId(req.id);
+    try {
+      const res = await revertMemberEditRequest(req.id, reviewNotes[req.id]?.trim() || undefined);
+      if (!res.ok) {
+        showToast(res.error || 'পূর্বাবস্থায় ফেরানো যায়নি', 'error');
+        return;
+      }
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(req.id);
+        return next;
+      });
+      showToast(`'${req.memberName}'-এর তথ্য পূর্বাবস্থায় ফিরিয়ে নেওয়া হয়েছে`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleBulkApprove = async (ids: string[]) => {
     if (ids.length === 0) return;
     setBulkBusy(true);
@@ -188,7 +212,7 @@ export function AdminMemberEditsPanel() {
       }
       setSelectedIds(new Set());
       const deleted = res.deleted ?? ids.length;
-      showToast(`${toBnDigits(deleted)} টি সংশোধন আবেদন মুছে ফেলা হয়েছে`);
+      showToast(`${toBnDigits(deleted)} টি সংশোধন রেকর্ড মুছে ফেলা হয়েছে`);
     } finally {
       setBulkBusy(false);
     }
@@ -199,26 +223,31 @@ export function AdminMemberEditsPanel() {
     : pendingConfirm.mode === 'bulk_approve'
       ? 'নির্বাচিত সংশোধন অনুমোদন করুন'
       : pendingConfirm.mode === 'bulk_delete'
-        ? 'নির্বাচিত সংশোধন মুছে ফেলুন'
-        : pendingConfirm.mode === 'single' && pendingConfirm.action === 'reject'
-          ? 'সংশোধন আবেদন বাতিল করুন'
-          : 'সদস্যের সংশোধন অনুমোদন করুন';
+        ? 'নির্বাচিত রেকর্ড মুছে ফেলুন'
+        : pendingConfirm.mode === 'single' && pendingConfirm.action === 'revert'
+          ? 'তথ্য পূর্বাবস্থায় ফিরুন'
+          : pendingConfirm.mode === 'single' && pendingConfirm.action === 'reject'
+            ? 'সংশোধন আবেদন বাতিল করুন'
+            : 'সদস্যের সংশোধন অনুমোদন করুন';
 
   const confirmMessage = !pendingConfirm
     ? ''
     : pendingConfirm.mode === 'bulk_approve'
       ? `আপনি কি নির্বাচিত ${toBnDigits(pendingConfirm.ids.length)} টি অপেক্ষমাণ সংশোধন আবেদন একসাথে অনুমোদন করে প্রোফাইলে সেভ করতে চান?`
       : pendingConfirm.mode === 'bulk_delete'
-        ? `আপনি কি নির্বাচিত ${toBnDigits(pendingConfirm.ids.length)} টি সংশোধন আবেদন স্থায়ীভাবে মুছে ফেলতে চান? (সদস্যদের মূল প্রোফাইল তথ্য অক্ষত থাকবে।)`
+        ? `আপনি কি নির্বাচিত ${toBnDigits(pendingConfirm.ids.length)} টি সংশোধন রেকর্ড স্থায়ীভাবে মুছে ফেলতে চান? (সদস্যদের মূল প্রোফাইল তথ্য অক্ষত থাকবে।)`
         : pendingConfirm.mode === 'single'
-          ? pendingConfirm.action === 'reject'
-            ? `আপনি কি '${pendingConfirm.req.memberName}'-এর সংশোধন আবেদনটি রিজেক্ট করতে চান?`
-            : `আপনি কি '${pendingConfirm.req.memberName}'-এর প্রস্তাবিত তথ্য প্রোফাইলে সেভ ও অনুমোদন করতে চান?`
+          ? pendingConfirm.action === 'revert'
+            ? `আপনি কি '${pendingConfirm.req.memberName}'-এর এই পরিবর্তনটি বাতিল করে পূর্বের তথ্য ও ছবি ফিরিয়ে আনতে চান?`
+            : pendingConfirm.action === 'reject'
+              ? `আপনি কি '${pendingConfirm.req.memberName}'-এর সংশোধন আবেদনটি রিজেক্ট করতে চান?`
+              : `আপনি কি '${pendingConfirm.req.memberName}'-এর প্রস্তাবিত তথ্য প্রোফাইলে সেভ ও অনুমোদন করতে চান?`
           : '';
 
   const confirmTone =
     pendingConfirm?.mode === 'bulk_delete' ||
-    (pendingConfirm?.mode === 'single' && pendingConfirm.action === 'reject')
+    (pendingConfirm?.mode === 'single' &&
+      (pendingConfirm.action === 'reject' || pendingConfirm.action === 'revert'))
       ? 'danger'
       : 'primary';
 
@@ -228,22 +257,33 @@ export function AdminMemberEditsPanel() {
       ? 'মুছে ফেলা হচ্ছে...'
       : pendingConfirm.mode === 'bulk_approve'
         ? 'অনুমোদন হচ্ছে...'
-        : pendingConfirm.mode === 'single' && pendingConfirm.action === 'reject'
-          ? 'বাতিল হচ্ছে...'
-          : 'সেভ হচ্ছে...';
+        : pendingConfirm.mode === 'single' && pendingConfirm.action === 'revert'
+          ? 'পূর্বাবস্থায় ফেরানো হচ্ছে...'
+          : pendingConfirm.mode === 'single' && pendingConfirm.action === 'reject'
+            ? 'বাতিল হচ্ছে...'
+            : 'সেভ হচ্ছে...';
 
   const confirmBusy = Boolean(
     pendingConfirm &&
       (pendingConfirm.mode === 'single' ? busyId === pendingConfirm.req.id : bulkBusy),
   );
 
+  const filterTabs: Array<{ id: 'all' | MemberEditStatus; label: string }> = [
+    { id: 'all', label: `সকল (${toBnDigits(memberEditRequests.length)})` },
+    { id: 'approved', label: `কার্যকর (${toBnDigits(counts.approved)})` },
+    { id: 'rejected', label: `ফেরত / বাতিল (${toBnDigits(counts.rejected)})` },
+    ...(counts.pending > 0
+      ? [{ id: 'pending' as const, label: `অপেক্ষমাণ (${toBnDigits(counts.pending)})` }]
+      : []),
+  ];
+
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">সদস্য তথ্য ও ছবি সংশোধন আবেদন</h2>
+          <h2 className="text-lg font-bold text-slate-900">সদস্য তথ্য ও ছবি সংশোধন ইতিহাস</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            সদস্যরা নিজেরা তথ্য বা ছবি পরিবর্তন করলে এখানে দেখা যাবে — এক বা একাধিক আবেদন সিলেক্ট করে একসাথে অ্যাপ্রুভ বা ডিলিট করতে পারবেন।
+            সদস্যরা তথ্য বা ছবি পরিবর্তন করলে তা স্বয়ংক্রিয়ভাবে আপডেট হয়ে যায়। এখানে সব পরিবর্তন দেখা যাবে — প্রয়োজনে &lsquo;পূর্বাবস্থায় ফিরুন&rsquo; বাটনে ক্লিক করে আগের তথ্য ফিরিয়ে নিতে পারবেন।
           </p>
         </div>
         <button
@@ -259,14 +299,7 @@ export function AdminMemberEditsPanel() {
 
       {/* Filter buttons */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-        {(
-          [
-            { id: 'pending', label: `অপেক্ষমাণ (${toBnDigits(counts.pending)})` },
-            { id: 'approved', label: `অনুমোদিত (${toBnDigits(counts.approved)})` },
-            { id: 'rejected', label: `বাতিলকৃত (${toBnDigits(counts.rejected)})` },
-            { id: 'all', label: `সকল (${toBnDigits(memberEditRequests.length)})` },
-          ] as const
-        ).map((item) => (
+        {filterTabs.map((item) => (
           <button
             key={item.id}
             type="button"
@@ -339,7 +372,7 @@ export function AdminMemberEditsPanel() {
             </div>
           ) : (
             <span className="text-[11px] text-slate-500">
-              একাধিক আবেদন সিলেক্ট করতে বামপাশের বক্সে টিক দিন
+              একাধিক রেকর্ড মুছতে বামপাশের বক্সে টিক দিন
             </span>
           )}
         </div>
@@ -349,9 +382,7 @@ export function AdminMemberEditsPanel() {
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-10 text-center space-y-2">
           <UserCheck className="w-8 h-8 text-slate-400 mx-auto" />
           <p className="text-sm font-medium text-slate-700">
-            {filter === 'pending'
-              ? 'কোনো অপেক্ষমাণ সংশোধন আবেদন নেই'
-              : 'এই তালিকায় কোনো আবেদন পাওয়া যায়নি'}
+            এই তালিকায় কোনো তথ্য সংশোধন রেকর্ড পাওয়া যায়নি
           </p>
         </div>
       ) : (
@@ -362,6 +393,8 @@ export function AdminMemberEditsPanel() {
             );
             const hasPhotoChange = req.proposedData.photoUrl !== undefined;
             const isSelected = selectedIds.has(req.id);
+            const isAuto = req.reviewedBy === 'auto';
+            const reverted = req.status === 'rejected' && isRevertedNote(req.reviewNote);
 
             return (
               <div
@@ -378,7 +411,7 @@ export function AdminMemberEditsPanel() {
                       type="checkbox"
                       checked={isSelected}
                       disabled={bulkBusy}
-                      aria-label={`${req.memberName}-এর আবেদন সিলেক্ট করুন`}
+                      aria-label={`${req.memberName}-এর রেকর্ড সিলেক্ট করুন`}
                       onChange={() => toggleSelectOne(req.id)}
                       className="mt-1 w-4 h-4 rounded border-slate-300 accent-blue-700 shrink-0 cursor-pointer"
                     />
@@ -396,28 +429,34 @@ export function AdminMemberEditsPanel() {
                               ? 'bg-amber-100 text-amber-800'
                               : req.status === 'approved'
                                 ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-red-100 text-red-700'
+                                : reverted
+                                  ? 'bg-slate-200 text-slate-800'
+                                  : 'bg-red-100 text-red-700'
                           }`}
                         >
                           {req.status === 'pending'
                             ? 'অপেক্ষমাণ'
                             : req.status === 'approved'
-                              ? 'অনুমোদিত'
-                              : 'বাতিলকৃত'}
+                              ? isAuto
+                                ? 'স্বয়ংক্রিয় আপডেট'
+                                : 'অনুমোদিত'
+                              : reverted
+                                ? 'পূর্বাবস্থায় ফেরত'
+                                : 'বাতিলকৃত'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 tabular-nums">
-                        আবেদনের সময়: {formatDateTimeBn(req.createdAt)}
-                        {req.reviewedAt
-                          ? ` · পর্যালোচনা: ${formatDateTimeBn(req.reviewedAt)} (${req.reviewedBy || 'admin'})`
+                        পরিবর্তনের সময়: {formatDateTimeBn(req.createdAt)}
+                        {req.reviewedAt && !isAuto
+                          ? ` · একশন: ${formatDateTimeBn(req.reviewedAt)} (${req.reviewedBy || 'admin'})`
                           : ''}
                       </p>
                       {req.reason ? (
                         <p className="text-xs text-slate-700 pt-1">
-                          <span className="font-semibold">সদস্যের মন্তব্য:</span> {req.reason}
+                          <span className="font-semibold">মন্তব্য:</span> {req.reason}
                         </p>
                       ) : null}
-                      {req.reviewNote ? (
+                      {req.reviewNote && !isAuto ? (
                         <p className="text-xs text-slate-600">
                           <span className="font-semibold">এডমিন নোট:</span> {req.reviewNote}
                         </p>
@@ -445,7 +484,7 @@ export function AdminMemberEditsPanel() {
                     </div>
 
                     <div className="space-y-1.5">
-                      <p className="text-[11px] font-semibold text-blue-700">নতুন প্রস্তাবিত ছবি</p>
+                      <p className="text-[11px] font-semibold text-blue-700">নতুন ছবি</p>
                       <div className="flex items-center gap-3">
                         {req.proposedData.photoUrl ? (
                           <ResilientImage
@@ -455,11 +494,11 @@ export function AdminMemberEditsPanel() {
                           />
                         ) : (
                           <div className="w-16 h-16 rounded-full bg-red-50 text-red-600 font-bold text-xs flex items-center justify-center border border-red-200 text-center px-1">
-                            ছবি সরানো হবে
+                            ছবি সরানো হয়েছে
                           </div>
                         )}
                         <span className="text-xs font-medium text-slate-800">
-                          {req.proposedData.photoUrl ? 'নতুন আপলোডকৃত ছবি' : 'প্রোফাইল ছবি মুছে ফেলা হবে'}
+                          {req.proposedData.photoUrl ? 'নতুন আপলোডকৃত ছবি' : 'প্রোফাইল ছবি মুছে ফেলা হয়েছে'}
                         </span>
                       </div>
                     </div>
@@ -496,7 +535,28 @@ export function AdminMemberEditsPanel() {
                   </div>
                 ) : null}
 
-                {req.status === 'pending' ? (
+                {req.status === 'approved' ? (
+                  <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <input
+                      type="text"
+                      value={reviewNotes[req.id] || ''}
+                      onChange={(e) =>
+                        setReviewNotes((prev) => ({ ...prev, [req.id]: e.target.value }))
+                      }
+                      placeholder="পূর্বাবস্থায় ফেরানোর কারণ (ঐচ্ছিক)"
+                      className="flex-1 px-3 py-2 min-h-[38px] text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyId === req.id || bulkBusy}
+                      onClick={() => setPendingConfirm({ mode: 'single', req, action: 'revert' })}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-60 cursor-pointer shrink-0"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" />
+                      <span>{busyId === req.id ? 'ফেরানো হচ্ছে...' : 'পূর্বাবস্থায় ফিরুন'}</span>
+                    </button>
+                  </div>
+                ) : req.status === 'pending' ? (
                   <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <input
                       type="text"
@@ -550,6 +610,8 @@ export function AdminMemberEditsPanel() {
           if (pendingConfirm.mode === 'single') {
             if (pendingConfirm.action === 'approve') {
               await handleApprove(pendingConfirm.req);
+            } else if (pendingConfirm.action === 'revert') {
+              await handleRevert(pendingConfirm.req);
             } else {
               await handleReject(pendingConfirm.req);
             }

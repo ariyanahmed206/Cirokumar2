@@ -2302,6 +2302,8 @@ interface StoredSiteExtras {
   memberDmThreadStates?: Record<string, StoredDmThreadState>;
   memberReferrals?: Record<string, StoredMemberReferral>;
   referralBackfillNazmulCks101Done?: boolean;
+  referralCapNazmul579Done?: boolean;
+  noisySignupNotifsCleanedDone?: boolean;
   headlineTicker?: {
     enabled: boolean;
     customHeadlines: string[];
@@ -2707,7 +2709,7 @@ async function fetchFreshBootstrapPayload(options: {
           .from('notifications')
           .select('id, title, message, created_at, link')
           .order('inserted_at', { ascending: false })
-          .limit(200),
+          .limit(30),
         SECONDARY_TIMEOUT_MS,
         timeoutErr as any,
       ),
@@ -4853,17 +4855,6 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
       await saveSiteExtras(extrasPatch);
     }
 
-    const notifId = makeId('ntf');
-    await supabase!.from('notifications').insert({
-      id: notifId,
-      title: 'নতুন সদস্য যুক্ত হয়েছেন',
-      message: savedReferral
-        ? `${name} (${area}) ${savedReferral.referrerName} (${savedReferral.referrerMemberNo})-এর ইনভাইটে চিরকুমার সংঘ বাংলাদেশ-এ নিবন্ধন করেছেন।`
-        : `${name} (${area}) চিরকুমার সংঘ বাংলাদেশ-এ নিবন্ধন করেছেন।`,
-      created_at: joinedAt,
-      link: `/member/${id}`,
-    });
-
     const caller = await resolveStaffSession(req);
     if (caller?.role === 'moderator') {
       await recordModeratorActivity(
@@ -4873,7 +4864,7 @@ app.post('/api/members', requireSupabase, rateLimit('biodata', 15, 60_000), asyn
           entityType: 'member',
           entityId: id,
           summary: `নতুন সদস্য '${name}' (${memberNo}) যোগ করেছেন`,
-          afterData: { ...data, _autoNotificationId: notifId },
+          afterData: { ...data },
         },
         caller,
       );
@@ -8443,8 +8434,74 @@ app.post(
     const reason = cleanText(b.reason, 400) || null;
     const extrasForBefore = await loadSiteExtras();
     const beforeData = mapMemberRow(liveMember, true, true, extrasForBefore.memberBloodGroups);
+    // Preserve exact raw photo_url only when photo is changing so admin revert restores it losslessly
+    if (proposedData.photoUrl !== undefined) {
+      beforeData.photoUrl = liveMember.photo_url || undefined;
+    }
     const id = makeId('mer');
     const nowIso = new Date().toISOString();
+
+    const memberUpdates: Record<string, any> = {};
+    if (proposedData.name !== undefined) memberUpdates.name = proposedData.name;
+    if (proposedData.age !== undefined) memberUpdates.age = Number(proposedData.age);
+    if (proposedData.profession !== undefined) memberUpdates.profession = proposedData.profession;
+    if (proposedData.area !== undefined) memberUpdates.area = proposedData.area;
+    if (proposedData.bloodGroup !== undefined)
+      memberUpdates.blood_group = proposedData.bloodGroup || null;
+    if (proposedData.education !== undefined) memberUpdates.education = proposedData.education || null;
+    if (proposedData.phone !== undefined) memberUpdates.phone = proposedData.phone || null;
+    if (proposedData.email !== undefined) memberUpdates.email = proposedData.email || null;
+    if (proposedData.hobbies !== undefined) memberUpdates.hobbies = proposedData.hobbies || null;
+    if (proposedData.about !== undefined) memberUpdates.about = proposedData.about || null;
+    if (proposedData.photoVisible !== undefined)
+      memberUpdates.photo_visible = Boolean(proposedData.photoVisible);
+    if (proposedData.photoUrl !== undefined) memberUpdates.photo_url = proposedData.photoUrl || null;
+
+    if (proposedData.bloodGroup !== undefined) {
+      await saveMemberBloodGroupExtra(liveMember.id, proposedData.bloodGroup || null);
+    }
+
+    let updatedMemberRow: Record<string, any> = liveMember;
+    if (Object.keys(memberUpdates).length > 0) {
+      let { data: afterMember, error: updMemErr } = await supabase!
+        .from('members')
+        .update(memberUpdates)
+        .eq('id', liveMember.id)
+        .select('*')
+        .maybeSingle();
+      if (updMemErr && isMissingSchemaError(updMemErr) && 'blood_group' in memberUpdates) {
+        const { blood_group: _ignore, ...fallbackUpdates } = memberUpdates;
+        if (Object.keys(fallbackUpdates).length > 0) {
+          const retry = await supabase!
+            .from('members')
+            .update(fallbackUpdates)
+            .eq('id', liveMember.id)
+            .select('*')
+            .maybeSingle();
+          afterMember = retry.data;
+          updMemErr = retry.error;
+        } else {
+          afterMember = liveMember;
+          updMemErr = null;
+        }
+      }
+      if (updMemErr) {
+        res.status(500).json({ error: 'তথ্য আপডেট করা যায়নি' });
+        return;
+      }
+      if (afterMember) updatedMemberRow = afterMember;
+    }
+
+    const latestExtras = await loadSiteExtras();
+    const updatedMemberMapped = mapMemberRow(
+      updatedMemberRow,
+      false,
+      false,
+      latestExtras.memberBloodGroups,
+      latestExtras.memberUsernames,
+      latestExtras.memberReferrals,
+    );
+    const autoReviewNote = 'স্বয়ংক্রিয়ভাবে অনুমোদিত';
 
     const primaryRes = await supabase!
       .from('member_edit_requests')
@@ -8454,16 +8511,24 @@ app.post(
         member_no: liveMember.member_no,
         member_name: liveMember.name,
         reason,
-        status: 'pending',
+        status: 'approved',
         before_data: beforeData,
         proposed_data: proposedData,
         created_at: nowIso,
+        reviewed_at: nowIso,
+        reviewed_by: 'auto',
+        review_note: autoReviewNote,
       })
       .select()
       .single();
 
     if (!primaryRes.error && primaryRes.data) {
-      res.status(201).json({ request: mapPrimaryEditRow(primaryRes.data) });
+      invalidateBootstrapCache();
+      res.status(201).json({
+        request: mapPrimaryEditRow(primaryRes.data),
+        member: updatedMemberMapped,
+        autoApproved: true,
+      });
       return;
     }
 
@@ -8476,16 +8541,16 @@ app.post(
           action: 'update',
           entity_type: 'member_edit_request',
           entity_id: liveMember.id,
-          summary: reason || `${liveMember.name}-এর তথ্য সংশোধন আবেদন`,
+          summary: reason || `${liveMember.name}-এর তথ্য সংশোধন (স্বয়ংক্রিয়)`,
           before_data: beforeData,
           after_data: {
             memberNo: liveMember.member_no,
             memberName: liveMember.name,
-            status: 'pending',
+            status: 'approved',
             proposedData,
-            reviewedAt: null,
-            reviewedBy: null,
-            reviewNote: null,
+            reviewedAt: nowIso,
+            reviewedBy: 'auto',
+            reviewNote: autoReviewNote,
           },
           created_at: nowIso,
           expires_at: '2099-12-31T00:00:00.000Z',
@@ -8494,12 +8559,35 @@ app.post(
         .single();
 
       if (!fbRes.error && fbRes.data) {
-        res.status(201).json({ request: mapFallbackEditRow(fbRes.data) });
+        invalidateBootstrapCache();
+        res.status(201).json({
+          request: mapFallbackEditRow(fbRes.data),
+          member: updatedMemberMapped,
+          autoApproved: true,
+        });
         return;
       }
     }
 
-    res.status(500).json({ error: 'সংশোধন আবেদন জমা দেওয়া যায়নি' });
+    invalidateBootstrapCache();
+    res.status(201).json({
+      request: {
+        id,
+        memberId: liveMember.id,
+        memberNo: liveMember.member_no,
+        memberName: liveMember.name,
+        reason: reason || undefined,
+        status: 'approved',
+        beforeData,
+        proposedData,
+        createdAt: nowIso,
+        reviewedAt: nowIso,
+        reviewedBy: 'auto',
+        reviewNote: autoReviewNote,
+      },
+      member: updatedMemberMapped,
+      autoApproved: true,
+    });
   },
 );
 
@@ -8935,6 +9023,181 @@ app.post(
         },
       })
       .eq('id', id);
+    res.json({ ok: true });
+  },
+);
+
+app.post(
+  '/api/admin/member-edit-requests/:id/revert',
+  requireSupabase,
+  requireStaff,
+  async (req, res) => {
+    const id = cleanText(req.params.id, 80);
+    const adminUsername = res.locals.adminUser as string;
+    const reviewNote =
+      cleanText(req.body?.reviewNote, 300) || 'এডমিন কর্তৃক পূর্বাবস্থায় ফিরিয়ে নেওয়া হয়েছে';
+    const nowIso = new Date().toISOString();
+
+    const { data: primaryRow, error: pErr } = await supabase!
+      .from('member_edit_requests')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    let source: 'primary' | 'fallback' | null = null;
+    let memberId = '';
+    let status = '';
+    let beforeData: Record<string, any> = {};
+    let proposedData: Record<string, any> = {};
+    let fallbackRow: Record<string, any> | null = null;
+
+    if (!pErr && primaryRow) {
+      source = 'primary';
+      memberId = primaryRow.member_id;
+      status = primaryRow.status;
+      beforeData = primaryRow.before_data || {};
+      proposedData = primaryRow.proposed_data || {};
+    } else {
+      const { data: fbRow } = await supabase!
+        .from('moderator_activities')
+        .select('*')
+        .eq('id', id)
+        .eq('entity_type', 'member_edit_request')
+        .maybeSingle();
+      if (fbRow) {
+        source = 'fallback';
+        fallbackRow = fbRow;
+        memberId = fbRow.entity_id;
+        status = fbRow.after_data?.status || 'pending';
+        beforeData = fbRow.before_data || {};
+        proposedData = fbRow.after_data?.proposedData || {};
+      }
+    }
+
+    if (!source) {
+      res.status(404).json({ error: 'সংশোধন রেকর্ডটি পাওয়া যায়নি' });
+      return;
+    }
+    if (status !== 'approved') {
+      res.status(409).json({ error: 'এই সংশোধনটি ইতিমধ্যে পূর্বাবস্থায় ফেরানো হয়েছে বা কার্যকর নয়' });
+      return;
+    }
+
+    const revertUpdates: Record<string, any> = {};
+    if (proposedData.name !== undefined && beforeData.name !== undefined) {
+      revertUpdates.name = beforeData.name;
+    }
+    if (proposedData.age !== undefined && beforeData.age !== undefined) {
+      revertUpdates.age = Number(beforeData.age);
+    }
+    if (proposedData.profession !== undefined && beforeData.profession !== undefined) {
+      revertUpdates.profession = beforeData.profession;
+    }
+    if (proposedData.area !== undefined && beforeData.area !== undefined) {
+      revertUpdates.area = beforeData.area;
+    }
+    if (proposedData.bloodGroup !== undefined) {
+      const prevBg = beforeData.bloodGroup || null;
+      revertUpdates.blood_group = prevBg;
+      await saveMemberBloodGroupExtra(memberId, prevBg);
+    }
+    if (proposedData.education !== undefined) {
+      revertUpdates.education = beforeData.education || null;
+    }
+    if (proposedData.phone !== undefined) {
+      revertUpdates.phone = beforeData.phone || null;
+    }
+    if (proposedData.email !== undefined) {
+      revertUpdates.email = beforeData.email || null;
+    }
+    if (proposedData.hobbies !== undefined) {
+      revertUpdates.hobbies = beforeData.hobbies || null;
+    }
+    if (proposedData.about !== undefined) {
+      revertUpdates.about = beforeData.about || null;
+    }
+    if (proposedData.photoVisible !== undefined && beforeData.photoVisible !== undefined) {
+      revertUpdates.photo_visible = Boolean(beforeData.photoVisible);
+    }
+    if (proposedData.photoUrl !== undefined) {
+      const prevPhoto = beforeData.photoUrl;
+      if (!prevPhoto) {
+        revertUpdates.photo_url = null;
+      } else if (typeof prevPhoto === 'string' && !prevPhoto.trim().startsWith('/api/media/')) {
+        revertUpdates.photo_url = prevPhoto;
+      }
+    }
+
+    if (Object.keys(revertUpdates).length > 0) {
+      const { data: beforeMember } = await supabase!
+        .from('members')
+        .select('*')
+        .eq('id', memberId)
+        .maybeSingle();
+      let { data: afterMember, error: updMemErr } = await supabase!
+        .from('members')
+        .update(revertUpdates)
+        .eq('id', memberId)
+        .select('*')
+        .maybeSingle();
+      if (updMemErr && isMissingSchemaError(updMemErr) && 'blood_group' in revertUpdates) {
+        const { blood_group: _ignore, ...fallbackUpdates } = revertUpdates;
+        if (Object.keys(fallbackUpdates).length > 0) {
+          const retry = await supabase!
+            .from('members')
+            .update(fallbackUpdates)
+            .eq('id', memberId)
+            .select('*')
+            .maybeSingle();
+          afterMember = retry.data;
+          updMemErr = retry.error;
+        } else {
+          afterMember = beforeMember;
+          updMemErr = null;
+        }
+      }
+      if (updMemErr) {
+        res.status(500).json({ error: 'সদস্যের তথ্য পূর্বাবস্থায় ফেরানো যায়নি' });
+        return;
+      }
+      if (beforeMember && afterMember) {
+        await recordModeratorActivity(res, {
+          action: 'update',
+          entityType: 'member',
+          entityId: memberId,
+          summary: `সদস্য '${beforeMember.name}'-এর স্বয়ংক্রিয় তথ্য সংশোধন পূর্বাবস্থায় ফিরিয়ে নিয়েছেন`,
+          beforeData: beforeMember,
+          afterData: afterMember,
+        });
+      }
+    }
+
+    if (source === 'primary') {
+      await supabase!
+        .from('member_edit_requests')
+        .update({
+          status: 'rejected',
+          reviewed_at: nowIso,
+          reviewed_by: adminUsername,
+          review_note: reviewNote,
+        })
+        .eq('id', id);
+    } else if (fallbackRow) {
+      await supabase!
+        .from('moderator_activities')
+        .update({
+          after_data: {
+            ...(fallbackRow.after_data || {}),
+            status: 'rejected',
+            reviewedAt: nowIso,
+            reviewedBy: adminUsername,
+            reviewNote,
+          },
+        })
+        .eq('id', id);
+    }
+
+    invalidateBootstrapCache();
     res.json({ ok: true });
   },
 );
@@ -9767,7 +10030,7 @@ app.post('/api/admin/backup-export-chunk', requireSupabase, requireSuperAdmin, a
         supabase!.from('notices').select('*').order('created_at', { ascending: false }).limit(300),
         supabase!.from('news').select('*').order('published_at', { ascending: false }).limit(200),
         supabase!.from('payments').select('*').limit(100),
-        supabase!.from('notifications').select('*').order('inserted_at', { ascending: false }).limit(300),
+        supabase!.from('notifications').select('*').order('inserted_at', { ascending: false }).limit(30),
         supabase!.from('site_settings').select('*').eq('id', 1).maybeSingle(),
         loadSiteExtras(true),
       ]);
@@ -17119,7 +17382,7 @@ async function startServer() {
       void (async () => {
         try {
           const extras = await loadSiteExtras(true);
-          if (!extras.referralBackfillNazmulCks101Done) {
+          if (!extras.referralCapNazmul579Done) {
             const { data: members, error: memErr } = await supabase!
               .from('members')
               .select('id, member_no, name, joined_at');
@@ -17128,40 +17391,81 @@ async function startServer() {
                 (m) => String(m.member_no || '').toUpperCase() === 'CKS-101',
               );
               if (nazmul) {
+                const parseMemberSeq = (no: unknown): number => {
+                  const match = String(no || '').match(/(\d+)/);
+                  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+                };
+                const nazmulId = String(nazmul.id);
+                const nazmulNoUpper = String(nazmul.member_no || '').toUpperCase();
+                const otherMembers = members
+                  .filter((m) => String(m.id) !== nazmulId)
+                  .sort((a, b) => {
+                    const seqDiff = parseMemberSeq(a.member_no) - parseMemberSeq(b.member_no);
+                    if (seqDiff !== 0) return seqDiff;
+                    const dateDiff = String(a.joined_at || '').localeCompare(String(b.joined_at || ''));
+                    if (dateDiff !== 0) return dateDiff;
+                    return String(a.id).localeCompare(String(b.id));
+                  });
                 const nextReferrals: Record<string, StoredMemberReferral> = {
                   ...(extras.memberReferrals || {}),
                 };
-                let assigned = 0;
-                for (const m of members) {
-                  if (String(m.id) === String(nazmul.id)) {
-                    delete nextReferrals[String(m.id)];
-                    continue;
+                delete nextReferrals[nazmulId];
+                const FIRST_NAZMUL_REF_LIMIT = 579;
+                let keptNazmul = 0;
+                let clearedNazmul = 0;
+                otherMembers.forEach((m, idx) => {
+                  const mid = String(m.id);
+                  const existing = nextReferrals[mid];
+                  const isNazmulRef =
+                    existing &&
+                    (String(existing.referrerId || '') === nazmulId ||
+                      String(existing.referrerMemberNo || '').toUpperCase() === nazmulNoUpper);
+                  if (idx < FIRST_NAZMUL_REF_LIMIT) {
+                    if (!existing || isNazmulRef) {
+                      nextReferrals[mid] = {
+                        referrerId: nazmulId,
+                        referrerMemberNo: String(nazmul.member_no),
+                        referrerName: String(nazmul.name),
+                        referredAt: m.joined_at
+                          ? `${String(m.joined_at)}T00:00:00.000Z`
+                          : new Date().toISOString(),
+                      };
+                      keptNazmul += 1;
+                    }
+                  } else if (isNazmulRef) {
+                    delete nextReferrals[mid];
+                    clearedNazmul += 1;
                   }
-                  nextReferrals[String(m.id)] = {
-                    referrerId: String(nazmul.id),
-                    referrerMemberNo: String(nazmul.member_no),
-                    referrerName: String(nazmul.name),
-                    referredAt: m.joined_at
-                      ? `${String(m.joined_at)}T00:00:00.000Z`
-                      : new Date().toISOString(),
-                  };
-                  assigned += 1;
-                }
+                });
                 const saved = await saveSiteExtras({
                   memberReferrals: nextReferrals,
                   referralBackfillNazmulCks101Done: true,
+                  referralCapNazmul579Done: true,
                 });
                 if (saved) {
                   invalidateBootstrapCache();
                   console.log(
-                    `One-time referral backfill complete: ${assigned} members -> ${nazmul.name} (${nazmul.member_no})`,
+                    `One-time referral cap complete: ${keptNazmul} kept for ${nazmul.name} (${nazmul.member_no}), ${clearedNazmul} auto-referrals cleared.`,
                   );
                 }
               }
             }
           }
+          if (!extras.noisySignupNotifsCleanedDone) {
+            const { error: delErr } = await supabase!
+              .from('notifications')
+              .delete()
+              .eq('title', 'নতুন সদস্য যুক্ত হয়েছেন');
+            if (!delErr) {
+              await saveSiteExtras({ noisySignupNotifsCleanedDone: true });
+              invalidateBootstrapCache({ mediaChanged: false });
+              console.log('One-time cleanup complete: removed noisy member signup notifications.');
+            } else {
+              console.error('Signup notifications cleanup error:', delErr.message);
+            }
+          }
         } catch (err) {
-          console.error('One-time referral backfill error:', err);
+          console.error('One-time startup maintenance error:', err);
         }
       })()
         .then(() => warmMediaManifestCache())
