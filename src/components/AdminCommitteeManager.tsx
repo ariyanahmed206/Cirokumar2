@@ -255,8 +255,88 @@ interface BulkManualRow {
   rowId: string;
   name: string;
   role: string;
+  memberNo?: string;
+  linkedMemberId?: string;
   photoUrl: string;
+  photoIsCustom?: boolean;
   readingPhoto: boolean;
+}
+
+const BN_TO_EN_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+function toEnDigits(input: string): string {
+  return (input || '').replace(/[০-৯]/g, (d) => BN_TO_EN_DIGITS[d] || d);
+}
+
+function normalizeMemberNoKey(raw: string): string {
+  const en = toEnDigits(raw).trim().toUpperCase();
+  if (!en) return '';
+  const digits = en.replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  const num = Number(digits);
+  return Number.isFinite(num) && num > 0 ? String(num) : '';
+}
+
+function findMemberByMemberNo(rawNo: string, members: Member[]): Member | undefined {
+  const trimmed = toEnDigits(rawNo).trim().toUpperCase();
+  if (!trimmed) return undefined;
+  const exact = members.find((m) => toEnDigits(m.memberNo).trim().toUpperCase() === trimmed);
+  if (exact) return exact;
+  const key = normalizeMemberNoKey(trimmed);
+  if (!key) return undefined;
+  return members.find((m) => normalizeMemberNoKey(m.memberNo) === key);
+}
+
+function findBiodataMatchesForRow(
+  name: string,
+  memberNo: string,
+  members: Member[],
+): Member[] {
+  const qName = (name || '').trim().toLowerCase();
+  const qNoKey = normalizeMemberNoKey(memberNo || '');
+  const tokens = qName
+    .replace(/[.,।:;()\-–—/]+/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.replace(/^(মোঃ|মো:|মোহাম্মদ|মোহাম্মাদ|md\.?)$/i, '').trim())
+    .filter((t) => t.length >= 2);
+
+  if (!qNoKey && qName.length < 2) return [];
+
+  const scored: Array<{ m: Member; score: number }> = [];
+  for (const m of members) {
+    let score = 0;
+    const mName = m.name.toLowerCase();
+    if (qNoKey && normalizeMemberNoKey(m.memberNo) === qNoKey) {
+      score += 1000;
+    }
+    if (qName.length >= 2) {
+      if (mName === qName) score += 500;
+      else if (mName.includes(qName) || qName.includes(mName)) score += 300;
+      else if (tokens.length > 0) {
+        let hit = 0;
+        for (const t of tokens) {
+          if (mName.includes(t)) hit += 1;
+        }
+        if (hit > 0) score += hit * 60;
+      }
+    }
+    if (score > 0) scored.push({ m, score });
+  }
+  scored.sort(
+    (a, b) => b.score - a.score || numericMemberNo(a.m.memberNo) - numericMemberNo(b.m.memberNo),
+  );
+  return scored.slice(0, 15).map((s) => s.m);
 }
 
 function createEmptyBulkManualRow(seed?: string): BulkManualRow {
@@ -264,7 +344,10 @@ function createEmptyBulkManualRow(seed?: string): BulkManualRow {
     rowId: `row_${seed || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`}`,
     name: '',
     role: '',
+    memberNo: '',
+    linkedMemberId: undefined,
     photoUrl: '',
+    photoIsCustom: false,
     readingPhoto: false,
   };
 }
@@ -1040,7 +1123,7 @@ export function AdminCommitteeManager() {
         showToast(res.error || 'ছবি পড়া যায়নি', 'error');
         return;
       }
-      updateBulkManualRow(rowId, { photoUrl: res.dataUrl });
+      updateBulkManualRow(rowId, { photoUrl: res.dataUrl, photoIsCustom: true });
     } finally {
       updateBulkManualRow(rowId, { readingPhoto: false });
     }
@@ -1059,6 +1142,41 @@ export function AdminCommitteeManager() {
     });
   };
 
+  const saveMixedCommitteeRows = async (
+    rows: BulkManualRow[],
+    defaultRole: string,
+    onProgress: (done: number, total: number) => void,
+  ): Promise<{ addedCount: number; failedIndices: number[] }> => {
+    if (!selectedCommittee) return { addedCount: 0, failedIndices: rows.map((_, i) => i) };
+    const failedIndices: number[] = [];
+    let addedCount = 0;
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      const cleanName = r.name.trim();
+      const cleanRole = r.role.trim() || defaultRole.trim() || 'সদস্য';
+      const linkedMem = r.linkedMemberId ? membersById.get(r.linkedMemberId) : undefined;
+      let ok = false;
+      if (linkedMem) {
+        ok = await assignCommitteeMember(selectedCommittee.id, linkedMem.id, cleanRole, {
+          name: cleanName,
+          ...(r.photoIsCustom && r.photoUrl ? { photoUrl: r.photoUrl } : {}),
+        });
+      } else {
+        ok = await assignExternalCommitteeMember(selectedCommittee.id, {
+          name: cleanName,
+          role: cleanRole,
+          ...(r.photoUrl ? { photoUrl: r.photoUrl } : {}),
+        });
+      }
+      if (ok) addedCount += 1;
+      else failedIndices.push(i);
+      onProgress(i + 1, rows.length);
+    }
+
+    return { addedCount, failedIndices };
+  };
+
   const handleBulkManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCommittee) return;
@@ -1067,23 +1185,33 @@ export function AdminCommitteeManager() {
       showToast('কমপক্ষে একজনের নাম লিখুন', 'error');
       return;
     }
-    const items = validRows.map((r) => ({
-      name: r.name.trim(),
-      role: r.role.trim() || bulkManualDefaultRole.trim() || 'সদস্য',
-      photoUrl: r.photoUrl || undefined,
-    }));
+    const hasLinked = validRows.some((r) => Boolean(r.linkedMemberId && membersById.has(r.linkedMemberId)));
     setBusy(true);
-    setBulkManualProgress({ done: 0, total: items.length });
-    const result = await bulkAssignExternalCommitteeMembers(
-      selectedCommittee.id,
-      items,
-      (done, total) => setBulkManualProgress({ done, total }),
-    );
+    setBulkManualProgress({ done: 0, total: validRows.length });
+
+    let result: { addedCount: number; failedIndices: number[] };
+    if (hasLinked) {
+      result = await saveMixedCommitteeRows(validRows, bulkManualDefaultRole, (done, total) =>
+        setBulkManualProgress({ done, total }),
+      );
+    } else {
+      const items = validRows.map((r) => ({
+        name: r.name.trim(),
+        role: r.role.trim() || bulkManualDefaultRole.trim() || 'সদস্য',
+        photoUrl: r.photoUrl || undefined,
+      }));
+      result = await bulkAssignExternalCommitteeMembers(
+        selectedCommittee.id,
+        items,
+        (done, total) => setBulkManualProgress({ done, total }),
+      );
+    }
+
     setBulkManualProgress(null);
     setBusy(false);
 
     if (result.failedIndices.length === 0) {
-      showToast(`${toBnDigits(result.addedCount)} জন বাইরের সদস্য কমিটিতে যুক্ত হয়েছে`);
+      showToast(`${toBnDigits(result.addedCount)} জন সদস্য কমিটিতে যুক্ত হয়েছে`);
       resetDetailPanels();
       return;
     }
@@ -1100,15 +1228,16 @@ export function AdminCommitteeManager() {
 
   const handleDownloadSampleExcel = () => {
     const ws = XLSX.utils.aoa_to_sheet([
-      ['নাম', 'পদবী'],
-      ['মোঃ রহিম উদ্দিন', 'সভাপতি'],
-      ['মোঃ করিম মিয়া', 'সাধারণ সম্পাদক'],
+      ['নাম', 'পদবী', 'সদস্য নং'],
+      ['মোঃ রহিম উদ্দিন', 'সভাপতি', 'CKS-101'],
+      ['মোঃ করিম মিয়া', 'সাধারণ সম্পাদক', 'CKS-102'],
+      ['মোঃ সাজ্জাদ হোসেন', 'উপদেষ্টা', ''],
     ]);
-    ws['!cols'] = [{ wch: 28 }, { wch: 24 }];
+    ws['!cols'] = [{ wch: 28 }, { wch: 24 }, { wch: 16 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Committee');
     XLSX.writeFile(wb, 'committee_demo.xlsx');
-    showToast('ডেমো এক্সেল ফাইল ডাউনলোড হয়েছে — Google Sheets বা Excel-এ নাম ও পদবী বসান');
+    showToast('ডেমো এক্সেল ডাউনলোড হয়েছে — নাম, পদবী ও সদস্য নং (ঐচ্ছিক) বসিয়ে আপলোড করুন');
   };
 
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1127,39 +1256,81 @@ export function AdminCommitteeManager() {
       const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
       const parsed: BulkManualRow[] = [];
       let startIdx = 0;
+      let nameIdx = 0;
+      let roleIdx = 1;
+      let memberNoIdx = -1;
+      let matchedCount = 0;
+
       if (matrix.length > 0) {
         const firstRow = Array.isArray(matrix[0]) ? matrix[0] : [];
-        const c0 = String(firstRow[0] ?? '').trim().toLowerCase();
-        const c1 = String(firstRow[1] ?? '').trim().toLowerCase();
-        const looksLikeHeader =
-          c0.includes('নাম') ||
-          c0.includes('name') ||
-          c1.includes('পদব') ||
-          c1.includes('role') ||
-          c1.includes('designation') ||
-          c1.includes('post');
-        if (looksLikeHeader) startIdx = 1;
+        const headers = firstRow.map((cell) => String(cell ?? '').trim().toLowerCase());
+        const foundName = headers.findIndex((h) => h.includes('নাম') || h.includes('name'));
+        const foundRole = headers.findIndex(
+          (h) =>
+            h.includes('পদব') ||
+            h.includes('role') ||
+            h.includes('designation') ||
+            h.includes('post'),
+        );
+        const foundNo = headers.findIndex(
+          (h) =>
+            h.includes('সদস্য নং') ||
+            h.includes('সদস্য নম') ||
+            h.includes('সদস্য আইডি') ||
+            h.includes('member no') ||
+            h.includes('member_no') ||
+            h.includes('memberno') ||
+            h.includes('cks') ||
+            h === 'id' ||
+            h.includes('আইডি'),
+        );
+        const looksLikeHeader = foundName >= 0 || foundRole >= 0 || foundNo >= 0;
+        if (looksLikeHeader) {
+          startIdx = 1;
+          if (foundName >= 0) nameIdx = foundName;
+          if (foundRole >= 0) roleIdx = foundRole;
+          if (foundNo >= 0) memberNoIdx = foundNo;
+        } else {
+          // Headerless 3-column sheet detection if col 2 looks like CKS-... or numeric id
+          const sampleCol2 = String(firstRow[2] ?? '').trim();
+          if (sampleCol2 && /^(CKS[- ]?)?[০-৯0-9]{1,6}$/i.test(sampleCol2)) {
+            memberNoIdx = 2;
+          }
+        }
       }
+
       for (let i = startIdx; i < matrix.length; i += 1) {
         const row = Array.isArray(matrix[i]) ? matrix[i] : [];
-        const name = String(row[0] ?? '').trim();
-        const role = String(row[1] ?? '').trim();
-        if (!name) continue;
+        const name = String(row[nameIdx] ?? '').trim();
+        const role = roleIdx >= 0 ? String(row[roleIdx] ?? '').trim() : '';
+        const rawMemberNo = memberNoIdx >= 0 ? String(row[memberNoIdx] ?? '').trim() : '';
+        if (!name && !rawMemberNo) continue;
+
+        const matchedMem = rawMemberNo ? findMemberByMemberNo(rawMemberNo, sortedMembers) : undefined;
+        if (matchedMem) matchedCount += 1;
+
         parsed.push({
           rowId: `xlsx_${i}_${Date.now().toString(36)}`,
-          name,
+          name: name || matchedMem?.name || '',
           role: role || 'সদস্য',
-          photoUrl: '',
+          memberNo: rawMemberNo,
+          linkedMemberId: matchedMem?.id,
+          photoUrl: matchedMem?.photoUrl || '',
+          photoIsCustom: false,
           readingPhoto: false,
         });
       }
       if (parsed.length === 0) {
-        showToast('এক্সেল ফাইলে কোনো বৈধ নাম ও পদবী পাওয়া যায়নি', 'error');
+        showToast('এক্সেল ফাইলে কোনো বৈধ নাম, পদবী বা সদস্য নং পাওয়া যায়নি', 'error');
         return;
       }
       setExcelFileName(file.name);
       setExcelRows(parsed);
-      showToast(`${toBnDigits(parsed.length)} জনের তালিকা লোড হয়েছে — এখন প্রতিটি নামের পাশে ছবি যোগ করুন`);
+      showToast(
+        matchedCount > 0
+          ? `${toBnDigits(parsed.length)} জনের তালিকা লোড হয়েছে — সদস্য নং থেকে ${toBnDigits(matchedCount)} জনের বায়োডাটা ও ছবি মিলেছে!`
+          : `${toBnDigits(parsed.length)} জনের তালিকা লোড হয়েছে — নিচের সিলেক্ট বক্স থেকে বায়োডাটা ম্যাচ বা ছবি যোগ করুন`,
+      );
     } catch {
       showToast('এক্সেল ফাইলটি পড়া যায়নি — সঠিক .xlsx, .xls বা .csv ফাইল দিন', 'error');
     }
@@ -1181,7 +1352,9 @@ export function AdminCommitteeManager() {
       }
       setExcelRows((prev) =>
         prev.map((r) =>
-          r.rowId === rowId ? { ...r, photoUrl: res.dataUrl, readingPhoto: false } : r,
+          r.rowId === rowId
+            ? { ...r, photoUrl: res.dataUrl, photoIsCustom: true, readingPhoto: false }
+            : r,
         ),
       );
     } catch (err: any) {
@@ -1192,6 +1365,35 @@ export function AdminCommitteeManager() {
     }
   };
 
+  const handleSelectBiodataForRow = (
+    target: 'excel' | 'manual',
+    rowId: string,
+    memberId: string,
+  ) => {
+    const updater = (prev: BulkManualRow[]) =>
+      prev.map((r) => {
+        if (r.rowId !== rowId) return r;
+        if (!memberId) {
+          return {
+            ...r,
+            linkedMemberId: undefined,
+            ...(r.photoIsCustom ? {} : { photoUrl: '' }),
+          };
+        }
+        const mem = membersById.get(memberId);
+        if (!mem) return r;
+        return {
+          ...r,
+          linkedMemberId: mem.id,
+          memberNo: mem.memberNo,
+          // Keep manual/Excel name untouched; automatically pull biodata photo unless custom uploaded
+          photoUrl: r.photoIsCustom && r.photoUrl ? r.photoUrl : mem.photoUrl || '',
+        };
+      });
+    if (target === 'excel') setExcelRows(updater);
+    else setBulkManualRows(updater);
+  };
+
   const handleSaveExcelCommitteeRows = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCommittee) return;
@@ -1200,18 +1402,28 @@ export function AdminCommitteeManager() {
       showToast('সেভ করার মতো কোনো সদস্য নেই', 'error');
       return;
     }
-    const items = validRows.map((r) => ({
-      name: r.name.trim(),
-      role: r.role.trim() || 'সদস্য',
-      photoUrl: r.photoUrl || undefined,
-    }));
+    const hasLinked = validRows.some((r) => Boolean(r.linkedMemberId && membersById.has(r.linkedMemberId)));
     setBusy(true);
-    setExcelProgress({ done: 0, total: items.length });
-    const result = await bulkAssignExternalCommitteeMembers(
-      selectedCommittee.id,
-      items,
-      (done, total) => setExcelProgress({ done, total }),
-    );
+    setExcelProgress({ done: 0, total: validRows.length });
+
+    let result: { addedCount: number; failedIndices: number[] };
+    if (hasLinked) {
+      result = await saveMixedCommitteeRows(validRows, 'সদস্য', (done, total) =>
+        setExcelProgress({ done, total }),
+      );
+    } else {
+      const items = validRows.map((r) => ({
+        name: r.name.trim(),
+        role: r.role.trim() || 'সদস্য',
+        photoUrl: r.photoUrl || undefined,
+      }));
+      result = await bulkAssignExternalCommitteeMembers(
+        selectedCommittee.id,
+        items,
+        (done, total) => setExcelProgress({ done, total }),
+      );
+    }
+
     setExcelProgress(null);
     setBusy(false);
 
@@ -1599,7 +1811,7 @@ export function AdminCommitteeManager() {
                   <span>এক্সেল ফাইল থেকে কমিটি সদস্য যোগ</span>
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  ডেমো ফাইলটি ডাউনলোড করে Google Sheets বা Excel-এ শুধু <strong>নাম</strong> ও <strong>পদবী</strong> বসিয়ে আপলোড করুন (.xlsx, .xls বা .csv)। আপলোডের পর প্রতিটি নামের পাশে ছবি যোগ করে সেভ করুন।
+                  ডেমো ফাইলটি ডাউনলোড করে Google Sheets বা Excel-এ <strong>নাম</strong>, <strong>পদবী</strong> এবং চাইলে <strong>সদস্য নং</strong> (যেমন: CKS-101) বসিয়ে আপলোড করুন (.xlsx, .xls বা .csv)। সদস্য নং দিলে বায়োডাটার সাথে মিলে ছবি অটোমেটিক চলে আসবে, আর নাম থাকবে এক্সেলেরটাই।
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1648,91 +1860,167 @@ export function AdminCommitteeManager() {
 
             {excelRows.length > 0 ? (
               <div className="space-y-3">
-                <div className="max-h-[420px] overflow-y-auto space-y-2 pr-1">
-                  {excelRows.map((row, idx) => (
-                    <div
-                      key={row.rowId}
-                      className="rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap sm:flex-nowrap items-center gap-3"
-                    >
-                      <span className="w-6 text-xs font-bold text-slate-500 tabular-nums shrink-0 text-center">
-                        {toBnDigits(idx + 1)}
-                      </span>
-
-                      <div className="w-11 h-11 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
-                        {row.photoUrl ? (
-                          <img
-                            src={row.photoUrl}
-                            alt={row.name}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <Camera className="w-4 h-4 text-slate-400" />
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 min-w-[180px]">
-                        <input
-                          type="text"
-                          value={row.name}
-                          onChange={(e) =>
-                            setExcelRows((prev) =>
-                              prev.map((r) =>
-                                r.rowId === row.rowId ? { ...r, name: e.target.value } : r,
-                              ),
-                            )
-                          }
-                          placeholder="নাম"
-                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-teal-500"
-                        />
-                        <input
-                          type="text"
-                          value={row.role}
-                          onChange={(e) =>
-                            setExcelRows((prev) =>
-                              prev.map((r) =>
-                                r.rowId === row.rowId ? { ...r, role: e.target.value } : r,
-                              ),
-                            )
-                          }
-                          placeholder="পদবী"
-                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-teal-500"
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <label className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer">
-                          <Camera className="w-3.5 h-3.5" />
-                          <span>
-                            {row.readingPhoto
-                              ? 'পড়া হচ্ছে...'
-                              : row.photoUrl
-                                ? 'ছবি বদলান'
-                                : 'ছবি আপলোড'}
+                <div className="max-h-[480px] overflow-y-auto space-y-2.5 pr-1">
+                  {excelRows.map((row, idx) => {
+                    const linkedMem = row.linkedMemberId
+                      ? membersById.get(row.linkedMemberId)
+                      : undefined;
+                    const matches = findBiodataMatchesForRow(
+                      row.name,
+                      row.memberNo || '',
+                      sortedMembers,
+                    );
+                    const selectCandidates = linkedMem
+                      ? [linkedMem, ...matches.filter((m) => m.id !== linkedMem.id)]
+                      : matches;
+                    const linkedOthers = linkedMem
+                      ? otherCommitteesByMemberId.get(linkedMem.id) || []
+                      : [];
+                    return (
+                      <div
+                        key={row.rowId}
+                        className={`rounded-lg border bg-white p-3 space-y-2.5 ${
+                          linkedMem ? 'border-emerald-300 bg-emerald-50/20' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap sm:flex-nowrap items-start gap-3">
+                          <span className="w-6 pt-2 text-xs font-bold text-slate-500 tabular-nums shrink-0 text-center">
+                            {toBnDigits(idx + 1)}
                           </span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = '';
-                              void handleExcelRowPhotoPick(row.rowId, file);
-                            }}
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExcelRows((prev) => prev.filter((r) => r.rowId !== row.rowId))
-                          }
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
-                          aria-label="সরিয়ে ফেলুন"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+
+                          <div className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
+                            {row.photoUrl ? (
+                              <MemberAvatar
+                                memberId={linkedMem && !row.photoIsCustom ? linkedMem.id : undefined}
+                                src={row.photoUrl}
+                                photoVisible
+                                alt={row.name}
+                                className="w-full h-full rounded-lg"
+                              />
+                            ) : (
+                              <Camera className="w-4 h-4 text-slate-400" />
+                            )}
+                          </div>
+
+                          <div className="flex-1 min-w-[200px] space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={row.name}
+                                onChange={(e) =>
+                                  setExcelRows((prev) =>
+                                    prev.map((r) =>
+                                      r.rowId === row.rowId ? { ...r, name: e.target.value } : r,
+                                    ),
+                                  )
+                                }
+                                placeholder="নাম"
+                                className="px-2.5 py-1.5 min-h-[36px] text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-500"
+                              />
+                              <input
+                                type="text"
+                                value={row.role}
+                                onChange={(e) =>
+                                  setExcelRows((prev) =>
+                                    prev.map((r) =>
+                                      r.rowId === row.rowId ? { ...r, role: e.target.value } : r,
+                                    ),
+                                  )
+                                }
+                                placeholder="পদবী"
+                                className="px-2.5 py-1.5 min-h-[36px] text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-500"
+                              />
+                            </div>
+
+                            {/* Biodata Member Match Dropdown */}
+                            <div className="space-y-1">
+                              <select
+                                value={row.linkedMemberId || ''}
+                                onChange={(e) =>
+                                  handleSelectBiodataForRow('excel', row.rowId, e.target.value)
+                                }
+                                aria-label="বায়োডাটা থেকে সদস্য সিলেক্ট করুন"
+                                className={`w-full px-2.5 py-1.5 min-h-[34px] text-xs rounded-md border focus:outline-none ${
+                                  linkedMem
+                                    ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 font-medium'
+                                    : 'bg-slate-50 border-slate-300 text-slate-700'
+                                }`}
+                              >
+                                <option value="">
+                                  {selectCandidates.length > 0
+                                    ? `বায়োডাটা থেকে সিলেক্ট করুন (${toBnDigits(selectCandidates.length)} জন মিলেছে)`
+                                    : 'তালিকার বাইরে (এই নামে বায়োডাটা পাওয়া যায়নি)'}
+                                </option>
+                                {selectCandidates.map((m) => {
+                                  const others = otherCommitteesByMemberId.get(m.id) || [];
+                                  const otherTag =
+                                    others.length > 0
+                                      ? ` [অন্য কমিটি: ${others[0].committeeName}]`
+                                      : '';
+                                  return (
+                                    <option key={m.id} value={m.id}>
+                                      {m.name} · {m.memberNo}
+                                      {m.area ? ` · ${m.area}` : ''}
+                                      {otherTag}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                              {linkedMem ? (
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                                  <span className="font-semibold text-emerald-800 inline-flex items-center gap-1 tabular-nums">
+                                    <UserCheck className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      ম্যাচ: {linkedMem.memberNo} (কমিটিতে নাম থাকবে &ldquo;{row.name}&rdquo;)
+                                    </span>
+                                  </span>
+                                  {linkedOthers.length > 0 ? (
+                                    <span className="text-amber-800 inline-flex items-center gap-1">
+                                      <Layers className="w-3 h-3 shrink-0" />
+                                      <span>অন্য কমিটিতে: {formatOtherCommitteeSummary(linkedOthers)}</span>
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                            <label className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer">
+                              <Camera className="w-3.5 h-3.5" />
+                              <span>
+                                {row.readingPhoto
+                                  ? 'পড়া হচ্ছে...'
+                                  : row.photoUrl
+                                    ? 'ছবি বদলান'
+                                    : 'ছবি আপলোড'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  void handleExcelRowPhotoPick(row.rowId, file);
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExcelRows((prev) => prev.filter((r) => r.rowId !== row.rowId))
+                              }
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                              aria-label="সরিয়ে ফেলুন"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {excelProgress ? (
@@ -2253,124 +2541,210 @@ export function AdminCommitteeManager() {
                 </div>
 
                 <div className="space-y-3">
-                  {bulkManualRows.map((row, idx) => (
-                    <div
-                      key={row.rowId}
-                      className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-700 tabular-nums">
-                          সদস্য {toBnDigits(idx + 1)}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => removeBulkManualRow(row.rowId)}
-                          aria-label={`সারি ${toBnDigits(idx + 1)} মুছুন`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer disabled:opacity-40"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                  {bulkManualRows.map((row, idx) => {
+                    const linkedMem = row.linkedMemberId
+                      ? membersById.get(row.linkedMemberId)
+                      : undefined;
+                    const matches = findBiodataMatchesForRow(
+                      row.name,
+                      row.memberNo || '',
+                      sortedMembers,
+                    );
+                    const selectCandidates = linkedMem
+                      ? [linkedMem, ...matches.filter((m) => m.id !== linkedMem.id)]
+                      : matches;
+                    const linkedOthers = linkedMem
+                      ? otherCommitteesByMemberId.get(linkedMem.id) || []
+                      : [];
+                    return (
+                      <div
+                        key={row.rowId}
+                        className={`rounded-lg border bg-white p-3.5 space-y-3 ${
+                          linkedMem ? 'border-emerald-300 bg-emerald-50/20' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-700 tabular-nums">
+                            সদস্য {toBnDigits(idx + 1)}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => removeBulkManualRow(row.rowId)}
+                            aria-label={`সারি ${toBnDigits(idx + 1)} মুছুন`}
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
 
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          {row.photoUrl ? (
-                            <img
-                              src={row.photoUrl}
-                              alt={row.name || `প্রিভিউ ${idx + 1}`}
-                              className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                        <div className="flex flex-col sm:flex-row sm:items-start gap-3">
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            {row.photoUrl ? (
+                              <MemberAvatar
+                                memberId={linkedMem && !row.photoIsCustom ? linkedMem.id : undefined}
+                                src={row.photoUrl}
+                                photoVisible
+                                alt={row.name || `প্রিভিউ ${idx + 1}`}
+                                className="w-12 h-12 rounded-lg border border-slate-200 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-12 h-12 rounded-lg bg-slate-100 border border-dashed border-slate-300 text-slate-400 flex items-center justify-center shrink-0">
+                                <Camera className="w-5 h-5" />
+                              </div>
+                            )}
+                            <input
+                              ref={(el) => {
+                                bulkManualFileRefs.current[row.rowId] = el;
+                              }}
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => void handleBulkManualPhotoChange(row.rowId, e)}
+                              className="hidden"
                             />
-                          ) : (
-                            <div className="w-12 h-12 rounded-lg bg-slate-100 border border-dashed border-slate-300 text-slate-400 flex items-center justify-center shrink-0">
-                              <Camera className="w-5 h-5" />
+                            <div className="flex flex-col gap-1 sm:hidden">
+                              <button
+                                type="button"
+                                disabled={row.readingPhoto || busy}
+                                onClick={() => bulkManualFileRefs.current[row.rowId]?.click()}
+                                className="px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md cursor-pointer disabled:opacity-50"
+                              >
+                                {row.readingPhoto
+                                  ? 'পড়া হচ্ছে...'
+                                  : row.photoUrl
+                                    ? 'ছবি বদলান'
+                                    : 'ছবি দিন'}
+                              </button>
+                              {row.photoUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateBulkManualRow(row.rowId, {
+                                      photoUrl: '',
+                                      photoIsCustom: true,
+                                    })
+                                  }
+                                  className="px-2 py-0.5 text-[11px] font-medium text-red-600 text-left cursor-pointer"
+                                >
+                                  মুছুন
+                                </button>
+                              ) : null}
                             </div>
-                          )}
-                          <input
-                            ref={(el) => {
-                              bulkManualFileRefs.current[row.rowId] = el;
-                            }}
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) => void handleBulkManualPhotoChange(row.rowId, e)}
-                            className="hidden"
-                          />
-                          <div className="flex flex-col gap-1 sm:hidden">
+                          </div>
+
+                          <div className="flex-1 space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <input
+                                type="text"
+                                value={row.name}
+                                onChange={(e) =>
+                                  updateBulkManualRow(row.rowId, { name: e.target.value })
+                                }
+                                placeholder="পূর্ণ নাম *"
+                                className="px-3 py-2 min-h-[38px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                              />
+                              <input
+                                type="text"
+                                value={row.role}
+                                onChange={(e) =>
+                                  updateBulkManualRow(row.rowId, { role: e.target.value })
+                                }
+                                placeholder={bulkManualDefaultRole.trim() || 'পদবি (যেমন: সদস্য)'}
+                                className="px-3 py-2 min-h-[38px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+
+                            {/* Biodata Member Match Dropdown */}
+                            <div className="space-y-1">
+                              <select
+                                value={row.linkedMemberId || ''}
+                                onChange={(e) =>
+                                  handleSelectBiodataForRow('manual', row.rowId, e.target.value)
+                                }
+                                aria-label="বায়োডাটা থেকে সদস্য সিলেক্ট করুন"
+                                className={`w-full px-2.5 py-1.5 min-h-[36px] text-xs rounded-lg border focus:outline-none ${
+                                  linkedMem
+                                    ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 font-medium'
+                                    : 'bg-slate-50 border-slate-300 text-slate-700'
+                                }`}
+                              >
+                                <option value="">
+                                  {selectCandidates.length > 0
+                                    ? `বায়োডাটা থেকে সিলেক্ট করুন (${toBnDigits(selectCandidates.length)} জন মিলেছে)`
+                                    : row.name.trim().length >= 2
+                                      ? 'তালিকার বাইরে (এই নামে বায়োডাটা পাওয়া যায়নি)'
+                                      : 'বায়োডাটা মিলাতে আগে নাম লিখুন...'}
+                                </option>
+                                {selectCandidates.map((m) => {
+                                  const others = otherCommitteesByMemberId.get(m.id) || [];
+                                  const otherTag =
+                                    others.length > 0
+                                      ? ` [অন্য কমিটি: ${others[0].committeeName}]`
+                                      : '';
+                                  return (
+                                    <option key={m.id} value={m.id}>
+                                      {m.name} · {m.memberNo}
+                                      {m.area ? ` · ${m.area}` : ''}
+                                      {otherTag}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                              {linkedMem ? (
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                                  <span className="font-semibold text-emerald-800 inline-flex items-center gap-1 tabular-nums">
+                                    <UserCheck className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      ম্যাচ: {linkedMem.memberNo} (কমিটিতে নাম থাকবে &ldquo;{row.name}&rdquo;)
+                                    </span>
+                                  </span>
+                                  {linkedOthers.length > 0 ? (
+                                    <span className="text-amber-800 inline-flex items-center gap-1">
+                                      <Layers className="w-3 h-3 shrink-0" />
+                                      <span>অন্য কমিটিতে: {formatOtherCommitteeSummary(linkedOthers)}</span>
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               disabled={row.readingPhoto || busy}
                               onClick={() => bulkManualFileRefs.current[row.rowId]?.click()}
-                              className="px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
                             >
-                              {row.readingPhoto
-                                ? 'পড়া হচ্ছে...'
-                                : row.photoUrl
-                                  ? 'ছবি বদলান'
-                                  : 'ছবি দিন'}
+                              <Camera className="w-3.5 h-3.5" />
+                              <span>
+                                {row.readingPhoto
+                                  ? 'পড়া হচ্ছে...'
+                                  : row.photoUrl
+                                    ? 'বদলান'
+                                    : 'ছবি দিন'}
+                              </span>
                             </button>
                             {row.photoUrl ? (
                               <button
                                 type="button"
-                                onClick={() => updateBulkManualRow(row.rowId, { photoUrl: '' })}
-                                className="px-2 py-0.5 text-[11px] font-medium text-red-600 text-left cursor-pointer"
+                                onClick={() =>
+                                  updateBulkManualRow(row.rowId, {
+                                    photoUrl: '',
+                                    photoIsCustom: true,
+                                  })
+                                }
+                                aria-label="ছবি মুছুন"
+                                className="p-2 min-h-[38px] text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
                               >
-                                মুছুন
+                                <X className="w-3.5 h-3.5" />
                               </button>
                             ) : null}
                           </div>
                         </div>
-
-                        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <input
-                            type="text"
-                            value={row.name}
-                            onChange={(e) =>
-                              updateBulkManualRow(row.rowId, { name: e.target.value })
-                            }
-                            placeholder="পূর্ণ নাম *"
-                            className="px-3 py-2 min-h-[38px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
-                          />
-                          <input
-                            type="text"
-                            value={row.role}
-                            onChange={(e) =>
-                              updateBulkManualRow(row.rowId, { role: e.target.value })
-                            }
-                            placeholder={bulkManualDefaultRole.trim() || 'পদবি (যেমন: সদস্য)'}
-                            className="px-3 py-2 min-h-[38px] text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
-                          />
-                        </div>
-
-                        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={row.readingPhoto || busy}
-                            onClick={() => bulkManualFileRefs.current[row.rowId]?.click()}
-                            className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            <span>
-                              {row.readingPhoto
-                                ? 'পড়া হচ্ছে...'
-                                : row.photoUrl
-                                  ? 'বদলান'
-                                  : 'ছবি দিন'}
-                            </span>
-                          </button>
-                          {row.photoUrl ? (
-                            <button
-                              type="button"
-                              onClick={() => updateBulkManualRow(row.rowId, { photoUrl: '' })}
-                              aria-label="ছবি মুছুন"
-                              className="p-2 min-h-[38px] text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          ) : null}
-                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <button
