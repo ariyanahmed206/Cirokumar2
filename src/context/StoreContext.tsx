@@ -1359,11 +1359,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       bypassVisibility?: boolean;
       bypassOfflineCheck?: boolean;
       forceRefreshIfUnsynced?: boolean;
+      forceProbe?: boolean;
     }) => {
       if (disposed) return;
       const quality = getNetworkQuality();
       if (!opts?.bypassOfflineCheck && quality === 'offline') return;
       if (!opts?.bypassVisibility && document.visibilityState !== 'visible') return;
+      // Prevent back-to-back focus/visibility/resume probes from hammering /api/sync-version
+      if (!opts?.forceProbe && lastVersionProbeAt > 0 && Date.now() - lastVersionProbeAt < 60_000) {
+        return;
+      }
       lastVersionProbeAt = Date.now();
       try {
         const res = await fetchWithAdaptiveTimeout('/api/sync-version', {
@@ -1426,8 +1431,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       const quality = getNetworkQuality();
       // CDN-cached /api/sync-version check with random jitter so visitors never create a thundering herd
-      const jitterMs = Math.floor(Math.random() * 15_000);
-      const baseMs = quality === 'fast' ? (sseConnected ? 90_000 : 60_000) : 120_000;
+      const jitterMs = Math.floor(Math.random() * 25_000);
+      const baseMs = quality === 'fast' ? (sseConnected ? 180_000 : 120_000) : 240_000;
       const delayMs = baseMs + jitterMs;
       pollTimer = window.setTimeout(() => {
         if (document.visibilityState === 'visible') {
@@ -1493,11 +1498,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     // Self-healing heartbeat in case mobile/PWA backgrounding freezes a single setTimeout chain
     heartbeatTimer = window.setInterval(() => {
       if (disposed) return;
-      if (document.visibilityState === 'visible' && Date.now() - lastVersionProbeAt >= 120_000) {
+      if (document.visibilityState === 'visible' && Date.now() - lastVersionProbeAt >= 300_000) {
         void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true });
         if (!es) connectSse();
       }
-    }, 120_000);
+    }, 300_000);
 
     // Cross-tab instant sync within the same browser / PWA
     let channel: BroadcastChannel | null = null;
@@ -1534,7 +1539,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       schedulePoll();
     };
     const onOnline = () => {
-      void checkSyncVersionAndRefresh({ bypassVisibility: true, bypassOfflineCheck: true, forceRefreshIfUnsynced: true });
+      void checkSyncVersionAndRefresh({
+        bypassVisibility: true,
+        bypassOfflineCheck: true,
+        forceRefreshIfUnsynced: true,
+        forceProbe: true,
+      });
       triggerLiveRefresh(true, false);
       if (!es) connectSse();
       schedulePoll();
@@ -4056,6 +4066,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ws = new WebSocket(`${proto}//${window.location.host}/ws/member`);
         ws.onopen = () => {
           failCount = 0;
+          (window as unknown as Record<string, boolean>).__cksbMemberWsConnected = true;
           if (memberTokenRef.current && ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'auth', token: memberTokenRef.current }));
           }
@@ -4074,6 +4085,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         };
         ws.onclose = () => {
+          (window as unknown as Record<string, boolean>).__cksbMemberWsConnected = false;
           if (disposed) return;
           failCount += 1;
           // Stop aggressive retries if hosted behind serverless without WS support (HTTP polling handles it)
@@ -4102,6 +4114,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }, 35_000);
     return () => {
       disposed = true;
+      (window as unknown as Record<string, boolean>).__cksbMemberWsConnected = false;
       window.clearInterval(presenceKeepalive);
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       try {

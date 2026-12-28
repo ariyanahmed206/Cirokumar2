@@ -391,16 +391,16 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       if (document.visibilityState === 'hidden') return;
       const quality = getNetworkQuality();
       if (quality === 'offline') return;
-      if (quality === 'slow' && Date.now() - lastSlowPollAt < 300_000) return;
+      if (quality === 'slow' && Date.now() - lastSlowPollAt < 600_000) return;
       lastSlowPollAt = Date.now();
       void loadInboxSummary(true);
       void loadGroupsSummary(true);
       void loadLettersSummary(true);
-    }, 240_000);
+    }, 480_000);
     const onFocusRefresh = () => {
       if (document.visibilityState !== 'visible') return;
       if (getNetworkQuality() === 'offline') return;
-      if (Date.now() - lastSlowPollAt < 30_000) return;
+      if (Date.now() - lastSlowPollAt < 120_000) return;
       lastSlowPollAt = Date.now();
       void loadInboxSummary(true);
       void loadGroupsSummary(true);
@@ -508,25 +508,27 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     [fetchMemberGroupMessages, showToast],
   );
 
-  // Poll active conversation when Inbox DM chat screen is open (slow fallback; WS pushes live messages)
+  // Poll active conversation only when WS is disconnected (saves D1 queries when live WS is active)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activePartner) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (getNetworkQuality() === 'offline') return;
+      if ((window as unknown as Record<string, boolean>).__cksbMemberWsConnected) return;
       void openPartnerConversation(activePartner, true);
-    }, 30_000);
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [activeSection, activePartner, openPartnerConversation]);
 
-  // Poll active group conversation when Group chat screen is open (slow fallback; WS pushes live messages)
+  // Poll active group conversation only when WS is disconnected (saves D1 queries when live WS is active)
   useEffect(() => {
     if (activeSection !== 'inbox' || !activeGroup) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (getNetworkQuality() === 'offline') return;
+      if ((window as unknown as Record<string, boolean>).__cksbMemberWsConnected) return;
       void openGroupConversation(activeGroup, true);
-    }, 30_000);
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [activeSection, activeGroup, openGroupConversation]);
 
@@ -554,7 +556,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void runPing();
-    }, 180_000);
+    }, 300_000);
     return () => window.clearInterval(timer);
   }, [
     currentMemberAuth,

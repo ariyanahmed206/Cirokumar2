@@ -296,7 +296,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
         void fetchThreads(true);
         if (selectedId) void fetchThreadMessages(selectedId, true);
       }
-    }, 35_000);
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [isCloudSynced, selectedId, fetchThreads, fetchThreadMessages]);
 

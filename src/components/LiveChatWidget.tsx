@@ -264,14 +264,15 @@ export function LiveChatWidget() {
   useEffect(() => {
     if (!isCloudSynced) return;
     if (!open && !token) return;
-    const intervalMs = open ? 25_000 : 300_000;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void syncSession();
-      }
-    }, intervalMs);
+    const timer = open
+      ? window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void syncSession();
+          }
+        }, 60_000)
+      : null;
     const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
+      if (open && document.visibilityState === 'visible') {
         void syncSession();
       }
     };
@@ -289,7 +290,7 @@ export function LiveChatWidget() {
     window.addEventListener('cksb-chat-updated', onExternalChatUpdate);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('cksb-chat-updated', onExternalChatUpdate);
       document.removeEventListener('visibilitychange', onFocusOrVisible);

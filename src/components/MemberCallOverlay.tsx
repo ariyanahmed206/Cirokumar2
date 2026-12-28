@@ -956,7 +956,9 @@ export function MemberCallOverlay() {
     if (!currentMemberAuth || !isCloudSynced) return;
     let active = true;
 
-    const poll = async () => {
+    const intervalMs = phase === 'idle' ? 4000 : 1200;
+    let timer: number | null = null;
+    const run = async () => {
       if (!active || document.visibilityState === 'hidden') return;
       try {
         const trackedId = callSessionRef.current?.id;
@@ -968,10 +970,19 @@ export function MemberCallOverlay() {
         });
         if (!res.ok) return;
         const body = (await res.json().catch(() => null)) as {
+          disabled?: boolean;
           incomingCall?: MemberAudioCallSession | null;
           trackedCall?: MemberAudioCallSession | null;
         } | null;
         if (!body || !active) return;
+        if (body.disabled) {
+          active = false;
+          if (timer !== null) {
+            window.clearInterval(timer);
+            timer = null;
+          }
+          return;
+        }
         if (body.trackedCall) {
           await reconcileServerCall(body.trackedCall);
         }
@@ -982,13 +993,11 @@ export function MemberCallOverlay() {
         // ignore transient polling failure
       }
     };
-
-    const intervalMs = phase === 'idle' ? 4000 : 1200;
-    void poll();
-    const timer = window.setInterval(() => void poll(), intervalMs);
+    void run();
+    timer = window.setInterval(() => void run(), intervalMs);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
     };
   }, [currentMemberAuth, isCloudSynced, phase, getMemberAuthHeaders, reconcileServerCall]);
 

@@ -190,12 +190,20 @@ CREATE TABLE IF NOT EXISTS push_config (
 -- Indexes for fast 1000+ member search & sorting
 CREATE INDEX IF NOT EXISTS idx_members_area ON members (area);
 CREATE INDEX IF NOT EXISTS idx_members_created_at ON members (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_members_member_no_nocase ON members (member_no COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_members_email_nocase ON members (email COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_members_phone ON members (phone);
+CREATE INDEX IF NOT EXISTS idx_admins_username_nocase ON admins (username COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_notices_created_at ON notices (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_created_at ON events (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_news_created_at ON news (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_inserted_at ON notifications (inserted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_contact_messages_inserted_at ON contact_messages (inserted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mod_activities_created_at ON moderator_activities (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mod_activities_entity_type ON moderator_activities (entity_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mod_activities_entity_lookup ON moderator_activities (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_member_edit_requests_status_created ON member_edit_requests (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_member_edit_requests_member_id ON member_edit_requests (member_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_polls_created_at ON polls (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_poll_votes_poll_id ON poll_votes (poll_id);
 

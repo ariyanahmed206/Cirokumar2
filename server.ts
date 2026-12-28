@@ -1329,20 +1329,21 @@ interface BinaryMediaEntry {
 }
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
-const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 180_000 : 300_000;
-const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 1_800_000 : 3_600_000;
-const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
-const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 3_600_000 : 5_400_000;
-const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 300_000 : 600_000;
-const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 1_800_000 : 3_600_000;
-const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
-const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
-const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 120_000 : 300_000;
-const POLLS_STALE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const BOOTSTRAP_CACHE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const BOOTSTRAP_STALE_TTL_MS = IS_SERVERLESS ? 3_600_000 : 7_200_000;
+const MEDIA_MANIFEST_TTL_MS = IS_SERVERLESS ? 1_200_000 : 1_800_000;
+const MEDIA_MANIFEST_STALE_TTL_MS = IS_SERVERLESS ? 5_400_000 : 10_800_000;
+const SITE_EXTRAS_CACHE_TTL_MS = IS_SERVERLESS ? 900_000 : 1_800_000;
+const SITE_EXTRAS_STALE_TTL_MS = IS_SERVERLESS ? 3_600_000 : 7_200_000;
+const CONTENT_VIEWS_CACHE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const CONTENT_VIEWS_STALE_TTL_MS = IS_SERVERLESS ? 1_800_000 : 3_600_000;
+const POLLS_CACHE_TTL_MS = IS_SERVERLESS ? 600_000 : 900_000;
+const POLLS_STALE_TTL_MS = IS_SERVERLESS ? 1_800_000 : 3_600_000;
 const MAX_BINARY_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_BINARY_CACHE_BYTES = 6 * 1024 * 1024;
 
 let cacheEpoch = 0;
+let hasAdminsConfirmed = false;
 type BootstrapFetchResult =
   | { kind: 'ok'; payload: BootstrapPayloadBody; cacheEntry?: BootstrapCacheEntry }
   | { kind: 'error'; status: number; body: Record<string, unknown> };
@@ -1638,26 +1639,15 @@ function clearLocalRamCachesOnly(keepMedia = false) {
   publicBootstrapCache = null;
   publicBootstrapInFlight = null;
   publicBootstrapBgRefreshing = false;
-  mediaManifestCache = null;
-  mediaWarmupPromise = null;
-  mediaBgRefreshing = false;
-  siteExtrasCache = null;
-  siteExtrasInFlight = null;
-  siteExtrasBgRefreshing = false;
-  pollsCache = null;
-  pollsInFlight = null;
-  pollsBgRefreshing = false;
   publicMemberCache.clear();
   membersLookupCache = null;
   membersLookupInFlight = null;
-  dmThreadRowsCache = null;
-  dmThreadRowsInFlight = null;
-  storedGroupsCache = null;
-  storedGroupsInFlight = null;
-  groupMsgRowsCache = null;
-  groupMsgRowsInFlight = null;
   chatMemberSummaryCache.clear();
+  // Only wipe media caches when media actually changed (saves huge D1 reads on text-only edits)
   if (!keepMedia) {
+    mediaManifestCache = null;
+    mediaWarmupPromise = null;
+    mediaBgRefreshing = false;
     binaryMediaCache.clear();
     binaryCacheBytes = 0;
     mediaVariantCache.clear();
@@ -1670,7 +1660,7 @@ let syncRevFetchInFlight: Promise<string> | null = null;
 async function readSharedSyncRevision(): Promise<string> {
   if (!supabase) return currentSyncRev;
   const now = Date.now();
-  const ttlMs = IS_SERVERLESS ? 180_000 : 240_000;
+  const ttlMs = IS_SERVERLESS ? 300_000 : 600_000;
   if (lastSyncRevFetchAt > 0 && now - lastSyncRevFetchAt < ttlMs) {
     return currentSyncRev;
   }
@@ -2479,14 +2469,23 @@ async function loadContentViews(bypassCache = false): Promise<ContentViewsStore>
   return fetchFreshContentViews();
 }
 
-async function incrementContentViewsBatch(
-  items: Array<{ kind: ContentViewKind; id: string }>,
-): Promise<Array<{ kind: ContentViewKind; id: string; viewCount: number }>> {
-  if (!supabase || items.length === 0) return [];
-  let resultCounts: Array<{ kind: ContentViewKind; id: string; viewCount: number }> = [];
+const pendingViewDeltas = new Map<string, { kind: ContentViewKind; id: string; delta: number }>();
+let pendingViewFlushTimer: ReturnType<typeof setTimeout> | null = null;
+const VIEW_FLUSH_INTERVAL_MS = IS_SERVERLESS ? 120_000 : 300_000;
+const VIEW_FLUSH_THRESHOLD = 40;
+
+async function flushPendingContentViews(): Promise<void> {
+  if (pendingViewFlushTimer) {
+    clearTimeout(pendingViewFlushTimer);
+    pendingViewFlushTimer = null;
+  }
+  if (!supabase || pendingViewDeltas.size === 0) return;
+
+  const batch = Array.from(pendingViewDeltas.values());
+  pendingViewDeltas.clear();
 
   const run = contentViewsWriteQueue.then(async () => {
-    const current = await loadContentViews(true);
+    const current = await loadContentViews(false);
     const next: ContentViewsStore = {
       notice: { ...current.notice },
       event: { ...current.event },
@@ -2494,11 +2493,8 @@ async function incrementContentViewsBatch(
       notification: { ...current.notification },
     };
 
-    const recorded: Array<{ kind: ContentViewKind; id: string; viewCount: number }> = [];
-    for (const item of items) {
-      const updated = (next[item.kind][item.id] || 0) + 1;
-      next[item.kind][item.id] = updated;
-      recorded.push({ kind: item.kind, id: item.id, viewCount: updated });
+    for (const item of batch) {
+      next[item.kind][item.id] = (next[item.kind][item.id] || 0) + item.delta;
     }
 
     const { error } = await supabase!.from('moderator_activities').upsert({
@@ -2519,15 +2515,72 @@ async function incrementContentViewsBatch(
         freshUntil: now + CONTENT_VIEWS_CACHE_TTL_MS,
         staleUntil: now + CONTENT_VIEWS_STALE_TTL_MS,
       };
-      cacheEpoch += 1;
-      publicBootstrapCache = null;
-      resultCounts = recorded;
+      // IMPORTANT: Do NOT wipe publicBootstrapCache on routine view-count flushes!
+    } else {
+      // Re-queue failed deltas safely
+      for (const item of batch) {
+        const key = `${item.kind}:${item.id}`;
+        const prev = pendingViewDeltas.get(key);
+        pendingViewDeltas.set(key, {
+          kind: item.kind,
+          id: item.id,
+          delta: (prev?.delta || 0) + item.delta,
+        });
+      }
     }
   });
 
   contentViewsWriteQueue = run.catch(() => undefined);
   await run;
-  return resultCounts;
+}
+
+async function incrementContentViewsBatch(
+  items: Array<{ kind: ContentViewKind; id: string }>,
+): Promise<Array<{ kind: ContentViewKind; id: string; viewCount: number }>> {
+  if (!supabase || items.length === 0) return [];
+  const base = contentViewsCache?.data || createEmptyContentViewsStore();
+  const recorded: Array<{ kind: ContentViewKind; id: string; viewCount: number }> = [];
+
+  for (const item of items) {
+    const key = `${item.kind}:${item.id}`;
+    const prev = pendingViewDeltas.get(key);
+    const nextDelta = (prev?.delta || 0) + 1;
+    pendingViewDeltas.set(key, { kind: item.kind, id: item.id, delta: nextDelta });
+    recorded.push({
+      kind: item.kind,
+      id: item.id,
+      viewCount: (base[item.kind][item.id] || 0) + nextDelta,
+    });
+  }
+
+  // Update cached view counts immediately in RAM so responses stay live
+  if (contentViewsCache) {
+    const now = Date.now();
+    const updated: ContentViewsStore = {
+      notice: { ...contentViewsCache.data.notice },
+      event: { ...contentViewsCache.data.event },
+      news: { ...contentViewsCache.data.news },
+      notification: { ...contentViewsCache.data.notification },
+    };
+    for (const item of items) {
+      updated[item.kind][item.id] = (updated[item.kind][item.id] || 0) + 1;
+    }
+    contentViewsCache = {
+      data: updated,
+      freshUntil: Math.max(contentViewsCache.freshUntil, now + 30_000),
+      staleUntil: contentViewsCache.staleUntil,
+    };
+  }
+
+  if (pendingViewDeltas.size >= VIEW_FLUSH_THRESHOLD) {
+    void flushPendingContentViews();
+  } else if (!pendingViewFlushTimer) {
+    pendingViewFlushTimer = setTimeout(() => {
+      void flushPendingContentViews();
+    }, VIEW_FLUSH_INTERVAL_MS);
+  }
+
+  return recorded;
 }
 
 type BootstrapPayloadBody = {
@@ -2715,11 +2768,13 @@ async function fetchFreshBootstrapPayload(options: {
         SECONDARY_TIMEOUT_MS,
         timeoutErr as any,
       ),
-      withQueryTimeout(
-        supabase.from('admins').select('id').limit(1),
-        SECONDARY_TIMEOUT_MS,
-        timeoutErr as any,
-      ),
+      hasAdminsConfirmed || Boolean(ENV_ADMIN_PASSWORD)
+        ? Promise.resolve({ data: [{ id: 'cached' }], error: null })
+        : withQueryTimeout(
+            supabase.from('admins').select('id').limit(1),
+            SECONDARY_TIMEOUT_MS,
+            timeoutErr as any,
+          ),
       isStaff
         ? withQueryTimeout(
             supabase
@@ -2863,8 +2918,12 @@ async function fetchFreshBootstrapPayload(options: {
     const logoUrl = warmManifest?.publicManifest.settings.logoUrl;
 
     const hasAdmins =
+      hasAdminsConfirmed ||
       Boolean(ENV_ADMIN_PASSWORD) ||
       (Array.isArray(adminsSampleRes.data) && adminsSampleRes.data.length > 0);
+    if (hasAdmins) {
+      hasAdminsConfirmed = true;
+    }
 
     const mappedPayments = (paymentsRes.data || []).map((p: Record<string, any>) => ({
       id: p.id,
@@ -3220,14 +3279,14 @@ app.get('/api/bootstrap', async (req, res) => {
     return;
   }
   if (!result.isStaff && !result.hasAuthAttempt) {
-    // Public bootstrap response: Edge CDN caches 3m with 1h SWR to drastically reduce D1 row reads and speed up loads
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=3600');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=3600');
+    // Public bootstrap response: Edge CDN caches 15m with 2h SWR to drastically reduce D1 row reads
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=900, stale-while-revalidate=7200');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=900, stale-while-revalidate=7200');
     sendCompressedJson(
       req,
       res,
       result.payload,
-      'public, max-age=0, s-maxage=180, stale-while-revalidate=3600',
+      'public, max-age=30, s-maxage=900, stale-while-revalidate=7200',
       result.cacheEntry,
       'Accept-Encoding',
     );
@@ -3445,14 +3504,14 @@ app.get('/api/sync-version', async (req, res) => {
   const safeRev = syncRevLoadedFromDb ? rev : '';
   const safeMediaRev = syncRevLoadedFromDb ? currentMediaRev : '';
   if (!hasAuthAttempt) {
-    // Pure public version probe: Edge CDN caches 60s (SWR 10m) so visitors never hammer D1
+    // Pure public version probe: Edge CDN caches 5m (SWR 30m) so visitors never hammer D1
     res.setHeader(
       'Cache-Control',
-      syncRevLoadedFromDb ? 'public, max-age=15, s-maxage=60, stale-while-revalidate=600' : 'no-store',
+      syncRevLoadedFromDb ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=1800' : 'no-store',
     );
     if (syncRevLoadedFromDb) {
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
-      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=600');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=1800');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=1800');
     }
     res.setHeader('Vary', 'Accept-Encoding');
     res.json({
@@ -4277,13 +4336,13 @@ app.get('/api/media-manifest', async (req, res) => {
   }
 
   if (!isStaff && !hasAuthAttempt) {
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=7200');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=7200');
     sendCompressedJson(
       req,
       res,
       { ...entry.publicManifest, syncRev, mediaRev: currentMediaRev },
-      'public, max-age=0, s-maxage=300, stale-while-revalidate=3600',
+      'public, max-age=60, s-maxage=1800, stale-while-revalidate=7200',
       undefined,
       'Accept-Encoding',
     );
@@ -5716,10 +5775,43 @@ app.post('/api/views', requireSupabase, rateLimit('content_views', 60, 60_000), 
   };
 
   const existingValidItems: Array<{ kind: ContentViewKind; id: string }> = [];
+  const cachedData = publicBootstrapCache?.body?.data;
+  const cachedIdSets: Record<ContentViewKind, Set<string>> | null = cachedData
+    ? {
+        notice: new Set((cachedData.notices || []).map((x: any) => String(x?.id || ''))),
+        event: new Set((cachedData.events || []).map((x: any) => String(x?.id || ''))),
+        news: new Set((cachedData.news || []).map((x: any) => String(x?.id || ''))),
+        notification: new Set(
+          (cachedData.notifications || []).map((x: any) => String(x?.id || '')),
+        ),
+      }
+    : null;
+
   await Promise.all(
     CONTENT_VIEW_KINDS.map(async (kind) => {
       const ids = byKind[kind];
       if (ids.length === 0) return;
+      // Fast path: validate against warm RAM bootstrap cache (0 D1 queries!)
+      if (cachedIdSets) {
+        const missingIds: string[] = [];
+        for (const id of ids) {
+          if (cachedIdSets[kind].has(id)) {
+            existingValidItems.push({ kind, id });
+          } else {
+            missingIds.push(id);
+          }
+        }
+        if (missingIds.length === 0) return;
+        const { data } = await supabase!.from(tableMap[kind]).select('id').in('id', missingIds);
+        if (Array.isArray(data)) {
+          for (const row of data) {
+            if (row && typeof row.id === 'string') {
+              existingValidItems.push({ kind, id: row.id });
+            }
+          }
+        }
+        return;
+      }
       const { data } = await supabase!.from(tableMap[kind]).select('id').in('id', ids);
       if (Array.isArray(data)) {
         for (const row of data) {
@@ -9588,10 +9680,23 @@ async function fetchFreshPollsWithVotes(): Promise<{ polls: any[]; schemaPending
   const startEpoch = cacheEpoch;
   pollsInFlight = (async () => {
     try {
-      const [pollsRes, votesRes] = await Promise.all([
-        supabase.from('polls').select('*').order('created_at', { ascending: false }).limit(100),
-        supabase.from('poll_votes').select('*').order('created_at', { ascending: false }).limit(5000),
-      ]);
+      const pollsRes = await supabase
+        .from('polls')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      const pollIds = Array.isArray(pollsRes.data)
+        ? pollsRes.data.map((r: any) => String(r?.id || '')).filter(Boolean)
+        : [];
+      const votesRes =
+        !pollsRes.error && pollIds.length > 0
+          ? await supabase
+              .from('poll_votes')
+              .select('id, poll_id, member_id, member_no, member_name, member_area, option_id, comment, created_at')
+              .in('poll_id', pollIds)
+              .order('created_at', { ascending: false })
+              .limit(1500)
+          : { data: [], error: pollsRes.error || null };
 
   let pollRows: Record<string, any>[] = [];
   let voteRows: Record<string, any>[] = [];
@@ -9767,9 +9872,9 @@ app.get('/api/polls', requireSupabase, async (_req, res) => {
     IS_SERVERLESS ? 5_500 : 8_000,
     pollsCache?.data || { polls: [], schemaPending: false },
   );
-  res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=300');
-  res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
-  res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=1800');
+  res.setHeader('CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=1800');
+  res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=1800');
   res.json(result);
 });
 
@@ -13423,47 +13528,52 @@ async function findMemberByPhoneOrEmail(identifier: string): Promise<Record<stri
   const trimmed = identifier.trim();
   if (!trimmed) return null;
 
-  // 1. Try email match first
+  // Helper to fetch photo_url only for the single matched member (avoids heavy scans)
+  const attachPhotoIfMissing = async (row: Record<string, any>) => {
+    if (typeof row.photo_url === 'string' && row.photo_url) return row;
+    const { data: photoRow } = await supabase!
+      .from('members')
+      .select('photo_url, photo_visible')
+      .eq('id', String(row.id))
+      .maybeSingle();
+    return photoRow ? { ...row, ...photoRow } : row;
+  };
+
+  // 1. Try email match first (narrow projection, capped limit)
   if (trimmed.includes('@') && isValidEmail(trimmed.toLowerCase())) {
     const lowerEmail = trimmed.toLowerCase();
     const { data: rows } = await supabase!
       .from('members')
-      .select('id, member_no, name, email, phone, photo_url, photo_visible')
+      .select('id, member_no, name, email, phone')
       .ilike('email', lowerEmail)
       .limit(10);
     if (Array.isArray(rows)) {
       const exact = rows.find(
         (r: any) => String(r?.email || '').trim().toLowerCase() === lowerEmail,
       );
-      if (exact) return exact as Record<string, any>;
+      if (exact) return attachPhotoIfMissing(exact as Record<string, any>);
     }
     return null;
   }
 
-  // 2. Try phone number match (handle 01..., +8801..., Bengali digits)
+  // 2. Targeted phone lookup (ASCII & Bengali tail digits — zero full-table scan!)
   const targetPhone = normalizePhoneDigitsForMatch(trimmed);
   if (targetPhone.length >= 9) {
-    const tail = targetPhone.slice(-8);
-    const { data: rows } = await supabase!
-      .from('members')
-      .select('id, member_no, name, email, phone, photo_url, photo_visible')
-      .ilike('phone', `%${tail}%`)
-      .limit(20);
-    if (Array.isArray(rows)) {
-      const exact = rows.find((r: any) => normalizePhoneDigitsForMatch(r?.phone) === targetPhone);
-      if (exact) return exact as Record<string, any>;
-    }
-    // Fallback scan for Bengali digits or hyphenated phones in DB
-    const { data: allRows } = await supabase!
-      .from('members')
-      .select('id, member_no, name, email, phone, photo_url, photo_visible')
-      .not('phone', 'is', null)
-      .limit(3000);
-    if (Array.isArray(allRows)) {
-      const exact = allRows.find(
-        (r: any) => normalizePhoneDigitsForMatch(r?.phone) === targetPhone,
-      );
-      if (exact) return exact as Record<string, any>;
+    const asciiTail = targetPhone.slice(-8);
+    const bnDigits = '০১২৩৪৫৬৭৮৯';
+    const bnTail = asciiTail.replace(/\d/g, (d) => bnDigits[Number(d)] || d);
+    const candidateTails = asciiTail === bnTail ? [asciiTail] : [asciiTail, bnTail];
+
+    for (const tail of candidateTails) {
+      const { data: rows } = await supabase!
+        .from('members')
+        .select('id, member_no, name, email, phone')
+        .ilike('phone', `%${tail}%`)
+        .limit(20);
+      if (Array.isArray(rows)) {
+        const exact = rows.find((r: any) => normalizePhoneDigitsForMatch(r?.phone) === targetPhone);
+        if (exact) return attachPhotoIfMissing(exact as Record<string, any>);
+      }
     }
   }
 
