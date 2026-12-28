@@ -29,6 +29,7 @@ import {
   Phone,
   PhoneCall,
   PhoneMissed,
+  PlayCircle,
   Printer,
   RefreshCw,
   Search,
@@ -62,6 +63,7 @@ import { ResilientImage } from '../components/ResilientImage';
 import { MemberAvatar } from '../components/MemberAvatar';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ShareModal } from '../components/ShareAndPreview';
+import { VideoGuideModal } from '../components/VideoGuideModal';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { preloadPhotocardAssets } from '../utils/photocardCache';
@@ -314,6 +316,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   const [replyBusyId, setReplyBusyId] = useState<string | null>(null);
   const [confirmDeleteLetterId, setConfirmDeleteLetterId] = useState<string | null>(null);
   const [deletingLetterId, setDeletingLetterId] = useState<string | null>(null);
+  const [editGuideOpen, setEditGuideOpen] = useState(false);
 
   useEffect(() => {
     setBloodGroup(currentMemberAuth?.bloodGroup || '');
@@ -323,6 +326,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
   useEffect(() => {
     if (currentMemberAuth) {
       preloadPhotocardAssets(currentMemberAuth);
+      try {
+        if (sessionStorage.getItem('cksb_show_edit_guide') === '1') {
+          sessionStorage.removeItem('cksb_show_edit_guide');
+          setEditGuideOpen(true);
+        }
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [currentMemberAuth]);
 
@@ -4229,6 +4240,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                 <p className="text-xs text-slate-600 mt-1">
                   পরিবর্তন জমা দিলে এডমিনের অনুমোদনের পর তা সবার জন্য প্রদর্শিত হবে।
                 </p>
+                <button
+                  type="button"
+                  onClick={() => setEditGuideOpen(true)}
+                  className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-900 cursor-pointer transition-colors"
+                >
+                  <PlayCircle className="w-3.5 h-3.5 text-amber-700" />
+                  <span>গাইড ভিডিও দেখুন (অডিওসহ)</span>
+                </button>
               </div>
               <button
                 type="button"
@@ -4881,6 +4900,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
             : undefined
         }
         imageBusy={letterImageBusy}
+      />
+
+      <VideoGuideModal
+        isOpen={editGuideOpen}
+        onClose={() => setEditGuideOpen(false)}
+        title="তথ্য ও ছবি সংশোধনের গাইড ভিডিও"
+        subtitle="অডিওসহ দেখে নিন কীভাবে সহজে প্রোফাইল আপডেট করবেন"
+        videoSrc="/downloads/how-to-edit-profile.mp4"
       />
     </section>
   );

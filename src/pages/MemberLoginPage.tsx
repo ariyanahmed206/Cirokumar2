@@ -8,6 +8,7 @@ import {
   LogIn,
   Mail,
   MessageCircle,
+  PlayCircle,
   Search,
   ShieldCheck,
   UserCheck,
@@ -17,6 +18,7 @@ import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
 import { ResilientImage } from '../components/ResilientImage';
 import { MemberAvatar } from '../components/MemberAvatar';
+import { VideoGuideModal } from '../components/VideoGuideModal';
 
 interface MemberLoginPageProps {
   navigate: (path: string) => void;
@@ -57,6 +59,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
   const [showNotMeHelp, setShowNotMeHelp] = useState(false);
   const [newResetPassword, setNewResetPassword] = useState('');
   const [showNewResetPassword, setShowNewResetPassword] = useState(false);
+  const [resetGuideOpen, setResetGuideOpen] = useState(false);
 
   // Email-to-memberNo lookup state
   const [lookupEmail, setLookupEmail] = useState('');
@@ -160,6 +163,11 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
       if (!res.ok) {
         setError(res.error || 'লগইন ব্যর্থ হয়েছে');
         return;
+      }
+      try {
+        sessionStorage.setItem('cksb_show_edit_guide', '1');
+      } catch {
+        // ignore storage errors
       }
       showToast('সফলভাবে সদস্য ড্যাশবোর্ডে লগইন হয়েছে');
       navigate('/member/dashboard');
@@ -333,6 +341,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 setResetPreview(null);
                 setShowNotMeHelp(false);
                 setMode('reset');
+                setResetGuideOpen(true);
               }}
               className={`py-2 px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                 mode === 'reset'
@@ -409,6 +418,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                       setResetPreview(null);
                       setShowNotMeHelp(false);
                       setMode('reset');
+                      setResetGuideOpen(true);
                     }}
                     className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
                   >
@@ -459,6 +469,14 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
             </form>
           ) : mode === 'reset' ? (
             <div className="space-y-4">
+              <button
+                type="button"
+                onClick={() => setResetGuideOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-amber-900 cursor-pointer transition-colors"
+              >
+                <PlayCircle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>পাসওয়ার্ড রিসেটের গাইড ভিডিও দেখুন (অডিওসহ)</span>
+              </button>
               {!resetPreview ? (
                 <form onSubmit={handleLookupForReset} className="space-y-4">
                   <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
@@ -697,6 +715,14 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
           </button>
         </div>
       </div>
+
+      <VideoGuideModal
+        isOpen={resetGuideOpen}
+        onClose={() => setResetGuideOpen(false)}
+        title="পাসওয়ার্ড রিসেট করার গাইড ভিডিও"
+        subtitle="অডিওসহ দেখে নিন কীভাবে সহজে পাসওয়ার্ড রিসেট করবেন"
+        videoSrc="/downloads/how-to-reset-password.mp4"
+      />
     </section>
   );
 }
