@@ -30,7 +30,14 @@ interface BloodSearchPageProps {
 type BloodTab = 'search' | 'update';
 
 export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
-  const { state, isBootstrapping, currentAdmin, updateMemberBloodGroup, showToast } = useStore();
+  const {
+    state,
+    isBootstrapping,
+    currentAdmin,
+    currentMemberAuth,
+    updateMemberBloodGroup,
+    showToast,
+  } = useStore();
 
   const [activeTab, setActiveTab] = useState<BloodTab>('search');
   const [callingDonorId, setCallingDonorId] = useState<string | null>(null);
@@ -713,18 +720,26 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                                 <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                                 <span>ঠিকানা: {m.area}</span>
                               </p>
-                              <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
-                                {currentAdmin && m.phone ? (
-                                  <span className="inline-flex items-center gap-1 tabular-nums">
-                                    <Phone className="w-3.5 h-3.5 text-slate-400" />
-                                    <span>নাম্বার: {m.phone}</span>
-                                  </span>
-                                ) : null}
-                                <span className="inline-flex items-center gap-1 break-all">
-                                  <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  <span>ইমেইল: {m.email || 'দেওয়া নেই'}</span>
-                                </span>
-                              </div>
+                              {(currentAdmin || currentMemberAuth?.id === m.id) ? (
+                                <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
+                                  {(currentAdmin ? m.phone : currentMemberAuth?.phone) ? (
+                                    <span className="inline-flex items-center gap-1 tabular-nums">
+                                      <Phone className="w-3.5 h-3.5 text-slate-400" />
+                                      <span>
+                                        নাম্বার: {currentAdmin ? m.phone : currentMemberAuth?.phone}
+                                      </span>
+                                    </span>
+                                  ) : null}
+                                  {(currentAdmin ? m.email : currentMemberAuth?.email) ? (
+                                    <span className="inline-flex items-center gap-1 break-all">
+                                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <span>
+                                        ইমেইল: {currentAdmin ? m.email : currentMemberAuth?.email}
+                                      </span>
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : null}
                             </div>
                           </div>
 
@@ -779,14 +794,20 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                 <p className="text-sm font-bold text-slate-900">{candidateMember.name}</p>
                 <p className="text-slate-600 tabular-nums">সদস্য নং: {candidateMember.memberNo}</p>
                 <p className="text-slate-700">ঠিকানা: {candidateMember.area}</p>
-                {currentAdmin ? (
-                  <p className="text-slate-700 tabular-nums">
-                    মোবাইল: {candidateMember.phone || 'দেওয়া নেই'}
-                  </p>
+                {currentAdmin || currentMemberAuth?.id === candidateMember.id ? (
+                  <>
+                    <p className="text-slate-700 tabular-nums">
+                      মোবাইল:{' '}
+                      {(currentAdmin ? candidateMember.phone : currentMemberAuth?.phone) ||
+                        'দেওয়া নেই'}
+                    </p>
+                    <p className="text-slate-700 break-all">
+                      ইমেইল:{' '}
+                      {(currentAdmin ? candidateMember.email : currentMemberAuth?.email) ||
+                        'দেওয়া নেই'}
+                    </p>
+                  </>
                 ) : null}
-                <p className="text-slate-700 break-all">
-                  ইমেইল: {candidateMember.email || 'দেওয়া নেই'}
-                </p>
               </div>
             </div>
 

@@ -145,6 +145,7 @@ interface StoreContextValue {
   ) => Promise<{ addedCount: number; failedIndices: number[] }>;
   removeCommitteeMember: (committeeId: string, memberId: string) => Promise<boolean>;
   bulkRemoveCommitteeMembers: (committeeId: string, memberIds: string[]) => Promise<boolean>;
+  saveCommitteeOrder: (committeeId: string, orderedMemberIds: string[]) => Promise<boolean>;
   permanentSaveCommittee: (
     committeeId: string,
   ) => Promise<{ ok: boolean; lockedCount?: number; withPhotoCount?: number }>;
@@ -2581,6 +2582,57 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
   );
 
+  const saveCommitteeOrder = useCallback(
+    async (committeeId: string, orderedMemberIds: string[]): Promise<boolean> => {
+      if (orderedMemberIds.length === 0) return false;
+      const reorderList = <T extends { memberId: string }>(list: T[]): T[] => {
+        const byId = new Map<string, T>();
+        list.forEach((item) => byId.set(item.memberId, item));
+        const next: T[] = [];
+        const seen = new Set<string>();
+        for (const id of orderedMemberIds) {
+          const found = byId.get(id);
+          if (found && !seen.has(id)) {
+            next.push(found);
+            seen.add(id);
+          }
+        }
+        for (const item of list) {
+          if (!seen.has(item.memberId)) {
+            next.push(item);
+            seen.add(item.memberId);
+          }
+        }
+        return next;
+      };
+      // Optimistically update UI ordering immediately
+      setState((prev) => ({
+        ...prev,
+        committees: prev.committees.map((c) =>
+          c.id === committeeId ? { ...c, assignments: reorderList(c.assignments) } : c,
+        ),
+      }));
+      if (isCloudSynced) {
+        const res = await fetch(
+          `/api/committees/${encodeURIComponent(committeeId)}/order`,
+          {
+            method: 'PUT',
+            headers: authHeaders(),
+            body: JSON.stringify({ memberIds: orderedMemberIds }),
+          },
+        );
+        if (!res.ok) {
+          await reportAdminError(res, 'কমিটির সিরিয়াল সেভ করতে ত্রুটি হয়েছে');
+          await refreshFromServer();
+          return false;
+        }
+        await refreshFromServer();
+      }
+      return true;
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+  );
+
   const bulkAssignExternalCommitteeMembers = useCallback(
     async (
       committeeId: string,
@@ -4745,6 +4797,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       bulkAssignExternalCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,
+      saveCommitteeOrder,
       permanentSaveCommittee,
       addNotification,
       updateNotification,
@@ -4850,6 +4903,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       bulkAssignExternalCommitteeMembers,
       removeCommitteeMember,
       bulkRemoveCommitteeMembers,
+      saveCommitteeOrder,
       permanentSaveCommittee,
       addNotification,
       updateNotification,

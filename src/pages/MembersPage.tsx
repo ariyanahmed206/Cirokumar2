@@ -444,31 +444,45 @@ export function MembersPage({ navigate, locationSearch = '' }: MembersPageProps)
                   className="px-5 sm:px-6 py-4 border-t border-slate-100 mt-auto space-y-3"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {(currentAdmin && member.phone) || member.email ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-700">যোগাযোগ</span>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {currentAdmin && member.phone ? (
-                          <a
-                            href={`tel:${member.phone}`}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
-                          >
-                            <Phone className="w-3.5 h-3.5" />
-                            <span>ফোন</span>
-                          </a>
-                        ) : null}
-                        {member.email ? (
-                          <a
-                            href={`mailto:${member.email}`}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
-                          >
-                            <Mail className="w-3.5 h-3.5" />
-                            <span>ইমেইল</span>
-                          </a>
-                        ) : null}
+                  {(() => {
+                    const isSelf = Boolean(currentMemberAuth && currentMemberAuth.id === member.id);
+                    const visiblePhone = currentAdmin
+                      ? member.phone
+                      : isSelf
+                        ? currentMemberAuth?.phone || member.phone
+                        : undefined;
+                    const visibleEmail = currentAdmin
+                      ? member.email
+                      : isSelf
+                        ? currentMemberAuth?.email || member.email
+                        : undefined;
+                    if (!visiblePhone && !visibleEmail) return null;
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-700">যোগাযোগ</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {visiblePhone ? (
+                            <a
+                              href={`tel:${visiblePhone}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                              <span>ফোন</span>
+                            </a>
+                          ) : null}
+                          {visibleEmail ? (
+                            <a
+                              href={`mailto:${visibleEmail}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>ইমেইল</span>
+                            </a>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
-                  ) : null}
+                    );
+                  })()}
 
                   <div className="grid grid-cols-3 gap-2">
                     <button

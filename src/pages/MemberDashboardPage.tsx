@@ -1964,6 +1964,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
               </button>
               <button
                 type="button"
+                onClick={openEditModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-blue-900 bg-amber-300 rounded-lg hover:bg-amber-200 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>তথ্য ও ছবি চেঞ্জ</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   logoutMember();
                   showToast('লগআউট সম্পন্ন হয়েছে');

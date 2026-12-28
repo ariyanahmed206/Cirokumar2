@@ -9,9 +9,9 @@ import {
   Mail,
   MessageCircle,
   Search,
-  Send,
   ShieldCheck,
   UserCheck,
+  UserX,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ASSETS } from '../data/seed';
@@ -31,7 +31,6 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     isCheckingMemberAuth,
     loginMember,
     logoutMember,
-    requestMemberPasswordReset,
     openLiveChat,
     showToast,
   } = useStore();
@@ -44,12 +43,18 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
   const [error, setError] = useState('');
   const [successBanner, setSuccessBanner] = useState('');
 
-  // Forgot password direct email & admin request flow
-  const [resetMemberNo, setResetMemberNo] = useState('');
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetNote, setResetNote] = useState('');
-  const [adminReqBusy, setAdminReqBusy] = useState(false);
-  const [needsAdminHelp, setNeedsAdminHelp] = useState(false);
+  // Self-service phone/email lookup + auto-reset to default 1234 flow
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetLookupBusy, setResetLookupBusy] = useState(false);
+  const [resetConfirmBusy, setResetConfirmBusy] = useState(false);
+  const [resetPreview, setResetPreview] = useState<{
+    id: string;
+    memberNo: string;
+    name: string;
+    photoUrl?: string;
+    hasEmail?: boolean;
+  } | null>(null);
+  const [showNotMeHelp, setShowNotMeHelp] = useState(false);
 
   // Email-to-memberNo lookup state
   const [lookupEmail, setLookupEmail] = useState('');
@@ -67,7 +72,6 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
       const qNo = new URLSearchParams(window.location.search || '').get('memberNo');
       if (qNo && qNo.trim()) {
         setMemberNo(qNo.trim());
-        setResetMemberNo(qNo.trim());
         window.setTimeout(() => {
           passwordInputRef.current?.focus({ preventScroll: true });
         }, 120);
@@ -77,12 +81,16 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     }
   }, []);
 
-  const triggerLiveChatHelp = (numHint?: string) => {
-    const cleanNo = (numHint || resetMemberNo || memberNo).trim();
+  const triggerLiveChatHelp = (numHint?: string, customDraft?: string) => {
+    if (customDraft) {
+      openLiveChat({ draft: customDraft });
+      return;
+    }
+    const cleanNo = (numHint || resetPreview?.memberNo || memberNo).trim();
     openLiveChat({
       draft: cleanNo
-        ? `আসসালামু আলাইকুম এডমিন, আমার সদস্য নম্বর ${cleanNo}। আমার ইমেইল পরিবর্তন / পাসওয়ার্ড রিসেট করে দিতে সাহায্য করুন।`
-        : 'আসসালামু আলাইকুম এডমিন, আমার সদস্য অ্যাকাউন্টের ইমেইল পরিবর্তন ও নতুন পাসওয়ার্ড সেট করতে সাহায্য করুন।',
+        ? `আসসালামু আলাইকুম এডমিন, আমার সদস্য নম্বর ${cleanNo}। আমার অ্যাকাউন্ট / পাসওয়ার্ড রিসেট করতে সাহায্য করুন।`
+        : 'আসসালামু আলাইকুম এডমিন, আমি আমার সদস্য নম্বর খুঁজে পাচ্ছি না। দয়া করে আমার সদস্য নম্বর খুঁজে দিতে সাহায্য করুন।',
     });
   };
 
@@ -158,75 +166,81 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     }
   };
 
-  const handleRequestPasswordReset = async (e: React.FormEvent) => {
+  const handleLookupForReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSuccessBanner('');
-    setNeedsAdminHelp(false);
-    const targetNo = resetMemberNo.trim();
-    if (!targetNo) {
-      setError('অনুগ্রহ করে আপনার সদস্য নম্বর লিখুন');
+    setResetPreview(null);
+    setShowNotMeHelp(false);
+    const cleanIdentifier = resetIdentifier.trim();
+    if (!cleanIdentifier) {
+      setError('অনুগ্রহ করে আপনার ফোন নাম্বার অথবা ইমেইল লিখুন');
       return;
     }
-    setSubmitting(true);
+    setResetLookupBusy(true);
     try {
-      const res = await requestMemberPasswordReset(targetNo);
-      if (!res.ok) {
-        setError(res.error || 'ইমেইলে নতুন পাসওয়ার্ড পাঠানো যায়নি');
-        if (res.noEmail || res.emailUnconfigured) {
-          setNeedsAdminHelp(true);
-        }
+      const res = await fetch('/api/member-auth/lookup-for-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: cleanIdentifier }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.member) {
+        setError(
+          data?.error ||
+            'এই ফোন নাম্বার বা ইমেইলে কোনো সদস্য পাওয়া যায়নি। সঠিক তথ্য দিন অথবা এডমিনকে মেসেজ দিন।',
+        );
+        setShowNotMeHelp(true);
         return;
       }
-      setSuccessBanner(
-        `আপনার নতুন পাসওয়ার্ড ${res.maskedEmail || 'নিবন্ধিত ইমেইলে'} পাঠানো হয়েছে! ইমেইল দেখে নতুন পাসওয়ার্ড দিয়ে লগইন করুন।`,
-      );
-      if (res.memberNo) setMemberNo(res.memberNo);
-      else setMemberNo(targetNo);
-      setPassword('');
-      setMode('login');
-      showToast('আপনার ইমেইলে নতুন পাসওয়ার্ড পাঠানো হয়েছে');
+      setResetPreview(data.member);
+    } catch {
+      setError('সার্ভারে যোগাযোগ করা যায়নি, একটু পর চেষ্টা করুন');
     } finally {
-      setSubmitting(false);
+      setResetLookupBusy(false);
     }
   };
 
-  const handleAdminResetRequest = async () => {
+  const handleConfirmDefaultReset = async () => {
+    if (!resetPreview) return;
     setError('');
     setSuccessBanner('');
-    const targetNo = resetMemberNo.trim();
-    const targetEmail = resetEmail.trim();
-    if (!targetNo && !targetEmail) {
-      setError('এডমিনকে আবেদন পাঠাতে অন্তত সদস্য নম্বর অথবা ইমেইল লিখুন');
-      return;
-    }
-    setAdminReqBusy(true);
+    setResetConfirmBusy(true);
     try {
-      const res = await fetch('/api/member-auth/request-admin-reset', {
+      const res = await fetch('/api/member-auth/confirm-reset-default', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          memberNo: targetNo || undefined,
-          email: targetEmail || undefined,
-          note: resetNote.trim() || undefined,
+          memberId: resetPreview.id,
+          identifier: resetIdentifier.trim(),
         }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        setError(data?.error || 'আবেদন পাঠানো যায়নি, একটু পর চেষ্টা করুন');
+        setError(data?.error || 'পাসওয়ার্ড রিসেট করা যায়নি, একটু পর চেষ্টা করুন');
         return;
       }
+      const nextMemberNo = data.memberNo || resetPreview.memberNo;
+      setMemberNo(nextMemberNo);
+      setPassword('');
+      setResetPreview(null);
+      setShowNotMeHelp(false);
+      setResetIdentifier('');
+      const emailMsg = data.emailSent
+        ? ` এবং আপনার নিবন্ধিত ইমেইলে (${data.maskedEmail || 'ইমেইল'}) নিশ্চিতকরণ মেইল পাঠানো হয়েছে।`
+        : '।';
       setSuccessBanner(
-        data.foundMemberNo
-          ? `আপনার আবেদন (সদস্য নং: ${data.foundMemberNo}) এডমিনের পাসওয়ার্ড রিসেট সেন্টারে পাঠানো হয়েছে! এডমিন অনুমোদন করলে ডিফল্ট পাসওয়ার্ড (১২৩৪) দিয়ে লগইন করতে পারবেন।`
-          : 'আপনার পাসওয়ার্ড রিসেট আবেদন এডমিনের কাছে পাঠানো হয়েছে। এডমিন যাচাই করে পাসওয়ার্ড রিসেট করে দেবেন।',
+        `আপনার পাসওয়ার্ড সফলভাবে ডিফল্ট ১২৩৪ (1234)-এ রিসেট হয়েছে${emailMsg} এখন সদস্য নং ${nextMemberNo} ও পাসওয়ার্ড ১২৩৪ দিয়ে লগইন করুন।`,
       );
-      setResetNote('');
-      showToast('এডমিনের কাছে পাসওয়ার্ড রিসেট আবেদন পাঠানো হয়েছে');
+      setMode('login');
+      showToast('পাসওয়ার্ড সফলভাবে ১২৩৪-এ রিসেট হয়েছে!');
+      window.setTimeout(() => {
+        passwordInputRef.current?.focus({ preventScroll: true });
+      }, 120);
     } catch {
       setError('সার্ভারে যোগাযোগ করা যায়নি, একটু পর চেষ্টা করুন');
     } finally {
-      setAdminReqBusy(false);
+      setResetConfirmBusy(false);
     }
   };
 
@@ -283,12 +297,16 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
             </p>
           </div>
 
-          {/* Mode Tabs */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
+          {/* Mode Tabs — login and reset side by side */}
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
             <button
               type="button"
-              onClick={() => setMode('login')}
-              className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+              onClick={() => {
+                setResetPreview(null);
+                setShowNotMeHelp(false);
+                setMode('login');
+              }}
+              className={`py-2 px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                 mode === 'login'
                   ? 'bg-white text-blue-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -299,29 +317,17 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
             <button
               type="button"
               onClick={() => {
-                if (memberNo.trim() && !resetMemberNo.trim()) {
-                  setResetMemberNo(memberNo.trim());
-                }
+                setResetPreview(null);
+                setShowNotMeHelp(false);
                 setMode('reset');
               }}
-              className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+              className={`py-2 px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                 mode === 'reset'
                   ? 'bg-white text-blue-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               পাসওয়ার্ড রিসেট
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('find_id')}
-              className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                mode === 'find_id'
-                  ? 'bg-white text-blue-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              সদস্য নং খুঁজুন
             </button>
           </div>
 
@@ -344,16 +350,6 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
                 <span className="leading-relaxed">{error}</span>
               </div>
-              {needsAdminHelp ? (
-                <button
-                  type="button"
-                  onClick={() => triggerLiveChatHelp(resetMemberNo)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>লাইভ চ্যাটে এডমিনকে জানান</span>
-                </button>
-              ) : null}
             </div>
           ) : null}
 
@@ -397,7 +393,8 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                   <button
                     type="button"
                     onClick={() => {
-                      if (memberNo.trim()) setResetMemberNo(memberNo.trim());
+                      setResetPreview(null);
+                      setShowNotMeHelp(false);
                       setMode('reset');
                     }}
                     className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
@@ -449,69 +446,114 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
             </form>
           ) : mode === 'reset' ? (
             <div className="space-y-4">
-              <form onSubmit={handleRequestPasswordReset} className="space-y-4">
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
-                  আপনার সদস্য নম্বর দিলে আপনার নিবন্ধিত ইমেইলে সরাসরি একটি নতুন পাসওয়ার্ড পাঠানো হবে। অথবা নিচের বাটনে ক্লিক করে সরাসরি এডমিনের কাছে রিসেট আবেদন পাঠাতে পারবেন।
-                </div>
-                <div>
-                  <label
-                    htmlFor="mem-reset-no"
-                    className="block text-sm font-medium text-slate-800 mb-1.5"
+              {!resetPreview ? (
+                <form onSubmit={handleLookupForReset} className="space-y-4">
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
+                    আপনার নিবন্ধিত <span className="font-semibold">ফোন নাম্বার</span> অথবা{' '}
+                    <span className="font-semibold">ইমেইল</span> লিখে রিসেট বাটনে ক্লিক করুন। আপনার প্রোফাইল কনফার্ম করলে পাসওয়ার্ড অটোমেটিক{' '}
+                    <span className="font-bold">১২৩৪ (1234)</span> হয়ে যাবে এবং ইমেইলে নিশ্চিতকরণ যাবে।
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="mem-reset-identifier"
+                      className="block text-sm font-medium text-slate-800 mb-1.5"
+                    >
+                      ফোন নাম্বার বা ইমেইল
+                    </label>
+                    <input
+                      id="mem-reset-identifier"
+                      type="text"
+                      required
+                      value={resetIdentifier}
+                      onChange={(e) => {
+                        setResetIdentifier(e.target.value);
+                        if (showNotMeHelp) setShowNotMeHelp(false);
+                      }}
+                      placeholder="যেমন: 017XXXXXXXX অথবা example@gmail.com"
+                      className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={resetLookupBusy}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
                   >
-                    সদস্য নম্বর
-                  </label>
-                  <input
-                    id="mem-reset-no"
-                    type="text"
-                    required
-                    value={resetMemberNo}
-                    onChange={(e) => setResetMemberNo(e.target.value)}
-                    placeholder="যেমন: CKS-101 বা ১০১"
-                    className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-                >
-                  <Mail className="w-4 h-4" />
-                  <span>{submitting ? 'ইমেইলে পাসওয়ার্ড পাঠানো হচ্ছে...' : 'ইমেইলে নতুন পাসওয়ার্ড পাঠান'}</span>
-                </button>
-              </form>
+                    <KeyRound className="w-4 h-4" />
+                    <span>{resetLookupBusy ? 'খোঁজা হচ্ছে...' : 'রিসেট করুন'}</span>
+                  </button>
+                </form>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3 text-center">
+                    <p className="text-xs font-semibold text-blue-800">
+                      এটি কি আপনার প্রোফাইল? নিশ্চিত করুন
+                    </p>
+                    <MemberAvatar
+                      memberId={resetPreview.id}
+                      src={resetPreview.photoUrl}
+                      photoVisible={Boolean(resetPreview.photoUrl)}
+                      alt={resetPreview.name}
+                      className="w-20 h-20 rounded-full border-2 border-white shadow-sm bg-white mx-auto"
+                    />
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-bold text-blue-700 tabular-nums">
+                        সদস্য নং: {resetPreview.memberNo}
+                      </p>
+                      <h2 className="text-lg font-bold text-slate-900">{resetPreview.name}</h2>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      কনফার্ম করলে আপনার পাসওয়ার্ড ডিফল্ট{' '}
+                      <span className="font-bold text-slate-900">১২৩৪ (1234)</span> হবে
+                      {resetPreview.hasEmail ? ' এবং আপনার নিবন্ধিত ইমেইলে নিশ্চিতকরণ মেইল যাবে।' : '।'}
+                    </p>
+                  </div>
 
-              <div className="border-t border-slate-200 pt-4 space-y-3">
-                <p className="text-xs font-bold text-slate-800">
-                  ইমেইল কাজ না করলে এডমিনকে রিসেট আবেদন পাঠান:
-                </p>
-                <input
-                  type="email"
-                  value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
-                  placeholder="আপনার ইমেইল (ঐচ্ছিক)"
-                  className="w-full px-3.5 py-2 min-h-[40px] text-xs sm:text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
-                />
-                <input
-                  type="text"
-                  value={resetNote}
-                  onChange={(e) => setResetNote(e.target.value)}
-                  placeholder="সংক্ষিপ্ত বার্তা (ঐচ্ছিক)"
-                  className="w-full px-3.5 py-2 min-h-[40px] text-xs sm:text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={adminReqBusy}
-                  onClick={() => void handleAdminResetRequest()}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>
-                    {adminReqBusy
-                      ? 'আবেদন পাঠানো হচ্ছে...'
-                      : 'এডমিনকে পাসওয়ার্ড রিসেট আবেদন পাঠান'}
-                  </span>
-                </button>
-              </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={resetConfirmBusy}
+                      onClick={() => {
+                        setResetPreview(null);
+                        setShowNotMeHelp(true);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[44px] text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                    >
+                      <UserX className="w-4 h-4" />
+                      <span>আমি নই</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resetConfirmBusy}
+                      onClick={() => void handleConfirmDefaultReset()}
+                      className="inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{resetConfirmBusy ? 'রিসেট হচ্ছে...' : 'কনফার্ম রিসেট'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {showNotMeHelp ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3.5 space-y-2.5">
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    আপনার সঠিক সদস্য নম্বর বা তথ্য খুঁজে না পেলে সরাসরি এডমিনকে মেসেজ দিয়ে আপনার সদস্য নম্বর খুঁজে নিন।
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerLiveChatHelp(
+                        undefined,
+                        'আসসালামু আলাইকুম এডমিন, আমি পাসওয়ার্ড রিসেট করতে গিয়ে আমার সঠিক সদস্য প্রোফাইল পাইনি। দয়া করে আমার সদস্য নম্বর খুঁজে দিতে সাহায্য করুন।',
+                      )
+                    }
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[40px] text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>এডমিনকে মেসেজ দিয়ে সদস্য নং খুঁজুন</span>
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-4">
@@ -566,7 +608,6 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                         type="button"
                         onClick={() => {
                           setMemberNo(m.memberNo);
-                          setResetMemberNo(m.memberNo);
                           setMode('login');
                           window.setTimeout(() => {
                             passwordInputRef.current?.focus({ preventScroll: true });

@@ -1192,7 +1192,7 @@ function mapMemberRow(
     education: row.education || undefined,
     phone: isAdmin ? row.phone || undefined : undefined,
     hasPhone: Boolean(row.phone && String(row.phone).trim()),
-    email: row.email || undefined,
+    email: isAdmin ? row.email || undefined : undefined,
     hobbies: row.hobbies || undefined,
     about: row.about || undefined,
     photoUrl,
@@ -2222,7 +2222,7 @@ function mapBootstrapMemberRow(
     education: row.education || undefined,
     phone: isStaff ? row.phone || undefined : undefined,
     hasPhone: Boolean(row.phone && String(row.phone).trim()),
-    email: row.email || undefined,
+    email: isStaff ? row.email || undefined : undefined,
     hobbies: row.hobbies || undefined,
     about: row.about || undefined,
     photoUrl,
@@ -6456,6 +6456,64 @@ app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireStaf
     afterData: { committeeId, assignments: clientNext },
   });
 
+  invalidateBootstrapCache({ mediaChanged: false });
+  res.json({ assignments: clientNext });
+});
+
+app.put('/api/committees/:id/order', requireSupabase, requireStaff, async (req, res) => {
+  const committeeId = cleanText(req.params.id, 80);
+  const rawOrder = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+  const orderedIds: string[] = Array.from(
+    new Set(rawOrder.map((x: unknown) => cleanText(x, 80)).filter(Boolean)),
+  );
+  if (orderedIds.length === 0) {
+    res.status(400).json({ error: 'সঠিক ক্রম তালিকা দিন' });
+    return;
+  }
+
+  const { data: com, error: getErr } = await supabase!
+    .from('committees')
+    .select('name, assignments')
+    .eq('id', committeeId)
+    .maybeSingle();
+  if (getErr || !com) {
+    res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
+    return;
+  }
+
+  const beforeAssignments = Array.isArray(com.assignments) ? com.assignments : [];
+  const byMemberId = new Map<string, any>();
+  for (const a of beforeAssignments) {
+    if (a?.memberId) byMemberId.set(String(a.memberId), a);
+  }
+
+  const next: any[] = [];
+  const added = new Set<string>();
+  for (const mid of orderedIds) {
+    const found = byMemberId.get(mid);
+    if (found && !added.has(mid)) {
+      next.push(found);
+      added.add(mid);
+    }
+  }
+  for (const a of beforeAssignments) {
+    const mid = String(a?.memberId || '');
+    if (mid && !added.has(mid)) {
+      next.push(a);
+      added.add(mid);
+    }
+  }
+
+  const { error } = await supabase!
+    .from('committees')
+    .update({ assignments: next })
+    .eq('id', committeeId);
+  if (error) {
+    res.status(500).json({ error: 'কমিটির সিরিয়াল সেভ করা যায়নি' });
+    return;
+  }
+
+  const clientNext = mapCommitteeAssignmentsForClient(committeeId, next);
   invalidateBootstrapCache({ mediaChanged: false });
   res.json({ assignments: clientNext });
 });
@@ -13346,6 +13404,194 @@ app.post(
     }
 
     res.json({ ok: true, matches });
+  },
+);
+
+// Public helper: normalize Bangladesh phone numbers for exact comparison
+function normalizePhoneDigitsForMatch(raw: unknown): string {
+  const bnToEn = String(raw || '').replace(/[০-৯]/g, (d) =>
+    String('০১২৩৪৫৬৭৮৯'.indexOf(d)),
+  );
+  const digits = bnToEn.replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('880') && digits.length === 13) return `0${digits.slice(3)}`;
+  if (digits.length === 10 && digits.startsWith('1')) return `0${digits}`;
+  return digits;
+}
+
+async function findMemberByPhoneOrEmail(identifier: string): Promise<Record<string, any> | null> {
+  const trimmed = identifier.trim();
+  if (!trimmed) return null;
+
+  // 1. Try email match first
+  if (trimmed.includes('@') && isValidEmail(trimmed.toLowerCase())) {
+    const lowerEmail = trimmed.toLowerCase();
+    const { data: rows } = await supabase!
+      .from('members')
+      .select('id, member_no, name, email, phone, photo_url, photo_visible')
+      .ilike('email', lowerEmail)
+      .limit(10);
+    if (Array.isArray(rows)) {
+      const exact = rows.find(
+        (r: any) => String(r?.email || '').trim().toLowerCase() === lowerEmail,
+      );
+      if (exact) return exact as Record<string, any>;
+    }
+    return null;
+  }
+
+  // 2. Try phone number match (handle 01..., +8801..., Bengali digits)
+  const targetPhone = normalizePhoneDigitsForMatch(trimmed);
+  if (targetPhone.length >= 9) {
+    const tail = targetPhone.slice(-8);
+    const { data: rows } = await supabase!
+      .from('members')
+      .select('id, member_no, name, email, phone, photo_url, photo_visible')
+      .ilike('phone', `%${tail}%`)
+      .limit(20);
+    if (Array.isArray(rows)) {
+      const exact = rows.find((r: any) => normalizePhoneDigitsForMatch(r?.phone) === targetPhone);
+      if (exact) return exact as Record<string, any>;
+    }
+    // Fallback scan for Bengali digits or hyphenated phones in DB
+    const { data: allRows } = await supabase!
+      .from('members')
+      .select('id, member_no, name, email, phone, photo_url, photo_visible')
+      .not('phone', 'is', null)
+      .limit(3000);
+    if (Array.isArray(allRows)) {
+      const exact = allRows.find(
+        (r: any) => normalizePhoneDigitsForMatch(r?.phone) === targetPhone,
+      );
+      if (exact) return exact as Record<string, any>;
+    }
+  }
+
+  return null;
+}
+
+// Public: Step 1 of Self-Service Password Reset — find member by phone OR email & show safe preview (memberNo, name, photo)
+app.post(
+  '/api/member-auth/lookup-for-reset',
+  requireSupabase,
+  rateLimit('member_reset_lookup', 15, 10 * 60_000),
+  async (req, res) => {
+    const identifier = cleanText(req.body?.identifier, 160);
+    if (!identifier) {
+      res.status(400).json({ error: 'অনুগ্রহ করে আপনার ফোন নম্বর অথবা ইমেইল লিখুন' });
+      return;
+    }
+
+    const row = await findMemberByPhoneOrEmail(identifier);
+    if (!row) {
+      res.status(404).json({
+        error:
+          'এই ফোন নম্বর বা ইমেইলে কোনো সদস্য পাওয়া যায়নি। সঠিক তথ্য দিয়ে আবার চেষ্টা করুন অথবা এডমিনকে মেসেজ দিয়ে সদস্য নম্বর খুঁজুন।',
+      });
+      return;
+    }
+
+    const id = String(row.id);
+    const hasEmail = Boolean(row.email && isValidEmail(String(row.email).trim()));
+    res.json({
+      ok: true,
+      member: {
+        id,
+        memberNo: String(row.member_no || ''),
+        name: String(row.name || 'সদস্য'),
+        photoUrl: row.photo_url ? `/api/media/member/${encodeURIComponent(id)}` : undefined,
+        hasEmail,
+      },
+    });
+  },
+);
+
+// Public: Step 2 of Self-Service Password Reset — confirm reset directly to default password '1234' & send email notice
+app.post(
+  '/api/member-auth/confirm-reset-default',
+  requireSupabase,
+  rateLimit('member_reset_confirm', 10, 10 * 60_000),
+  async (req, res) => {
+    const memberId = cleanText(req.body?.memberId, 80);
+    const identifier = cleanText(req.body?.identifier, 160);
+    if (!memberId || !identifier) {
+      res.status(400).json({ error: 'তথ্য অসম্পূর্ণ — অনুগ্রহ করে আবার চেষ্টা করুন' });
+      return;
+    }
+
+    const row = await findMemberByPhoneOrEmail(identifier);
+    if (!row || String(row.id) !== memberId) {
+      res.status(403).json({ error: 'পরিচয় যাচাই করা যায়নি — আবার চেষ্টা করুন' });
+      return;
+    }
+
+    const extras = await loadSiteExtras(true);
+    const nextHashes = { ...(extras.memberAuthHashes || {}) };
+    const nextVersions = { ...(extras.memberAuthVersions || {}) };
+    const nextResets = { ...(extras.memberPinResets || {}) };
+    delete nextHashes[memberId];
+    delete nextResets[memberId];
+    nextVersions[memberId] = Number(nextVersions[memberId] || 1) + 1;
+
+    const nowIso = new Date().toISOString();
+    const existingReqs = Array.isArray(extras.passwordResetRequests)
+      ? extras.passwordResetRequests
+      : [];
+    const nextRequests = existingReqs.map((r) =>
+      r.memberId === memberId && r.status === 'pending'
+        ? { ...r, status: 'resolved' as const, resolvedAt: nowIso, resolvedBy: 'self_reset' }
+        : r,
+    );
+
+    const saved = await saveSiteExtras({
+      memberAuthHashes: nextHashes,
+      memberAuthVersions: nextVersions,
+      memberPinResets: nextResets,
+      passwordResetRequests: nextRequests,
+    });
+    if (!saved) {
+      res.status(500).json({ error: 'পাসওয়ার্ড রিসেট করা যায়নি, একটু পর চেষ্টা করুন' });
+      return;
+    }
+
+    const memberNo = String(row.member_no || '');
+    const memberName = String(row.name || 'সদস্য');
+    const rawEmail = String(row.email || '').trim();
+    let emailSent = false;
+    let maskedEmail: string | undefined;
+
+    if (rawEmail && isValidEmail(rawEmail)) {
+      maskedEmail = maskEmailAddress(rawEmail);
+      const env = getBulkChannelEnv();
+      if (env.emailConfigured) {
+        const emailResult = await sendTransactionalEmail({
+          to: rawEmail,
+          subject: 'আপনার পাসওয়ার্ড রিসেট করা হয়েছে — চিরকুমার সংঘ বাংলাদেশ',
+          text: [
+            `প্রিয় ${memberName},`,
+            '',
+            `আপনার সদস্য অ্যাকাউন্ট (${memberNo})-এর পাসওয়ার্ড সফলভাবে রিসেট করা হয়েছে।`,
+            '',
+            `আপনার নতুন ডিফল্ট পাসওয়ার্ড: ${MEMBER_DEFAULT_PASSWORD}`,
+            '',
+            'এখনই আপনার সদস্য নম্বর ও উপরের পাসওয়ার্ড দিয়ে লগইন করুন এবং নিরাপত্তার জন্য ড্যাশবোর্ড থেকে নতুন পাসওয়ার্ড সেট করে নিন।',
+            '',
+            'আপনি যদি এই রিসেট অনুরোধ না করে থাকেন, তবে অবিলম্বে লাইভ চ্যাটে এডমিনকে জানান।',
+          ].join('\n'),
+          viewUrl: 'https://cirokumar.vercel.app/member/login',
+        });
+        emailSent = Boolean(emailResult.ok);
+      }
+    }
+
+    res.json({
+      ok: true,
+      memberNo,
+      name: memberName,
+      emailSent,
+      maskedEmail,
+      defaultPassword: MEMBER_DEFAULT_PASSWORD,
+    });
   },
 );
 

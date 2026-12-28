@@ -3,6 +3,8 @@ import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   Camera,
   Check,
   ChevronRight,
@@ -13,6 +15,7 @@ import {
   IdCard,
   Images,
   Layers,
+  ListOrdered,
   MapPin,
   Pencil,
   Plus,
@@ -30,6 +33,11 @@ import { Committee, Member } from '../types';
 import { getTodayIso, readImageFile, toBnDigits } from '../utils/bengali';
 import { MemberAvatar } from './MemberAvatar';
 import { preloadPhotocardAssets } from '../utils/photocardCache';
+import {
+  COMMITTEE_ROLE_POOL_100,
+  generateUniqueCommitteeRoles,
+  sortCommitteeAssignmentsByRank,
+} from '../utils/committeeRoles';
 import {
   BD_DIVISIONS,
   getDistrictsForDivision,
@@ -97,137 +105,6 @@ function downloadCommitteeCsv(committee: Committee, membersById: Map<string, Mem
 }
 
 const CENTRAL_COMMITTEE_ID = 'com_mxdfuy4i_464a78d3';
-
-const RANDOM_ADVISOR_ROLES = [
-  'প্রধান উপদেষ্টা',
-  'সিনিয়র উপদেষ্টা',
-  'উপদেষ্টা',
-  'আইন বিষয়ক উপদেষ্টা',
-  'স্বাস্থ্য বিষয়ক উপদেষ্টা',
-  'সাংস্কৃতিক উপদেষ্টা',
-];
-
-const RANDOM_MAIN_ROLES = [
-  'সভাপতি',
-  'সাধারণ সম্পাদক',
-  'সিনিয়র সহ-সভাপতি',
-  'সহ-সভাপতি',
-  'সিনিয়র যুগ্ম সাধারণ সম্পাদক',
-  'যুগ্ম সাধারণ সম্পাদক',
-  'সাংগঠনিক সম্পাদক',
-  'সিনিয়র সহ-সাংগঠনিক সম্পাদক',
-  'সহ-সাংগঠনিক সম্পাদক',
-  'অর্থ সম্পাদক',
-  'সহ-অর্থ সম্পাদক',
-  'দপ্তর সম্পাদক',
-  'সহ-দপ্তর সম্পাদক',
-  'মিডিয়া ও প্রচার সম্পাদক',
-  'প্রচার সম্পাদক',
-  'সহ-প্রচার সম্পাদক',
-  'প্রকাশনা সম্পাদক',
-  'তথ্য ও প্রযুক্তি সম্পাদক',
-  'সহ-তথ্য ও প্রযুক্তি সম্পাদক',
-  'আইন বিষয়ক সম্পাদক',
-  'স্বাস্থ্য বিষয়ক সম্পাদক',
-  'শিক্ষা ও সাহিত্য সম্পাদক',
-  'সাংস্কৃতিক সম্পাদক',
-  'ক্রীড়া সম্পাদক',
-  'সমাজকল্যাণ সম্পাদক',
-  'ত্রাণ ও দুর্যোগ সম্পাদক',
-  'আন্তর্জাতিক বিষয়ক সম্পাদক',
-  'ধর্ম বিষয়ক সম্পাদক',
-  'পরিবেশ ও বন সম্পাদক',
-  'মানবাধিকার সম্পাদক',
-  'ছাত্র বিষয়ক সম্পাদক',
-  'যুব বিষয়ক সম্পাদক',
-  'শ্রম বিষয়ক সম্পাদক',
-  'বিজ্ঞান ও গবেষণা সম্পাদক',
-  'পরিকল্পনা সম্পাদক',
-  'উন্নয়ন সম্পাদক',
-  'আপ্যায়ন সম্পাদক',
-  'জনসংযোগ সম্পাদক',
-  'নিরাপত্তা সম্পাদক',
-  'শৃঙ্খলা সম্পাদক',
-  'পাঠাগার সম্পাদক',
-  'সমবায় সম্পাদক',
-  'সমন্বয়কারী',
-  'সহ-সমন্বয়কারী',
-  'কার্যনির্বাহী সদস্য',
-];
-
-function shuffleArray<T>(list: T[]): T[] {
-  const arr = [...list];
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-function generateUniqueRandomRoles(
-  memberIds: string[],
-  advisorCount: number,
-  lockedRoles: Record<string, string>,
-): Record<string, string> {
-  const result: Record<string, string> = {};
-  const usedRoles = new Set<string>();
-  let lockedAdvisorCount = 0;
-
-  // 1. Preserve manually pinned/locked roles
-  for (const id of memberIds) {
-    const pinned = (lockedRoles[id] || '').trim();
-    if (pinned) {
-      result[id] = pinned;
-      usedRoles.add(pinned.toLowerCase());
-      if (pinned.includes('উপদেষ্টা')) {
-        lockedAdvisorCount += 1;
-      }
-    }
-  }
-
-  // 2. Remaining unassigned members in shuffled order
-  const unassigned = shuffleArray(memberIds.filter((id) => !result[id]));
-
-  // 3. Assign requested advisor slots (unique advisor titles)
-  const remainingAdvisorSlots = Math.max(0, Math.min(advisorCount - lockedAdvisorCount, unassigned.length));
-  const availAdvisors = shuffleArray(
-    RANDOM_ADVISOR_ROLES.filter((r) => !usedRoles.has(r.toLowerCase())),
-  );
-  let fallbackAdvisorIdx = 1;
-  for (let i = 0; i < remainingAdvisorSlots; i += 1) {
-    const id = unassigned.shift()!;
-    let role = availAdvisors.shift();
-    if (!role) {
-      while (usedRoles.has(`উপদেষ্টা (${toBnDigits(fallbackAdvisorIdx)})`.toLowerCase())) {
-        fallbackAdvisorIdx += 1;
-      }
-      role = `উপদেষ্টা (${toBnDigits(fallbackAdvisorIdx)})`;
-      fallbackAdvisorIdx += 1;
-    }
-    result[id] = role;
-    usedRoles.add(role.toLowerCase());
-  }
-
-  // 4. Assign strictly unique main roles to everyone else
-  const availMain = shuffleArray(
-    RANDOM_MAIN_ROLES.filter((r) => !usedRoles.has(r.toLowerCase())),
-  );
-  let fallbackMemberIdx = 1;
-  for (const id of unassigned) {
-    let role = availMain.shift();
-    if (!role) {
-      while (usedRoles.has(`কার্যনির্বাহী সদস্য (${toBnDigits(fallbackMemberIdx)})`.toLowerCase())) {
-        fallbackMemberIdx += 1;
-      }
-      role = `কার্যনির্বাহী সদস্য (${toBnDigits(fallbackMemberIdx)})`;
-      fallbackMemberIdx += 1;
-    }
-    result[id] = role;
-    usedRoles.add(role.toLowerCase());
-  }
-
-  return result;
-}
 
 function safeZipSegment(value: string): string {
   return (value || '')
@@ -378,6 +255,7 @@ export function AdminCommitteeManager() {
     bulkAssignExternalCommitteeMembers,
     removeCommitteeMember,
     bulkRemoveCommitteeMembers,
+    saveCommitteeOrder,
     permanentSaveCommittee,
   } = useStore();
 
@@ -804,17 +682,63 @@ export function AdminCommitteeManager() {
   ) => {
     const count = overrideAdvisorCount ?? randomAdvisorCount;
     const locked = overrideLocked ?? randomLockedRoles;
-    const generated = generateUniqueRandomRoles(bulkSelectedIds, count, locked);
+    const existingRoles = (selectedCommittee?.assignments || [])
+      .filter((a) => !bulkSelectedIds.includes(a.memberId))
+      .map((a) => a.role);
+    const generated = generateUniqueCommitteeRoles(
+      bulkSelectedIds,
+      count,
+      locked,
+      existingRoles,
+    );
     setRandomAssignedRoles(generated);
+  };
+
+  const handleAutoSortCommittee = async () => {
+    if (!selectedCommittee || selectedCommittee.assignments.length < 2) return;
+    const sorted = sortCommitteeAssignmentsByRank(selectedCommittee.assignments, membersById);
+    setBusy(true);
+    const ok = await saveCommitteeOrder(
+      selectedCommittee.id,
+      sorted.map((a) => a.memberId),
+    );
+    setBusy(false);
+    if (ok) {
+      showToast('পদবি অনুযায়ী কমিটি অটো সিরিয়াল করা হয়েছে');
+    }
+  };
+
+  const handleMoveAssignment = async (memberId: string, direction: 'up' | 'down') => {
+    if (!selectedCommittee) return;
+    const list = [...selectedCommittee.assignments];
+    const idx = list.findIndex((a) => a.memberId === memberId);
+    if (idx === -1) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= list.length) return;
+    const tmp = list[idx];
+    list[idx] = list[targetIdx];
+    list[targetIdx] = tmp;
+    await saveCommitteeOrder(
+      selectedCommittee.id,
+      list.map((a) => a.memberId),
+    );
   };
 
   const handleBulkAddSubmit = async () => {
     if (!selectedCommittee || bulkSelectedIds.length === 0) return;
+    const existingRoles = selectedCommittee.assignments
+      .filter((a) => !bulkSelectedIds.includes(a.memberId))
+      .map((a) => a.role);
     let roleMap = randomAssignedRoles;
     if (bulkRoleMode === 'random') {
       const missingAny = bulkSelectedIds.some((id) => !(roleMap[id] || '').trim());
       if (missingAny) {
-        roleMap = generateUniqueRandomRoles(bulkSelectedIds, randomAdvisorCount, randomLockedRoles);
+        roleMap = generateUniqueCommitteeRoles(
+          bulkSelectedIds,
+          randomAdvisorCount,
+          randomLockedRoles,
+          existingRoles,
+        );
         setRandomAssignedRoles(roleMap);
       }
     }
@@ -829,11 +753,22 @@ export function AdminCommitteeManager() {
     }));
     setBusy(true);
     const ok = await bulkAssignCommitteeMembers(selectedCommittee.id, items);
-    setBusy(false);
     if (ok) {
-      showToast(`${toBnDigits(items.length)} জন সদস্য কমিটিতে যুক্ত হয়েছে`);
+      // Auto-sort the committee by hierarchy immediately after bulk add
+      const mergedMap = new Map(selectedCommittee.assignments.map((a) => [a.memberId, a]));
+      for (const item of items) {
+        const prev = mergedMap.get(item.memberId);
+        mergedMap.set(item.memberId, prev ? { ...prev, role: item.role } : item);
+      }
+      const sorted = sortCommitteeAssignmentsByRank(Array.from(mergedMap.values()), membersById);
+      await saveCommitteeOrder(
+        selectedCommittee.id,
+        sorted.map((a) => a.memberId),
+      );
+      showToast(`${toBnDigits(items.length)} জন সদস্য যুক্ত ও অটো সিরিয়াল করা হয়েছে`);
       resetDetailPanels();
     }
+    setBusy(false);
   };
 
   const handleApproveProfileMatch = async (member: Member) => {
@@ -3128,7 +3063,7 @@ export function AdminCommitteeManager() {
                       </button>
                     </div>
                     <p className="text-xs text-slate-600">
-                      যাদের পদবী আপনি নিজে ঠিক করতে চান, তাদের ঘরে লিখে লক করুন; বাকি সবাই ভিন্ন ভিন্ন র‍্যান্ডম পদ পাবে — একই পদ দুইজন পাবে না।
+                      মোট {toBnDigits(COMMITTEE_ROLE_POOL_100.length)}টি ভিন্ন পদের তালিকা থেকে কমিটির বর্তমান পদ বাদ দিয়ে র‍্যান্ডম পদ দেওয়া হবে — একই পদ কখনোই দুইবার হবে না।
                     </p>
                     <div className="rounded-lg border border-slate-200 bg-white max-h-72 overflow-y-auto divide-y divide-slate-100">
                       {bulkSelectedIds.map((memberId) => {
@@ -3370,11 +3305,24 @@ export function AdminCommitteeManager() {
 
         {/* Committee Members List */}
         <div className="space-y-3 pt-1">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">সদস্য তালিকা</h3>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {toBnDigits(filteredAssignments.length)} জন
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-bold text-slate-900">সদস্য তালিকা</h3>
+              <span className="text-xs text-slate-500 tabular-nums">
+                ({toBnDigits(filteredAssignments.length)} জন)
+              </span>
+            </div>
+            {selectedCommittee.assignments.length >= 2 ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleAutoSortCommittee()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+                <span>অটো সিরিয়াল করুন</span>
+              </button>
+            ) : null}
           </div>
 
           {selectedCommittee.assignments.length === 0 ? (
@@ -3392,7 +3340,11 @@ export function AdminCommitteeManager() {
             </div>
           ) : (
             <div className="space-y-2.5">
-              {filteredAssignments.map((assignment) => {
+              {filteredAssignments.map((assignment, rowIdx) => {
+                const isFilteringList = Boolean(memberSearch.trim());
+                const canMoveUp = !isFilteringList && rowIdx > 0;
+                const canMoveDown =
+                  !isFilteringList && rowIdx < filteredAssignments.length - 1;
                 const isExt = Boolean(assignment.isExternal);
                 const mem = isExt ? undefined : membersById.get(assignment.memberId);
                 const displayName = assignment.name?.trim() || mem?.name || 'অজানা সদস্য';
@@ -3596,6 +3548,30 @@ export function AdminCommitteeManager() {
 
                     {!isBulkRemove && !isEditing ? (
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {!isFilteringList && filteredAssignments.length > 1 ? (
+                          <div className="flex flex-col gap-0.5 mr-0.5">
+                            <button
+                              type="button"
+                              disabled={!canMoveUp || busy}
+                              onClick={() => void handleMoveAssignment(assignment.memberId, 'up')}
+                              title="এক ধাপ উপরে নিন"
+                              aria-label={`${displayName} কে উপরে নিন`}
+                              className="p-0.5 text-slate-600 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canMoveDown || busy}
+                              onClick={() => void handleMoveAssignment(assignment.memberId, 'down')}
+                              title="এক ধাপ নিচে নিন"
+                              aria-label={`${displayName} কে নিচে নিন`}
+                              className="p-0.5 text-slate-600 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : null}
                         {isExt || mem ? (
                           <button
                             type="button"

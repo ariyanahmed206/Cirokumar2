@@ -400,32 +400,52 @@ export function MemberDetailPage({ memberId, navigate }: MemberDetailPageProps) 
               </div>
             ) : null}
 
-            {(currentAdmin && member.phone) || member.email ? (
-              <div className="pt-6 border-t border-slate-100 space-y-3">
-                <h2 className="text-base font-bold text-slate-900">যোগাযোগ</h2>
-                <div className="flex flex-wrap items-center gap-3">
-                  {currentAdmin && member.phone ? (
-                    <a
-                      href={`tel:${member.phone}`}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors tabular-nums"
-                    >
-                      <Phone className="w-4 h-4" />
-                      <span>{member.phone}</span>
-                      <span className="text-[10px] font-semibold text-blue-800/80">(এডমিন)</span>
-                    </a>
-                  ) : null}
-                  {member.email ? (
-                    <a
-                      href={`mailto:${member.email}`}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors break-all"
-                    >
-                      <Mail className="w-4 h-4 shrink-0" />
-                      <span>{member.email}</span>
-                    </a>
-                  ) : null}
+            {(() => {
+              const canViewContact = Boolean(currentAdmin || isOwnProfile);
+              const visiblePhone = canViewContact
+                ? isOwnProfile
+                  ? currentMemberAuth?.phone || member.phone
+                  : member.phone
+                : undefined;
+              const visibleEmail = canViewContact
+                ? isOwnProfile
+                  ? currentMemberAuth?.email || member.email
+                  : member.email
+                : undefined;
+              if (!visiblePhone && !visibleEmail) return null;
+              return (
+                <div className="pt-6 border-t border-slate-100 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold text-slate-900">যোগাযোগ</h2>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {currentAdmin && !isOwnProfile
+                        ? '(শুধুমাত্র এডমিনের জন্য দৃশ্যমান)'
+                        : '(শুধুমাত্র আপনার নিজের জন্য দৃশ্যমান)'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {visiblePhone ? (
+                      <a
+                        href={`tel:${visiblePhone}`}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors tabular-nums"
+                      >
+                        <Phone className="w-4 h-4" />
+                        <span>{visiblePhone}</span>
+                      </a>
+                    ) : null}
+                    {visibleEmail ? (
+                      <a
+                        href={`mailto:${visibleEmail}`}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors break-all"
+                      >
+                        <Mail className="w-4 h-4 shrink-0" />
+                        <span>{visibleEmail}</span>
+                      </a>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ) : null}
+              );
+            })()}
 
             {memberCommittees.length > 0 ? (
               <div className="pt-6 border-t border-slate-100 space-y-3">
