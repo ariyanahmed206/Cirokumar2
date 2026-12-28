@@ -55,6 +55,8 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     hasEmail?: boolean;
   } | null>(null);
   const [showNotMeHelp, setShowNotMeHelp] = useState(false);
+  const [newResetPassword, setNewResetPassword] = useState('');
+  const [showNewResetPassword, setShowNewResetPassword] = useState(false);
 
   // Email-to-memberNo lookup state
   const [lookupEmail, setLookupEmail] = useState('');
@@ -205,6 +207,11 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
     if (!resetPreview) return;
     setError('');
     setSuccessBanner('');
+    const customPass = newResetPassword.trim();
+    if (customPass && customPass.length < 4) {
+      setError('নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে');
+      return;
+    }
     setResetConfirmBusy(true);
     try {
       const res = await fetch('/api/member-auth/confirm-reset-default', {
@@ -213,6 +220,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
         body: JSON.stringify({
           memberId: resetPreview.id,
           identifier: resetIdentifier.trim(),
+          ...(customPass ? { newPassword: customPass } : {}),
         }),
       });
       const data = await res.json().catch(() => null);
@@ -221,8 +229,11 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
         return;
       }
       const nextMemberNo = data.memberNo || resetPreview.memberNo;
+      const usedCustom = Boolean(data.isCustomPassword);
       setMemberNo(nextMemberNo);
       setPassword('');
+      setNewResetPassword('');
+      setShowNewResetPassword(false);
       setResetPreview(null);
       setShowNotMeHelp(false);
       setResetIdentifier('');
@@ -230,10 +241,12 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
         ? ` এবং আপনার নিবন্ধিত ইমেইলে (${data.maskedEmail || 'ইমেইল'}) নিশ্চিতকরণ মেইল পাঠানো হয়েছে।`
         : '।';
       setSuccessBanner(
-        `আপনার পাসওয়ার্ড সফলভাবে ডিফল্ট ১২৩৪ (1234)-এ রিসেট হয়েছে${emailMsg} এখন সদস্য নং ${nextMemberNo} ও পাসওয়ার্ড ১২৩৪ দিয়ে লগইন করুন।`,
+        usedCustom
+          ? `আপনার নতুন পাসওয়ার্ড সফলভাবে সেট হয়েছে${emailMsg} এখন সদস্য নং ${nextMemberNo} ও আপনার নতুন পাসওয়ার্ড দিয়ে লগইন করুন।`
+          : `আপনার পাসওয়ার্ড সফলভাবে ডিফল্ট ১২৩৪ (1234)-এ রিসেট হয়েছে${emailMsg} এখন সদস্য নং ${nextMemberNo} ও পাসওয়ার্ড ১২৩৪ দিয়ে লগইন করুন।`,
       );
       setMode('login');
-      showToast('পাসওয়ার্ড সফলভাবে ১২৩৪-এ রিসেট হয়েছে!');
+      showToast(usedCustom ? 'নতুন পাসওয়ার্ড সফলভাবে সেট হয়েছে!' : 'পাসওয়ার্ড সফলভাবে ১২৩৪-এ রিসেট হয়েছে!');
       window.setTimeout(() => {
         passwordInputRef.current?.focus({ preventScroll: true });
       }, 120);
@@ -450,8 +463,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                 <form onSubmit={handleLookupForReset} className="space-y-4">
                   <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 leading-relaxed">
                     আপনার নিবন্ধিত <span className="font-semibold">ফোন নাম্বার</span> অথবা{' '}
-                    <span className="font-semibold">ইমেইল</span> লিখে রিসেট বাটনে ক্লিক করুন। আপনার প্রোফাইল কনফার্ম করলে পাসওয়ার্ড অটোমেটিক{' '}
-                    <span className="font-bold">১২৩৪ (1234)</span> হয়ে যাবে এবং ইমেইলে নিশ্চিতকরণ যাবে।
+                    <span className="font-semibold">ইমেইল</span> লিখে রিসেট বাটনে ক্লিক করুন। এরপর প্রোফাইল কনফার্ম করে নিজের পছন্দমতো নতুন পাসওয়ার্ড সেট করতে পারবেন।
                   </div>
                   <div>
                     <label
@@ -501,11 +513,46 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                       </p>
                       <h2 className="text-lg font-bold text-slate-900">{resetPreview.name}</h2>
                     </div>
-                    <p className="text-[11px] text-slate-600 leading-relaxed">
-                      কনফার্ম করলে আপনার পাসওয়ার্ড ডিফল্ট{' '}
-                      <span className="font-bold text-slate-900">১২৩৪ (1234)</span> হবে
-                      {resetPreview.hasEmail ? ' এবং আপনার নিবন্ধিত ইমেইলে নিশ্চিতকরণ মেইল যাবে।' : '।'}
-                    </p>
+                    <div className="pt-2 text-left space-y-1.5">
+                      <label
+                        htmlFor="mem-reset-new-password"
+                        className="block text-xs font-semibold text-slate-800"
+                      >
+                        নতুন পাসওয়ার্ড সেট করুন (কমপক্ষে ৪ অক্ষর)
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="mem-reset-new-password"
+                          type={showNewResetPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={newResetPassword}
+                          onChange={(e) => setNewResetPassword(e.target.value)}
+                          placeholder="নিজের মতো পাসওয়ার্ড দিন (খালি রাখলে ১২৩৪)"
+                          className="w-full pl-9 pr-10 py-2.5 min-h-[42px] text-sm bg-white border border-blue-200 rounded-lg focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewResetPassword((v) => !v)}
+                          aria-label={showNewResetPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+                        >
+                          {showNewResetPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        {newResetPassword.trim()
+                          ? 'কনফার্ম করলে আপনার দেওয়া এই নতুন পাসওয়ার্ড সেট হবে'
+                          : 'খালি রাখলে ডিফল্ট ১২৩৪ (1234) সেট হবে'}
+                        {resetPreview.hasEmail
+                          ? ' এবং আপনার নিবন্ধিত ইমেইলে নিশ্চিতকরণ মেইল যাবে।'
+                          : '।'}
+                      </p>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
@@ -514,6 +561,8 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                       disabled={resetConfirmBusy}
                       onClick={() => {
                         setResetPreview(null);
+                        setNewResetPassword('');
+                        setShowNewResetPassword(false);
                         setShowNotMeHelp(true);
                       }}
                       className="inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[44px] text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
@@ -528,7 +577,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
                       className="inline-flex items-center justify-center gap-1.5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>{resetConfirmBusy ? 'রিসেট হচ্ছে...' : 'কনফার্ম রিসেট'}</span>
+                      <span>{resetConfirmBusy ? 'সেভ হচ্ছে...' : 'কনফার্ম রিসেট'}</span>
                     </button>
                   </div>
                 </div>

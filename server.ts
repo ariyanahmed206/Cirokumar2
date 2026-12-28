@@ -13506,7 +13506,7 @@ app.post(
   },
 );
 
-// Public: Step 2 of Self-Service Password Reset — confirm reset directly to default password '1234' & send email notice
+// Public: Step 2 of Self-Service Password Reset — set custom password (or reset to default '1234' if omitted) & send email notice
 app.post(
   '/api/member-auth/confirm-reset-default',
   requireSupabase,
@@ -13514,8 +13514,17 @@ app.post(
   async (req, res) => {
     const memberId = cleanText(req.body?.memberId, 80);
     const identifier = cleanText(req.body?.identifier, 160);
+    const rawNewPassword =
+      typeof req.body?.newPassword === 'string'
+        ? normalizeAsciiDigits(req.body.newPassword).trim()
+        : '';
     if (!memberId || !identifier) {
       res.status(400).json({ error: 'তথ্য অসম্পূর্ণ — অনুগ্রহ করে আবার চেষ্টা করুন' });
+      return;
+    }
+    const isCustomPassword = rawNewPassword.length > 0;
+    if (isCustomPassword && (rawNewPassword.length < 4 || rawNewPassword.length > 100)) {
+      res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে' });
       return;
     }
 
@@ -13529,7 +13538,11 @@ app.post(
     const nextHashes = { ...(extras.memberAuthHashes || {}) };
     const nextVersions = { ...(extras.memberAuthVersions || {}) };
     const nextResets = { ...(extras.memberPinResets || {}) };
-    delete nextHashes[memberId];
+    if (isCustomPassword) {
+      nextHashes[memberId] = hashPasswordScrypt(rawNewPassword);
+    } else {
+      delete nextHashes[memberId];
+    }
     delete nextResets[memberId];
     nextVersions[memberId] = Number(nextVersions[memberId] || 1) + 1;
 
@@ -13567,17 +13580,27 @@ app.post(
         const emailResult = await sendTransactionalEmail({
           to: rawEmail,
           subject: 'আপনার পাসওয়ার্ড রিসেট করা হয়েছে — চিরকুমার সংঘ বাংলাদেশ',
-          text: [
-            `প্রিয় ${memberName},`,
-            '',
-            `আপনার সদস্য অ্যাকাউন্ট (${memberNo})-এর পাসওয়ার্ড সফলভাবে রিসেট করা হয়েছে।`,
-            '',
-            `আপনার নতুন ডিফল্ট পাসওয়ার্ড: ${MEMBER_DEFAULT_PASSWORD}`,
-            '',
-            'এখনই আপনার সদস্য নম্বর ও উপরের পাসওয়ার্ড দিয়ে লগইন করুন এবং নিরাপত্তার জন্য ড্যাশবোর্ড থেকে নতুন পাসওয়ার্ড সেট করে নিন।',
-            '',
-            'আপনি যদি এই রিসেট অনুরোধ না করে থাকেন, তবে অবিলম্বে লাইভ চ্যাটে এডমিনকে জানান।',
-          ].join('\n'),
+          text: isCustomPassword
+            ? [
+                `প্রিয় ${memberName},`,
+                '',
+                `আপনার সদস্য অ্যাকাউন্ট (${memberNo})-এর পাসওয়ার্ড সফলভাবে আপনার নতুন পাসওয়ার্ডে পরিবর্তন করা হয়েছে।`,
+                '',
+                'নিরাপত্তার স্বার্থে আপনার নতুন পাসওয়ার্ড এই ইমেইলে দেখানো হয়নি। এখনই আপনার সদস্য নম্বর ও নতুন পাসওয়ার্ড দিয়ে লগইন করতে পারবেন।',
+                '',
+                'আপনি যদি এই পরিবর্তন না করে থাকেন, তবে অবিলম্বে লাইভ চ্যাটে এডমিনকে জানান।',
+              ].join('\n')
+            : [
+                `প্রিয় ${memberName},`,
+                '',
+                `আপনার সদস্য অ্যাকাউন্ট (${memberNo})-এর পাসওয়ার্ড সফলভাবে রিসেট করা হয়েছে।`,
+                '',
+                `আপনার নতুন ডিফল্ট পাসওয়ার্ড: ${MEMBER_DEFAULT_PASSWORD}`,
+                '',
+                'এখনই আপনার সদস্য নম্বর ও উপরের পাসওয়ার্ড দিয়ে লগইন করুন এবং নিরাপত্তার জন্য ড্যাশবোর্ড থেকে নতুন পাসওয়ার্ড সেট করে নিন।',
+                '',
+                'আপনি যদি এই রিসেট অনুরোধ না করে থাকেন, তবে অবিলম্বে লাইভ চ্যাটে এডমিনকে জানান।',
+              ].join('\n'),
           viewUrl: 'https://cirokumar.vercel.app/member/login',
         });
         emailSent = Boolean(emailResult.ok);
@@ -13590,7 +13613,8 @@ app.post(
       name: memberName,
       emailSent,
       maskedEmail,
-      defaultPassword: MEMBER_DEFAULT_PASSWORD,
+      isCustomPassword,
+      ...(isCustomPassword ? {} : { defaultPassword: MEMBER_DEFAULT_PASSWORD }),
     });
   },
 );
