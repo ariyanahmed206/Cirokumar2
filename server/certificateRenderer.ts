@@ -37,6 +37,7 @@ export interface CertificateMemberData {
 }
 
 let cachedLogoOverlay: Promise<Buffer> | null = null;
+let cachedWatermarkDataUri: Promise<string | null> | null = null;
 let cachedGsSignature: Promise<{ buffer: Buffer; width: number; height: number } | null> | null =
   null;
 let cachedPresidentSignature: Promise<{
@@ -140,6 +141,50 @@ function getLogoOverlayBuffer(): Promise<Buffer> {
     });
   }
   return cachedLogoOverlay;
+}
+
+function getWatermarkLogoDataUri(): Promise<string | null> {
+  if (!cachedWatermarkDataUri) {
+    cachedWatermarkDataUri = (async () => {
+      const size = 560;
+      const logoPath = path.resolve(process.cwd(), LOGO_RELATIVE_PATH);
+      const fallbackPath = path.resolve(process.cwd(), 'public', 'pwa-192x192.png');
+      const sourcePath = fs.existsSync(logoPath) ? logoPath : fallbackPath;
+      if (!fs.existsSync(sourcePath)) return null;
+
+      const mask = Buffer.from(
+        `<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg"><circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="#ffffff"/></svg>`,
+      );
+
+      const { data, info } = await sharp(sourcePath)
+        .resize(size, size, { fit: 'cover' })
+        .modulate({ saturation: 0.25, brightness: 1.04 })
+        .ensureAlpha()
+        .composite([{ input: mask, blend: 'dest-in' }])
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      // Bake subtle watermark opacity directly into alpha channel for consistent rendering in librsvg
+      const out = Buffer.from(data);
+      const watermarkOpacity = 0.11;
+      for (let i = 3; i < out.length; i += 4) {
+        out[i] = Math.round(out[i] * watermarkOpacity);
+      }
+
+      const pngBuf = await sharp(out, {
+        raw: { width: info.width, height: info.height, channels: 4 },
+      })
+        .png({ compressionLevel: 8 })
+        .toBuffer();
+
+      return `data:image/png;base64,${pngBuf.toString('base64')}`;
+    })().catch((err) => {
+      cachedWatermarkDataUri = null;
+      console.error('Watermark logo processing error:', err);
+      return null;
+    });
+  }
+  return cachedWatermarkDataUri;
 }
 
 function applyBlackPenInk(
@@ -444,8 +489,9 @@ export async function renderMemberCertificatePng(
   const issueDate = formatIssueDateBn();
   const profileUrl = buildMemberProfileUrl(member);
 
-  const [logoOverlay, presidentSig, gsSig, qrPng] = await Promise.all([
+  const [logoOverlay, watermarkDataUri, presidentSig, gsSig, qrPng] = await Promise.all([
     getLogoOverlayBuffer(),
+    getWatermarkLogoDataUri(),
     getPresidentSignatureOverlay(),
     getGsSignatureOverlay(),
     QRCode.toBuffer(profileUrl, {
@@ -527,12 +573,15 @@ export async function renderMemberCertificatePng(
 
     ${makeSideTicks()}
 
-    <!-- Ornate Watermark Crest Ring in center background -->
-    <g opacity="0.06" transform="translate(1200, 860)">
-      <circle r="336" fill="none" stroke="#064e3b" stroke-width="12"/>
-      <circle r="298" fill="none" stroke="#c89b3c" stroke-width="4" stroke-dasharray="14 10"/>
-      <circle r="232" fill="none" stroke="#064e3b" stroke-width="6"/>
-      <path d="M0 -212 L54 -54 L212 0 L54 54 L0 212 L-54 54 L-212 0 L-54 -54 Z" fill="#064e3b"/>
+    <!-- Ornate Logo Watermark in center background -->
+    <g transform="translate(1200, 860)">
+      <circle r="326" fill="none" stroke="#064e3b" stroke-width="6" opacity="0.06"/>
+      <circle r="300" fill="none" stroke="#c89b3c" stroke-width="3" stroke-dasharray="14 10" opacity="0.09"/>
+      ${
+        watermarkDataUri
+          ? `<image href="${watermarkDataUri}" x="-280" y="-280" width="560" height="560"/>`
+          : ''
+      }
     </g>
 
     <!-- 4 Symmetrical Corner Ornaments -->
