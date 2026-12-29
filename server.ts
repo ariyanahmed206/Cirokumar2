@@ -16,6 +16,7 @@ import * as webPush from 'web-push';
 import nodemailer from 'nodemailer';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { renderMemberCertificatePng } from './server/certificateRenderer.ts';
 import {
   type BootstrapDeltaResponse,
   type CollectionDelta,
@@ -15944,6 +15945,41 @@ app.post(
     res.json({ ok: true, letterId: id });
   },
 );
+
+// Logged-in Member: Generate & download personalized print-ready certificate PNG
+app.get('/api/member-certificate', requireSupabase, requireMember, async (_req, res) => {
+  try {
+    const session = res.locals.memberSession as NonNullable<
+      Awaited<ReturnType<typeof resolveMemberSessionWithMeta>>
+    >;
+    const row = session.memberRow;
+    const memberId = String(row.id);
+    const memberNo = String(row.member_no || 'CKS');
+    const username = session.extras.memberUsernames?.[memberId] || row.username || null;
+
+    const pngBuffer = await renderMemberCertificatePng({
+      id: memberId,
+      memberNo,
+      name: String(row.name || 'সদস্য'),
+      area: row.area ? String(row.area) : null,
+      bloodGroup: row.blood_group ? String(row.blood_group) : null,
+      joinedAt: row.joined_at ? String(row.joined_at) : null,
+      username: username ? String(username) : null,
+    });
+
+    const safeFileNo = memberNo.replace(/[^a-zA-Z0-9_-]/g, '');
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="CKS-Certificate-${safeFileNo || 'member'}.png"`,
+    );
+    res.send(pngBuffer);
+  } catch (err) {
+    console.error('Certificate generation error:', err);
+    res.status(500).json({ error: 'সার্টিফিকেট তৈরি করা যায়নি, একটু পর আবার চেষ্টা করুন।' });
+  }
+});
 
 // Logged-in Member: List received letters
 app.get('/api/member-letters', requireSupabase, requireMember, async (_req, res) => {

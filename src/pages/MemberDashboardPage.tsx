@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   AtSign,
+  Award,
   BookOpen,
   Briefcase,
   Check,
@@ -64,6 +65,7 @@ import { MemberAvatar } from '../components/MemberAvatar';
 import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker';
 import { ShareModal } from '../components/ShareAndPreview';
 import { VideoGuideModal } from '../components/VideoGuideModal';
+import { CertificateModal } from '../components/CertificateModal';
 import { formatBnDate, getInitials, readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { preloadPhotocardAssets } from '../utils/photocardCache';
@@ -163,6 +165,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     saveMemberLetterCardImage,
     markMemberLetterRead,
     deleteMemberLetter,
+    getMemberAuthHeaders,
     openLiveChat,
     showToast,
   } = useStore();
@@ -186,6 +189,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
     return null;
   });
   const [idCardOpen, setIdCardOpen] = useState(false);
+  const [certificateOpen, setCertificateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [submittingEdit, setSubmittingEdit] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState(false);
@@ -1826,6 +1830,15 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
       subtitle: 'ফটোকার্ড ডাউনলোড ও প্রিন্ট',
       icon: Download,
       onClick: () => setIdCardOpen(true),
+    },
+    {
+      id: 'certificate',
+      label: 'সার্টিফিকেট ডাউনলোড করুন',
+      subtitle: 'QR কোডসহ অফিশিয়াল সদস্য সনদ',
+      icon: Award,
+      badgeText: 'নতুন',
+      highlight: 'blue',
+      onClick: () => setCertificateOpen(true),
     },
     {
       id: 'print',
@@ -4908,6 +4921,14 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         title="তথ্য ও ছবি সংশোধনের গাইড ভিডিও"
         subtitle="অডিওসহ দেখে নিন কীভাবে সহজে প্রোফাইল আপডেট করবেন"
         videoSrc="/downloads/how-to-edit-profile.mp4"
+      />
+
+      <CertificateModal
+        isOpen={certificateOpen}
+        onClose={() => setCertificateOpen(false)}
+        member={member}
+        getAuthHeaders={getMemberAuthHeaders}
+        onError={(msg) => showToast(msg, 'error')}
       />
     </section>
   );
