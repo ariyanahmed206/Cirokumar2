@@ -1,3 +1,4 @@
+import './fontSetup.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp, { type OverlayOptions } from 'sharp';
@@ -7,8 +8,8 @@ import { formatBnDate, toBnDigits } from '../src/utils/bengali.ts';
 
 const W = 2400;
 const H = 1700;
-const SERIF = 'Noto Serif Bengali, serif';
-const SANS = 'Noto Sans Bengali, sans-serif';
+const SERIF = 'Noto Serif Bengali, Noto Serif, serif';
+const SANS = 'Noto Sans Bengali, Noto Sans, sans-serif';
 
 const LOGO_RELATIVE_PATH = path.join('public', 'assets', 'aistudio', '1796828501866_1e3fcc6d.png');
 const GS_SIGNATURE_RELATIVE_PATH = path.join(
@@ -388,7 +389,7 @@ function goldSeal(cx: number, cy: number): string {
       <circle cx="${cx}" cy="${cy}" r="75" fill="none" stroke="#c89b3c" stroke-width="2" stroke-dasharray="6 4"/>
       <circle cx="${cx}" cy="${cy}" r="65" fill="url(#goldInnerGrad)"/>
       <text x="${cx}" y="${cy - 17}" text-anchor="middle" font-family="${SANS}" font-weight="700" font-size="21" fill="#063b2a">যাচাইকৃত</text>
-      <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-family="serif" font-weight="700" font-size="24" letter-spacing="1.5" fill="#063b2a">CKS•BD</text>
+      <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-family="Noto Serif, serif" font-weight="700" font-size="24" letter-spacing="1.5" fill="#063b2a">CKS•BD</text>
       <text x="${cx}" y="${cy + 39}" text-anchor="middle" font-family="${SANS}" font-weight="700" font-size="17" fill="#7c2d12">অফিশিয়াল</text>
     </g>
   `;
@@ -544,7 +545,7 @@ export async function renderMemberCertificatePng(
     <g transform="translate(274, 168)">
       <rect width="318" height="92" rx="14" fill="rgba(255,253,246,0.9)" stroke="#c89b3c" stroke-width="2"/>
       <text x="159" y="34" text-anchor="middle" font-family="${SANS}" font-weight="700" font-size="19" fill="#8f6a1c">সনদ নম্বর</text>
-      <text x="159" y="64" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="21" fill="#063b2a">${escapeXml(certCode)}</text>
+      <text x="159" y="64" text-anchor="middle" font-family="Noto Sans, sans-serif" font-weight="700" font-size="21" fill="#063b2a">${escapeXml(certCode)}</text>
       <text x="159" y="84" text-anchor="middle" font-family="${SANS}" font-weight="600" font-size="15" fill="#475569">প্রদান: ${escapeXml(issueDate)}</text>
     </g>
 
@@ -552,7 +553,7 @@ export async function renderMemberCertificatePng(
     <g transform="translate(1926, 154)" filter="url(#qrShadow)">
       <rect width="204" height="248" rx="16" fill="#ffffff" stroke="#c89b3c" stroke-width="2.5"/>
       <text x="102" y="210" text-anchor="middle" font-family="${SANS}" font-weight="700" font-size="18" fill="#063b2a">প্রোফাইল যাচাই করুন</text>
-      <text x="102" y="233" text-anchor="middle" font-family="sans-serif" font-weight="600" font-size="12" fill="#64748b">cirokumar.vercel.app</text>
+      <text x="102" y="233" text-anchor="middle" font-family="Noto Sans, sans-serif" font-weight="600" font-size="12" fill="#64748b">cirokumar.vercel.app</text>
     </g>
 
     <!-- Flanking gold lines beside logo -->
@@ -576,7 +577,7 @@ export async function renderMemberCertificatePng(
       <text x="1200" y="550" text-anchor="middle" font-family="${SERIF}" font-weight="700" font-size="48" fill="#fae4a2">সম্মাননা ও সদস্য সনদপত্র</text>
     </g>
 
-    <text x="1200" y="628" text-anchor="middle" font-family="serif" font-weight="600" font-size="22" letter-spacing="7" fill="#8f6a1c">OFFICIAL CERTIFICATE OF MEMBERSHIP &amp; HONOR</text>
+    <text x="1200" y="628" text-anchor="middle" font-family="Noto Serif, serif" font-weight="600" font-size="22" letter-spacing="7" fill="#8f6a1c">OFFICIAL CERTIFICATE OF MEMBERSHIP &amp; HONOR</text>
 
     <!-- Lead-in line -->
     <text x="1200" y="704" text-anchor="middle" font-family="${SANS}" font-weight="600" font-size="33" fill="#334155">এই মর্মে সাদরে প্রত্যয়ন করা যাচ্ছে যে,</text>

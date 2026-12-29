@@ -5,7 +5,7 @@
   "functions": {
     "api/index.ts": {
       "maxDuration": 30,
-      "includeFiles": "{dist/index.html,dist/build-meta.json,public/pwa-512x512.png,src/assets/images/**}"
+      "includeFiles": "{dist/index.html,dist/build-meta.json,public/pwa-512x512.png,public/assets/aistudio/**,server/fonts/**,src/assets/images/**}"
     }
   },
   "rewrites": [
