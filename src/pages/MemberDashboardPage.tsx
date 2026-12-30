@@ -2043,66 +2043,135 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
 
         {/* Main Card Dashboard OR Active Sub-Section */}
         {activeSection === null ? (
-          <nav
-            aria-label="সদস্য ড্যাশবোর্ড কার্ডসমূহ"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5"
-          >
-            {dashboardCards.map((card) => {
-              const Icon = card.icon;
-              const isRed = card.highlight === 'red';
-              const isAmber = card.highlight === 'amber';
-              return (
-                <button
-                  key={card.id}
-                  type="button"
-                  onMouseEnter={() => {
-                    if (card.id === 'id-card') preloadPhotocardAssets(member);
-                  }}
-                  onClick={card.onClick}
-                  className="group flex flex-col justify-between gap-3 p-5 min-h-[116px] rounded-xl border border-slate-200 bg-white text-slate-900 text-left hover:border-blue-400 hover:bg-slate-50/70 transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 cursor-pointer shadow-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-                        isRed
-                          ? 'bg-red-50 text-red-600 group-hover:bg-red-100'
-                          : isAmber
-                            ? 'bg-amber-50 text-amber-700 group-hover:bg-amber-100'
-                            : 'bg-blue-50 text-blue-700 group-hover:bg-blue-100'
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-0.5">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                সদস্য মেনু ও সুবিধাসমূহ
+              </h2>
+              <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                মোট {toBnDigits(dashboardCards.length)} টি অপশন
+              </span>
+            </div>
+            <nav
+              aria-label="সদস্য ড্যাশবোর্ড কার্ডসমূহ"
+              className="grid grid-cols-2 gap-3 sm:gap-4"
+            >
+              {dashboardCards.map((card) => {
+                const Icon = card.icon;
+                const CARD_THEMES: Record<
+                  string,
+                  { card: string; iconBg: string; badge: string; fullWidth?: boolean }
+                > = {
+                  inbox: {
+                    card: 'bg-gradient-to-br from-blue-600 to-blue-800 border-blue-500/40 text-white hover:from-blue-500 hover:to-blue-700',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-amber-300 text-slate-950',
+                  },
+                  invite: {
+                    card: 'bg-gradient-to-br from-emerald-600 to-teal-700 border-emerald-500/40 text-white hover:from-emerald-500 hover:to-teal-600',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-white text-emerald-800',
+                  },
+                  letters: {
+                    card: 'bg-gradient-to-br from-indigo-600 to-violet-700 border-indigo-500/40 text-white hover:from-indigo-500 hover:to-violet-600',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-amber-300 text-slate-950',
+                  },
+                  edit: {
+                    card: 'bg-gradient-to-br from-amber-500 to-orange-600 border-amber-400/50 text-white hover:from-amber-400 hover:to-orange-500',
+                    iconBg: 'bg-white/22 text-white',
+                    badge: 'bg-white text-orange-800',
+                  },
+                  'id-card': {
+                    card: 'bg-gradient-to-br from-sky-600 to-cyan-700 border-sky-400/40 text-white hover:from-sky-500 hover:to-cyan-600',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-white text-sky-800',
+                  },
+                  certificate: {
+                    card: 'bg-gradient-to-br from-emerald-800 to-green-950 border-amber-400/70 text-white hover:from-emerald-700 hover:to-green-900',
+                    iconBg: 'bg-amber-300/25 text-amber-200 border border-amber-300/40',
+                    badge: 'bg-amber-300 text-emerald-950',
+                  },
+                  print: {
+                    card: 'bg-gradient-to-br from-slate-700 to-slate-900 border-slate-600/50 text-white hover:from-slate-600 hover:to-slate-800',
+                    iconBg: 'bg-white/15 text-white',
+                    badge: 'bg-white text-slate-900',
+                  },
+                  username: {
+                    card: 'bg-gradient-to-br from-fuchsia-600 to-pink-700 border-fuchsia-400/40 text-white hover:from-fuchsia-500 hover:to-pink-600',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-white text-pink-800',
+                  },
+                  password: {
+                    card: 'bg-gradient-to-br from-purple-600 to-purple-800 border-purple-400/40 text-white hover:from-purple-500 hover:to-purple-700',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-amber-300 text-purple-950',
+                  },
+                  blood: {
+                    card: 'bg-gradient-to-br from-red-600 to-rose-700 border-red-400/40 text-white hover:from-red-500 hover:to-rose-600',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-white text-red-700',
+                  },
+                  support: {
+                    card: 'bg-gradient-to-br from-teal-600 to-cyan-800 border-teal-400/40 text-white hover:from-teal-500 hover:to-cyan-700',
+                    iconBg: 'bg-white/20 text-white',
+                    badge: 'bg-white text-teal-800',
+                    fullWidth: true,
+                  },
+                };
+                const theme = CARD_THEMES[card.id] || CARD_THEMES.inbox;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onMouseEnter={() => {
+                      if (card.id === 'id-card') preloadPhotocardAssets(member);
+                    }}
+                    onClick={() => {
+                      card.onClick();
+                      try {
+                        window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+                      } catch {
+                        window.scrollTo(0, 0);
+                      }
+                    }}
+                    className={`group flex flex-col justify-between gap-3 p-3.5 sm:p-5 rounded-2xl border text-left transition-all active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-blue-700 cursor-pointer shadow-sm hover:shadow-md ${
+                      theme.fullWidth
+                        ? 'col-span-2 min-h-[96px] sm:flex-row sm:items-center'
+                        : 'min-h-[126px] sm:min-h-[132px]'
+                    } ${theme.card}`}
+                  >
+                    <div
+                      className={`flex items-center justify-between gap-2 ${
+                        theme.fullWidth ? 'sm:shrink-0' : ''
                       }`}
                     >
-                      <Icon className="w-5 h-5" />
-                    </span>
-                    {card.badgeText ? (
                       <span
-                        className={`text-xs font-bold tabular-nums whitespace-nowrap ${
-                          isAmber ? 'text-amber-700' : 'text-blue-700'
-                        }`}
+                        className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${theme.iconBg}`}
                       >
-                        {card.badgeText}
+                        <Icon className="w-5 h-5" />
                       </span>
-                    ) : null}
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-sm sm:text-base font-bold leading-snug text-slate-900">
-                      {card.label}
-                    </p>
-                    <p
-                      className={`text-xs leading-snug truncate tabular-nums ${
-                        isAmber
-                          ? 'text-amber-800 font-medium'
-                          : isRed && member.bloodGroup
-                            ? 'text-red-700 font-semibold'
-                            : 'text-slate-500'
-                      }`}
-                    >
-                      {card.subtitle}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </nav>
+                      {card.badgeText ? (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] sm:text-xs font-bold tabular-nums whitespace-nowrap shadow-xs ${theme.badge}`}
+                        >
+                          {card.badgeText}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className={`min-w-0 space-y-1 ${theme.fullWidth ? 'sm:flex-1 sm:px-2' : ''}`}>
+                      <p className="text-[13.5px] sm:text-base font-bold leading-snug text-white">
+                        {card.label}
+                      </p>
+                      <p className="text-[11px] sm:text-xs leading-snug text-white/90 line-clamp-2 tabular-nums">
+                        {card.subtitle}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
         ) : (
           <div className="space-y-5">
             {/* Sub-Section Header Bar */}
@@ -2119,6 +2188,11 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
                         setActiveSection(null);
                         setActivePartner(null);
                         setActiveGroup(null);
+                        try {
+                          window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+                        } catch {
+                          window.scrollTo(0, 0);
+                        }
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
                     >

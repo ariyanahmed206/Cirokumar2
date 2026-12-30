@@ -234,7 +234,7 @@ function getGsSignatureOverlay(): Promise<{ buffer: Buffer; width: number; heigh
         raw: { width: info.width, height: info.height, channels: 4 },
       })
         .trim({ threshold: 14 })
-        .resize({ width: 224, height: 97, fit: 'inside', kernel: 'lanczos3' })
+        .resize({ width: 176, height: 76, fit: 'inside', kernel: 'lanczos3' })
         .sharpen({ sigma: 0.75 })
         .raw()
         .toBuffer({ resolveWithObject: true });
@@ -377,7 +377,7 @@ function getPresidentSignatureOverlay(): Promise<{
         raw: { width: cw, height: ch, channels: 4 },
       })
         .trim({ threshold: 16 })
-        .resize({ width: 320, height: 70, fit: 'inside', kernel: 'lanczos3' })
+        .resize({ width: 248, height: 55, fit: 'inside', kernel: 'lanczos3' })
         .png()
         .toBuffer({ resolveWithObject: true });
 
@@ -696,7 +696,7 @@ export async function renderMemberCertificatePng(
     composites.push({
       input: presidentSig.buffer,
       left: Math.round(500 - presidentSig.width / 2),
-      top: Math.round(1262 - presidentSig.height),
+      top: Math.round(1264 - presidentSig.height),
       blend: 'multiply',
     });
   }
@@ -704,7 +704,7 @@ export async function renderMemberCertificatePng(
     composites.push({
       input: gsSig.buffer,
       left: Math.round(1900 - gsSig.width / 2),
-      top: Math.round(1262 - gsSig.height),
+      top: Math.round(1264 - gsSig.height),
       blend: 'multiply',
     });
   }

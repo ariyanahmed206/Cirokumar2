@@ -289,7 +289,11 @@ function scrollToTopInstant(blurActive = false) {
   if (blurActive) {
     try {
       const active = document.activeElement;
-      if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+      if (
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        active !== document.documentElement
+      ) {
         active.blur();
       }
     } catch {
@@ -297,12 +301,19 @@ function scrollToTopInstant(blurActive = false) {
     }
   }
   try {
-    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
   } catch {
-    window.scrollTo(0, 0);
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // ignore
+    }
   }
   document.documentElement.scrollTop = 0;
   document.body.scrollTop = 0;
+  if (document.scrollingElement) {
+    document.scrollingElement.scrollTop = 0;
+  }
 }
 
 function ScrollResetOnMount({ children }: { children: ReactNode }) {
@@ -310,6 +321,18 @@ function ScrollResetOnMount({ children }: { children: ReactNode }) {
     let cancelled = false;
     const cancel = () => {
       cancelled = true;
+    };
+    const onScrollKey = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'PageDown' ||
+        e.key === 'PageUp' ||
+        e.key === 'End' ||
+        e.key === ' '
+      ) {
+        cancelled = true;
+      }
     };
 
     const forceTop = () => {
@@ -319,30 +342,26 @@ function ScrollResetOnMount({ children }: { children: ReactNode }) {
     // Initial synchronous reset before paint
     scrollToTopInstant(true);
 
-    // Follow-up resets across first layout/image-size ticks, canceled instantly if user interacts
+    // Follow-up resets across lazy layout/font/image settle ticks unless user actually scrolls
+    let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
       forceTop();
       raf2 = window.requestAnimationFrame(forceTop);
     });
-    let raf2 = 0;
-    const t1 = window.setTimeout(forceTop, 60);
-    const t2 = window.setTimeout(forceTop, 180);
+    const timers = [60, 160, 320, 550].map((ms) => window.setTimeout(forceTop, ms));
 
     window.addEventListener('wheel', cancel, { passive: true, once: true });
-    window.addEventListener('touchstart', cancel, { passive: true, once: true });
-    window.addEventListener('pointerdown', cancel, { passive: true, once: true });
-    window.addEventListener('keydown', cancel, { passive: true, once: true });
+    window.addEventListener('touchmove', cancel, { passive: true, once: true });
+    window.addEventListener('keydown', onScrollKey, { passive: true });
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
+      timers.forEach((id) => window.clearTimeout(id));
       window.removeEventListener('wheel', cancel);
-      window.removeEventListener('touchstart', cancel);
-      window.removeEventListener('pointerdown', cancel);
-      window.removeEventListener('keydown', cancel);
+      window.removeEventListener('touchmove', cancel);
+      window.removeEventListener('keydown', onScrollKey);
     };
   }, []);
   return <>{children}</>;
@@ -350,7 +369,7 @@ function ScrollResetOnMount({ children }: { children: ReactNode }) {
 
 function RouteLoadingFallback() {
   useLayoutEffect(() => {
-    scrollToTopInstant();
+    scrollToTopInstant(true);
   }, []);
   return (
     <div className="min-h-[60vh] bg-slate-50/50" aria-busy="true">
@@ -693,10 +712,8 @@ function AppRoutes() {
     if (currentFullUrl !== nextFullUrl) {
       historyDepthRef.current += 1;
       window.history.pushState(null, '', nextFullUrl);
-      scrollToTopInstant(true);
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+    scrollToTopInstant(true);
     setPath(normalizedPath);
     setSearch(nextSearch);
   }, []);
