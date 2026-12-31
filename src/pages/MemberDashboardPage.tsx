@@ -4994,7 +4994,7 @@ export function MemberDashboardPage({ navigate }: MemberDashboardPageProps) {
         onClose={() => setEditGuideOpen(false)}
         title="তথ্য ও ছবি সংশোধনের গাইড ভিডিও"
         subtitle="অডিওসহ দেখে নিন কীভাবে সহজে প্রোফাইল আপডেট করবেন"
-        videoSrc="/downloads/how-to-edit-profile.mp4"
+        videoSrc="/downloads/how-to-edit-profile.mp4?v=3"
       />
 
       <CertificateModal

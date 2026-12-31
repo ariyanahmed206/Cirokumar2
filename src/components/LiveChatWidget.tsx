@@ -159,7 +159,7 @@ const AUTO_HELP_TOPICS: AutoHelpTopic[] = [
         video: {
           title: 'পাসওয়ার্ড রিসেট করার নিয়ম',
           subtitle: 'হোমপেজসহ সম্পূর্ণ বাংলা গাইড',
-          src: '/downloads/how-to-reset-password.mp4',
+          src: '/downloads/how-to-reset-password.mp4?v=3',
         },
       },
     ],
@@ -177,7 +177,7 @@ const AUTO_HELP_TOPICS: AutoHelpTopic[] = [
         video: {
           title: 'তথ্য ও ছবি সংশোধন করার নিয়ম',
           subtitle: 'হোমপেজসহ সম্পূর্ণ বাংলা গাইড',
-          src: '/downloads/how-to-edit-profile.mp4',
+          src: '/downloads/how-to-edit-profile.mp4?v=3',
         },
       },
     ],
@@ -195,7 +195,7 @@ const AUTO_HELP_TOPICS: AutoHelpTopic[] = [
         video: {
           title: 'সার্টিফিকেট ডাউনলোড করার নিয়ম',
           subtitle: 'মাত্র ২টি সহজ ধাপ',
-          src: '/downloads/how-to-download-certificate.mp4',
+          src: '/downloads/how-to-download-certificate.mp4?v=3',
         },
       },
     ],
@@ -213,7 +213,7 @@ const AUTO_HELP_TOPICS: AutoHelpTopic[] = [
         video: {
           title: 'ডিজিটাল ফটোকার্ড বানানোর নিয়ম',
           subtitle: 'লগইন করে মাত্র ২টি সহজ ধাপ',
-          src: '/downloads/how-to-make-photocard.mp4',
+          src: '/downloads/how-to-make-photocard.mp4?v=3',
         },
       },
     ],
@@ -231,7 +231,7 @@ const AUTO_HELP_TOPICS: AutoHelpTopic[] = [
         video: {
           title: 'হোমপেজ থেকে বায়োডাটা জমা দেওয়ার নিয়ম',
           subtitle: 'মাত্র ২টি সহজ ধাপ',
-          src: '/downloads/how-to-submit-biodata.mp4',
+          src: '/downloads/how-to-submit-biodata.mp4?v=3',
         },
       },
     ],
@@ -249,7 +249,7 @@ const AUTO_HELP_TOPICS: AutoHelpTopic[] = [
         video: {
           title: 'কীভাবে সদস্য লগইন করবেন',
           subtitle: 'মাত্র ২টি সহজ ধাপ',
-          src: '/downloads/how-to-login.mp4',
+          src: '/downloads/how-to-login.mp4?v=3',
         },
       },
     ],

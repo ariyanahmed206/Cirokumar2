@@ -730,7 +730,7 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
         onClose={() => setResetGuideOpen(false)}
         title="পাসওয়ার্ড রিসেট করার গাইড ভিডিও"
         subtitle="অডিওসহ দেখে নিন কীভাবে সহজে পাসওয়ার্ড রিসেট করবেন"
-        videoSrc="/downloads/how-to-reset-password.mp4"
+        videoSrc="/downloads/how-to-reset-password.mp4?v=3"
       />
     </section>
   );

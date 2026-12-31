@@ -43,7 +43,7 @@ const GUIDE_ITEMS: GuideItem[] = [
     title: 'হোমপেজ থেকে বায়োডাটা জমা দেওয়ার নিয়ম',
     subtitle: 'নতুন সদস্য হিসেবে নিবন্ধন, ছবি আপলোড ও ইউনিক CKS সদস্য নম্বর তৈরি।',
     stepsSummary: 'মাত্র ২টি সহজ ধাপ',
-    videoSrc: '/downloads/how-to-submit-biodata.mp4',
+    videoSrc: '/downloads/how-to-submit-biodata.mp4?v=3',
     downloadName: 'how-to-submit-biodata.mp4',
     durationLabel: 'নতুন সদস্য',
     actionLabel: 'বায়োডাটা ফর্ম খুলুন',
@@ -57,9 +57,9 @@ const GUIDE_ITEMS: GuideItem[] = [
   {
     id: 'login',
     title: 'কীভাবে সদস্য লগইন করবেন',
-    subtitle: 'সদস্য নম্বর ও পাসওয়ার্ড দিয়ে ড্যাশবোর্ডে প্রবেশ করার সম্পূর্ণ নিয়ম।',
-    stepsSummary: 'মাত্র ২টি সহজ ধাপ',
-    videoSrc: '/downloads/how-to-login.mp4',
+    subtitle: 'হোমপেজ থেকেই "সদস্য লগিন" বাটনে ক্লিক করে ড্যাশবোর্ডে প্রবেশের নিয়ম।',
+    stepsSummary: 'আসল স্ক্রিনশটসহ সহজ ধাপ',
+    videoSrc: '/downloads/how-to-login.mp4?v=3',
     downloadName: 'how-to-login.mp4',
     durationLabel: 'সদস্য লগইন',
     actionLabel: 'লগইন পেজ খুলুন',
@@ -73,9 +73,9 @@ const GUIDE_ITEMS: GuideItem[] = [
   {
     id: 'reset-password',
     title: 'পাসওয়ার্ড রিসেট করার নিয়ম',
-    subtitle: 'হোমপেজ থেকে লগইন পেজে গিয়ে ফোন/ইমেইল দিয়ে নিজেই পাসওয়ার্ড রিসেট করুন।',
-    stepsSummary: 'হোমপেজসহ সম্পূর্ণ ধাপ',
-    videoSrc: '/downloads/how-to-reset-password.mp4',
+    subtitle: 'হোমপেজের "সদস্য লগিন" থেকে ফোন/ইমেইল দিয়ে নিজেই পাসওয়ার্ড রিসেট করুন।',
+    stepsSummary: 'হোমপেজ স্ক্রিনশটসহ সম্পূর্ণ ধাপ',
+    videoSrc: '/downloads/how-to-reset-password.mp4?v=3',
     downloadName: 'how-to-reset-password.mp4',
     durationLabel: 'পাসওয়ার্ড রিসেট',
     actionLabel: 'রিসেট পেজ খুলুন',
@@ -89,9 +89,9 @@ const GUIDE_ITEMS: GuideItem[] = [
   {
     id: 'edit-profile',
     title: 'তথ্য ও ছবি সংশোধন করার নিয়ম',
-    subtitle: 'হোমপেজ থেকে লগইন করে নিজের নাম, ছবি, ঠিকানা, পেশা ও পাসওয়ার্ড আপডেট করুন।',
-    stepsSummary: 'হোমপেজসহ সম্পূর্ণ ধাপ',
-    videoSrc: '/downloads/how-to-edit-profile.mp4',
+    subtitle: 'হোমপেজ স্ক্রিনশটসহ লগইন করে নিজের নাম, ছবি, ঠিকানা, পেশা ও পাসওয়ার্ড আপডেট করুন।',
+    stepsSummary: 'হোমপেজ স্ক্রিনশটসহ সম্পূর্ণ ধাপ',
+    videoSrc: '/downloads/how-to-edit-profile.mp4?v=3',
     downloadName: 'how-to-edit-profile.mp4',
     durationLabel: 'প্রোফাইল আপডেট',
     actionLabel: 'ড্যাশবোর্ডে যান',
@@ -105,9 +105,9 @@ const GUIDE_ITEMS: GuideItem[] = [
   {
     id: 'certificate',
     title: 'সার্টিফিকেট ডাউনলোড করার নিয়ম',
-    subtitle: 'লগইন করে QR কোড ও অফিশিয়াল স্বাক্ষরযুক্ত সদস্য সনদ ডাউনলোড ও প্রিন্ট করুন।',
-    stepsSummary: 'মাত্র ২টি সহজ ধাপ',
-    videoSrc: '/downloads/how-to-download-certificate.mp4',
+    subtitle: 'হোমপেজ থেকে লগইন করে QR কোড ও অফিশিয়াল স্বাক্ষরযুক্ত সদস্য সনদ ডাউনলোড করুন।',
+    stepsSummary: 'হোমপেজ স্ক্রিনশটসহ সহজ ধাপ',
+    videoSrc: '/downloads/how-to-download-certificate.mp4?v=3',
     downloadName: 'how-to-download-certificate.mp4',
     durationLabel: 'অফিশিয়াল সনদ',
     actionLabel: 'ড্যাশবোর্ড খুলুন',
@@ -121,9 +121,9 @@ const GUIDE_ITEMS: GuideItem[] = [
   {
     id: 'photocard',
     title: 'ডিজিটাল ফটোকার্ড বানানোর নিয়ম (লগিন করে)',
-    subtitle: 'সদস্য লগইন করে নিজের ছবি, নাম ও সদস্য নম্বরসহ স্টাইলিশ ফটোকার্ড তৈরি করুন।',
-    stepsSummary: 'মাত্র ২টি সহজ ধাপ',
-    videoSrc: '/downloads/how-to-make-photocard.mp4',
+    subtitle: 'হোমপেজ থেকে লগইন করে নিজের ছবি, নাম ও সদস্য নম্বরসহ স্টাইলিশ ফটোকার্ড তৈরি করুন।',
+    stepsSummary: 'হোমপেজ স্ক্রিনশটসহ সহজ ধাপ',
+    videoSrc: '/downloads/how-to-make-photocard.mp4?v=3',
     downloadName: 'how-to-make-photocard.mp4',
     durationLabel: 'ফটোকার্ড ও আইডি',
     actionLabel: 'ফটোকার্ড বানান',
@@ -137,9 +137,9 @@ const GUIDE_ITEMS: GuideItem[] = [
   {
     id: 'contact-admin',
     title: 'এডমিনের সাথে যোগাযোগ করার নিয়ম',
-    subtitle: 'লাইভ চ্যাটে এক ক্লিকে অটো সমাধান, ভয়েস-ছবি মেসেজ ও যোগাযোগ পেজের নিয়ম।',
-    stepsSummary: 'মাত্র ২টি সহজ ধাপ',
-    videoSrc: '/downloads/how-to-contact-admin.mp4',
+    subtitle: 'হোমপেজ স্ক্রিনশটসহ লাইভ চ্যাটে এক ক্লিকে সমাধান ও সরাসরি যোগাযোগের নিয়ম।',
+    stepsSummary: 'হোমপেজ স্ক্রিনশটসহ সহজ ধাপ',
+    videoSrc: '/downloads/how-to-contact-admin.mp4?v=3',
     downloadName: 'how-to-contact-admin.mp4',
     durationLabel: 'এডমিন সহায়তা',
     actionLabel: 'লাইভ চ্যাট খুলুন',
@@ -243,21 +243,32 @@ export function GuidelinesPage({ navigate }: GuidelinesPageProps) {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-900/10">
-                  <button
-                    type="button"
-                    onClick={() => setActiveGuide(guide)}
-                    className={`flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${guide.btnTone}`}
-                  >
-                    <Play className="w-4 h-4 fill-current shrink-0" />
-                    <span>ভিডিও দেখুন</span>
-                  </button>
+                <div className="flex flex-col gap-2 pt-2 border-t border-slate-900/10">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveGuide(guide)}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${guide.btnTone}`}
+                    >
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>ভিডিও দেখুন</span>
+                    </button>
+                    <a
+                      href={guide.videoSrc}
+                      download={guide.downloadName}
+                      title="ভিডিও ডাউনলোড করুন"
+                      aria-label={`${guide.title} ডাউনলোড`}
+                      className="inline-flex items-center justify-center w-[42px] h-[42px] rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0"
+                    >
+                      <Download className="w-4 h-4" />
+                    </a>
+                  </div>
 
                   {guide.openLiveChat ? (
                     <button
                       type="button"
                       onClick={openLiveChat}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[42px] rounded-xl bg-white border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl bg-white border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
                     >
                       <span>{guide.actionLabel}</span>
                       <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -266,22 +277,12 @@ export function GuidelinesPage({ navigate }: GuidelinesPageProps) {
                     <button
                       type="button"
                       onClick={() => navigate(guide.actionPath!)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[42px] rounded-xl bg-white border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl bg-white border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
                     >
                       <span>{guide.actionLabel}</span>
                       <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   ) : null}
-
-                  <a
-                    href={guide.videoSrc}
-                    download={guide.downloadName}
-                    title="ভিডিও ডাউনলোড করুন"
-                    aria-label={`${guide.title} ডাউনলোড`}
-                    className="inline-flex items-center justify-center w-[42px] h-[42px] rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0"
-                  >
-                    <Download className="w-4 h-4" />
-                  </a>
                 </div>
               </article>
             );
