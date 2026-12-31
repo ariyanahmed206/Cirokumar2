@@ -60,9 +60,17 @@ function formatInboxTimeBn(iso?: string): string {
 }
 
 export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count: number) => void }) {
-  const { state, currentRole, isCloudSynced, getAuthHeaders, adminUpdateMemberCredentials, showToast } =
-    useStore();
+  const {
+    state,
+    currentRole,
+    currentDivision,
+    isCloudSynced,
+    getAuthHeaders,
+    adminUpdateMemberCredentials,
+    showToast,
+  } = useStore();
   const isSuperAdmin = currentRole !== 'moderator';
+  const isDivisionalModerator = currentRole === 'moderator' && Boolean(currentDivision);
 
   const [threads, setThreads] = useState<LiveChatThread[]>([]);
   const [fbStatus, setFbStatus] = useState<FbBridgeStatus | null>(null);
@@ -655,11 +663,16 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
       <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <MessageCircle className="w-5 h-5 text-blue-700" />
               <h2 className="text-base sm:text-lg font-bold text-slate-900">
                 লাইভ চ্যাট ইনবক্স ({toBnDigits(threads.length)})
               </h2>
+              {isDivisionalModerator ? (
+                <span className="px-2 py-0.5 text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md">
+                  {currentDivision} বিভাগ
+                </span>
+              ) : null}
               {totalUnread > 0 ? (
                 <span className="px-2 py-0.5 text-xs font-bold bg-blue-700 text-white rounded-full tabular-nums">
                   {toBnDigits(totalUnread)} নতুন
@@ -667,7 +680,9 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
               ) : null}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              এখান থেকে চ্যাট ডিলিট করলে তা শুধু আপনার ইনবক্স থেকে যাবে; সদস্যের ডিভাইসে ১২ ঘন্টা থাকবে এবং এর মাঝে মেসেজ দিলে আগের সব মেসেজসহ ফিরে আসবে।
+              {isDivisionalModerator
+                ? `${currentDivision} বিভাগের লগিন করা সদস্যদের চ্যাটের মেসেজগুলো এখানে দেখবেন এবং সরাসরি রিপ্লাই দিতে পারবেন।`
+                : 'এখান থেকে চ্যাট ডিলিট করলে তা শুধু আপনার ইনবক্স থেকে যাবে; সদস্যের ডিভাইসে ১২ ঘন্টা থাকবে এবং এর মাঝে মেসেজ দিলে আগের সব মেসেজসহ ফিরে আসবে।'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -969,7 +984,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                     না পড়া ({toBnDigits(unreadThreadCount)})
                   </button>
                 </div>
-                {threads.length > 0 ? (
+                {!isDivisionalModerator && threads.length > 0 ? (
                   <button
                     type="button"
                     onClick={() => setSelectMode(true)}
@@ -995,7 +1010,9 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                     ? 'কোনো না পড়া মেসেজ নেই'
                     : query.trim()
                       ? 'খোঁজার সাথে কোনো চ্যাট মেলেনি'
-                      : 'কেউ এখনো মেসেজ পাঠায়নি'}
+                      : isDivisionalModerator
+                        ? `${currentDivision} বিভাগের কোনো লগিন করা সদস্য এখনো মেসেজ পাঠায়নি`
+                        : 'কেউ এখনো মেসেজ পাঠায়নি'}
                 </p>
               </div>
             ) : (
@@ -1139,6 +1156,12 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                               <span className="tabular-nums">{t.visitorMemberNo}</span>
                             </>
                           ) : null}
+                          {t.memberDivision ? (
+                            <>
+                              <span>·</span>
+                              <span className="text-slate-600 font-medium">{t.memberDivision}</span>
+                            </>
+                          ) : null}
                           {t.status === 'closed' ? (
                             <>
                               <span>·</span>
@@ -1149,7 +1172,7 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                       </div>
                     </button>
 
-                    {!selectMode ? (
+                    {!isDivisionalModerator && !selectMode ? (
                       <button
                         type="button"
                         onClick={() => setDeleteTargetIds([t.id])}
@@ -1224,6 +1247,10 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                     <p className="text-[11px] text-slate-500 truncate">
                       {activeThread.source === 'messenger' ? 'ফেসবুক Messenger' : 'ওয়েবসাইট চ্যাট'} ·{' '}
                       {activeThread.status === 'closed' ? 'সমাপ্ত' : 'চলমান'}
+                      {activeThread.memberDivision ? ` · ${activeThread.memberDivision} বিভাগ` : ''}
+                      {activeThread.memberArea && activeThread.memberArea !== activeThread.memberDivision
+                        ? ` (${activeThread.memberArea})`
+                        : ''}
                       {!activeIsVerified && activeThread.visitorMemberNo
                         ? ` · প্রদত্ত সদস্য নং: ${activeThread.visitorMemberNo}`
                         : ''}
@@ -1284,16 +1311,18 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
                   >
                     {activeThread.status === 'closed' ? 'খুলুন' : 'সমাপ্ত'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeleteTargetIds([activeThread.id])}
-                    aria-label="কথোপকথন মুছুন"
-                    title="ইনবক্স থেকে মুছুন"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">মুছুন</span>
-                  </button>
+                  {!isDivisionalModerator ? (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTargetIds([activeThread.id])}
+                      aria-label="কথোপকথন মুছুন"
+                      title="ইনবক্স থেকে মুছুন"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">মুছুন</span>
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -1548,7 +1577,9 @@ export function AdminLiveChatPanel({ onUnreadChange }: { onUnreadChange?: (count
               </div>
               <h3 className="text-base font-bold text-slate-900">যেকোনো একটি চ্যাট নির্বাচন করুন</h3>
               <p className="text-xs text-slate-500 max-w-xs leading-relaxed">
-                বাম পাশের ইনবক্স তালিকা থেকে একজন সদস্যের নামে ক্লিক করে তার সাথে কথা বলুন। একসাথে একাধিক চ্যাট মুছতে “সিলেক্ট” বাটন ব্যবহার করুন।
+                {isDivisionalModerator
+                  ? `বাম পাশের ইনবক্স তালিকা থেকে ${currentDivision} বিভাগের একজন লগিন করা সদস্যের নামে ক্লিক করে রিপ্লাই দিন।`
+                  : 'বাম পাশের ইনবক্স তালিকা থেকে একজন সদস্যের নামে ক্লিক করে তার সাথে কথা বলুন। একসাথে একাধিক চ্যাট মুছতে “সিলেক্ট” বাটন ব্যবহার করুন।'}
               </p>
             </div>
           )}

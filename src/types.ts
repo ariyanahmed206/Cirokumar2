@@ -279,7 +279,37 @@ export interface StaffAccountSummary {
   id: string;
   username: string;
   role: StaffRole;
+  division?: string | null;
   createdAt: string;
+}
+
+export type CommitteeChangeAction =
+  | 'add_member'
+  | 'add_external_member'
+  | 'update_member'
+  | 'bulk_add'
+  | 'remove_member'
+  | 'bulk_remove'
+  | 'reorder'
+  | 'create_committee'
+  | 'delete_committee';
+
+export type CommitteeChangeStatus = 'pending' | 'approved' | 'rejected';
+
+export interface CommitteeChangeRequest {
+  id: string;
+  committeeId: string;
+  committeeName: string;
+  division: string;
+  action: CommitteeChangeAction;
+  requestedBy: string;
+  summary: string;
+  status: CommitteeChangeStatus;
+  payload: Record<string, any>;
+  createdAt: string;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  reviewNote?: string | null;
 }
 
 export type ModeratorActionType =
@@ -428,6 +458,8 @@ export interface LiveChatThread {
   memberNo?: string;
   memberName?: string;
   memberPhotoUrl?: string;
+  memberArea?: string;
+  memberDivision?: string;
   source?: 'website' | 'messenger';
   status: 'open' | 'closed';
   lastMessage: string;

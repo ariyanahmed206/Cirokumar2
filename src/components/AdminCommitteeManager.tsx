@@ -7,7 +7,9 @@ import {
   ArrowUp,
   Camera,
   Check,
+  CheckCircle2,
   ChevronRight,
+  Clock,
   Download,
   FileSpreadsheet,
   Filter,
@@ -19,6 +21,7 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Shuffle,
@@ -27,6 +30,7 @@ import {
   UserCheck,
   UserPlus,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Committee, Member } from '../types';
@@ -246,6 +250,12 @@ function formatOtherCommitteeSummary(items: OtherCommitteeInfo[]): string {
 export function AdminCommitteeManager() {
   const {
     state,
+    currentRole,
+    currentDivision,
+    committeeChangeRequests,
+    refreshCommitteeChangeRequests,
+    approveCommitteeChangeRequest,
+    rejectCommitteeChangeRequest,
     showToast,
     addCommittee,
     deleteCommittee,
@@ -258,6 +268,31 @@ export function AdminCommitteeManager() {
     saveCommitteeOrder,
     permanentSaveCommittee,
   } = useStore();
+
+  const isSuperAdmin = currentRole !== 'moderator';
+  const isDivisionalModerator = currentRole === 'moderator' && Boolean(currentDivision);
+  const [showReqHistory, setShowReqHistory] = useState(false);
+  const [reqActionBusyId, setReqActionBusyId] = useState<string | null>(null);
+  const [reqReviewNotes, setReqReviewNotes] = useState<Record<string, string>>({});
+
+  const visibleCommittees = useMemo(() => {
+    if (!isDivisionalModerator || !currentDivision) return state.committees;
+    return state.committees.filter((c) => {
+      if (c.id === CENTRAL_COMMITTEE_ID) return false;
+      const byName = detectDivisionFromText(c.name);
+      const byDesc = detectDivisionFromText(c.description || '');
+      return byName === currentDivision || byDesc === currentDivision;
+    });
+  }, [isDivisionalModerator, currentDivision, state.committees]);
+
+  const pendingCommitteeRequests = useMemo(
+    () => committeeChangeRequests.filter((r) => r.status === 'pending'),
+    [committeeChangeRequests],
+  );
+  const historyCommitteeRequests = useMemo(
+    () => committeeChangeRequests.filter((r) => r.status !== 'pending'),
+    [committeeChangeRequests],
+  );
 
   // List view state
   const [selectedCommitteeId, setSelectedCommitteeId] = useState<string | null>(null);
@@ -418,8 +453,8 @@ export function AdminCommitteeManager() {
   );
 
   const selectedCommittee = useMemo(
-    () => state.committees.find((c) => c.id === selectedCommitteeId) || null,
-    [state.committees, selectedCommitteeId],
+    () => visibleCommittees.find((c) => c.id === selectedCommitteeId) || null,
+    [visibleCommittees, selectedCommitteeId],
   );
 
   const detectedCommitteeDivision = useMemo(() => {
@@ -520,19 +555,30 @@ export function AdminCommitteeManager() {
       showToast('অনুগ্রহ করে কমিটির নাম পূরণ করুন', 'error');
       return;
     }
+    const cleanName = newName.trim();
+    const baseDesc = newDesc.trim();
+    const scopedDesc =
+      isDivisionalModerator &&
+      currentDivision &&
+      detectDivisionFromText(cleanName) !== currentDivision &&
+      detectDivisionFromText(baseDesc) !== currentDivision
+        ? `${currentDivision} বিভাগীয় কমিটি${baseDesc ? ` · ${baseDesc}` : ''}`
+        : baseDesc;
     setBusy(true);
     const ok = await addCommittee({
-      name: newName.trim(),
-      description: newDesc.trim(),
+      name: cleanName,
+      description: scopedDesc,
       term: newTerm.trim() || undefined,
     });
     setBusy(false);
     if (!ok) return;
     setNewName('');
-    setNewDivision('');
+    setNewDivision(isDivisionalModerator && currentDivision ? currentDivision : '');
     setNewDesc('');
     setCreateFormOpen(false);
-    showToast('নতুন কমিটি যোগ করা হয়েছে');
+    if (!isDivisionalModerator) {
+      showToast('নতুন কমিটি যোগ করা হয়েছে');
+    }
   };
 
   const handleDeleteCommittee = async (id: string) => {
@@ -541,10 +587,12 @@ export function AdminCommitteeManager() {
     setBusy(false);
     setConfirmDeleteId(null);
     if (!ok) return;
-    if (selectedCommitteeId === id) {
-      closeCommittee();
+    if (!isDivisionalModerator) {
+      if (selectedCommitteeId === id) {
+        closeCommittee();
+      }
+      showToast('কমিটি মুছে ফেলা হয়েছে', 'info');
     }
-    showToast('কমিটি মুছে ফেলা হয়েছে', 'info');
   };
 
   // Filtered committee assignments for detail list
@@ -703,7 +751,7 @@ export function AdminCommitteeManager() {
       sorted.map((a) => a.memberId),
     );
     setBusy(false);
-    if (ok) {
+    if (ok && !isDivisionalModerator) {
       showToast('পদবি অনুযায়ী কমিটি অটো সিরিয়াল করা হয়েছে');
     }
   };
@@ -754,18 +802,20 @@ export function AdminCommitteeManager() {
     setBusy(true);
     const ok = await bulkAssignCommitteeMembers(selectedCommittee.id, items);
     if (ok) {
-      // Auto-sort the committee by hierarchy immediately after bulk add
-      const mergedMap = new Map(selectedCommittee.assignments.map((a) => [a.memberId, a]));
-      for (const item of items) {
-        const prev = mergedMap.get(item.memberId);
-        mergedMap.set(item.memberId, prev ? { ...prev, role: item.role } : item);
+      if (!isDivisionalModerator) {
+        // Auto-sort the committee by hierarchy immediately after bulk add
+        const mergedMap = new Map(selectedCommittee.assignments.map((a) => [a.memberId, a]));
+        for (const item of items) {
+          const prev = mergedMap.get(item.memberId);
+          mergedMap.set(item.memberId, prev ? { ...prev, role: item.role } : item);
+        }
+        const sorted = sortCommitteeAssignmentsByRank(Array.from(mergedMap.values()), membersById);
+        await saveCommitteeOrder(
+          selectedCommittee.id,
+          sorted.map((a) => a.memberId),
+        );
+        showToast(`${toBnDigits(items.length)} জন সদস্য যুক্ত ও অটো সিরিয়াল করা হয়েছে`);
       }
-      const sorted = sortCommitteeAssignmentsByRank(Array.from(mergedMap.values()), membersById);
-      await saveCommitteeOrder(
-        selectedCommittee.id,
-        sorted.map((a) => a.memberId),
-      );
-      showToast(`${toBnDigits(items.length)} জন সদস্য যুক্ত ও অটো সিরিয়াল করা হয়েছে`);
       resetDetailPanels();
     }
     setBusy(false);
@@ -785,7 +835,9 @@ export function AdminCommitteeManager() {
     );
     setBusy(false);
     if (!ok) return;
-    showToast(`অনুমোদিত: '${member.name}' (${member.memberNo}) প্রোফাইল থেকে কমিটিতে যুক্ত হয়েছে`);
+    if (!isDivisionalModerator) {
+      showToast(`অনুমোদিত: '${member.name}' (${member.memberNo}) প্রোফাইল থেকে কমিটিতে যুক্ত হয়েছে`);
+    }
     setManualName('');
     setManualRole('');
     setManualPhotoUrl('');
@@ -1033,7 +1085,9 @@ export function AdminCommitteeManager() {
     });
     setBusy(false);
     if (!ok) return;
-    showToast('তালিকার বাইরের সদস্য কমিটিতে যুক্ত হয়েছে');
+    if (!isDivisionalModerator) {
+      showToast('তালিকার বাইরের সদস্য কমিটিতে যুক্ত হয়েছে');
+    }
     setManualName('');
     setManualRole('');
     setManualPhotoUrl('');
@@ -1146,7 +1200,9 @@ export function AdminCommitteeManager() {
     setBusy(false);
 
     if (result.failedIndices.length === 0) {
-      showToast(`${toBnDigits(result.addedCount)} জন সদস্য কমিটিতে যুক্ত হয়েছে`);
+      if (!isDivisionalModerator) {
+        showToast(`${toBnDigits(result.addedCount)} জন সদস্য কমিটিতে যুক্ত হয়েছে`);
+      }
       resetDetailPanels();
       return;
     }
@@ -1363,7 +1419,9 @@ export function AdminCommitteeManager() {
     setBusy(false);
 
     if (result.failedIndices.length === 0) {
-      showToast(`${toBnDigits(result.addedCount)} জন সদস্য (ছবিসহ) কমিটিতে স্থায়ীভাবে সেভ হয়েছে!`);
+      if (!isDivisionalModerator) {
+        showToast(`${toBnDigits(result.addedCount)} জন সদস্য (ছবিসহ) কমিটিতে স্থায়ীভাবে সেভ হয়েছে!`);
+      }
       resetDetailPanels();
       return;
     }
@@ -1415,7 +1473,9 @@ export function AdminCommitteeManager() {
     );
     setBusy(false);
     if (!ok) return;
-    showToast('সদস্য কমিটিতে যুক্ত হয়েছে');
+    if (!isDivisionalModerator) {
+      showToast('সদস্য কমিটিতে যুক্ত হয়েছে');
+    }
     setSingleMemberId('');
     setSingleRole('');
     setSingleSearch('');
@@ -1444,7 +1504,9 @@ export function AdminCommitteeManager() {
     if (!ok) return;
     setEditingMemberId(null);
     setEditingRole('');
-    showToast('পদবি আপডেট করা হয়েছে');
+    if (!isDivisionalModerator) {
+      showToast('পদবি আপডেট করা হয়েছে');
+    }
   };
 
   const handleSaveExternalEdit = async (memberId: string) => {
@@ -1487,7 +1549,9 @@ export function AdminCommitteeManager() {
     setEditingPhotoUrl(undefined);
     setEditingPhotoChanged(false);
     setEditingRemovePhoto(false);
-    showToast('সদস্যের নাম, পদবি ও ছবি আপডেট করা হয়েছে');
+    if (!isDivisionalModerator) {
+      showToast('সদস্যের নাম, পদবি ও ছবি আপডেট করা হয়েছে');
+    }
   };
 
   const handleBulkRemoveSubmit = async () => {
@@ -1497,7 +1561,9 @@ export function AdminCommitteeManager() {
     const ok = await bulkRemoveCommitteeMembers(selectedCommittee.id, removeSelectedIds);
     setBusy(false);
     if (ok) {
-      showToast(`${toBnDigits(count)} জন সদস্য কমিটি থেকে সরানো হয়েছে`, 'info');
+      if (!isDivisionalModerator) {
+        showToast(`${toBnDigits(count)} জন সদস্য কমিটি থেকে সরানো হয়েছে`, 'info');
+      }
       resetDetailPanels();
     }
   };
@@ -1505,6 +1571,285 @@ export function AdminCommitteeManager() {
   const toggleRemoveSelect = (memberId: string) => {
     setRemoveSelectedIds((prev) =>
       prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId],
+    );
+  };
+
+  const formatReqTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString('bn-BD', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const renderRequestPayloadPreview = (payload: Record<string, any>) => {
+    if (!payload) return null;
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    const memberIds = Array.isArray(payload.memberIds) ? payload.memberIds : [];
+    const singlePhoto =
+      typeof payload.photoUrl === 'string' && payload.photoUrl.trim() ? payload.photoUrl : '';
+    const singleName =
+      typeof payload.name === 'string' && payload.name.trim()
+        ? payload.name.trim()
+        : typeof payload.memberId === 'string'
+          ? membersById.get(payload.memberId)?.name || ''
+          : '';
+    const singleRole = typeof payload.role === 'string' ? payload.role.trim() : '';
+
+    if (items.length > 0) {
+      const names = items.slice(0, 6).map((it: any) => {
+        const mem = it?.memberId ? membersById.get(it.memberId) : undefined;
+        const label = String(it?.name || mem?.name || it?.memberId || 'সদস্য');
+        const r = it?.role ? ` (${it.role})` : '';
+        return `${label}${r}`;
+      });
+      return (
+        <p className="text-[11px] text-slate-600 leading-relaxed">
+          {names.join(' · ')}
+          {items.length > 6 ? ` · আরও ${toBnDigits(items.length - 6)} জন` : ''}
+        </p>
+      );
+    }
+
+    if (memberIds.length > 0) {
+      const names = memberIds.slice(0, 6).map((id: string) => membersById.get(id)?.name || id);
+      return (
+        <p className="text-[11px] text-slate-600 leading-relaxed">
+          {names.join(' · ')}
+          {memberIds.length > 6 ? ` · আরও ${toBnDigits(memberIds.length - 6)} জন` : ''}
+        </p>
+      );
+    }
+
+    if (singleName || singlePhoto) {
+      return (
+        <div className="flex items-center gap-2">
+          {singlePhoto ? (
+            <img
+              src={singlePhoto}
+              alt={singleName || 'প্রস্তাবিত ছবি'}
+              className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+            />
+          ) : null}
+          {singleName ? (
+            <p className="text-[11px] text-slate-700">
+              {singleName}
+              {singleRole ? ` (${singleRole})` : ''}
+            </p>
+          ) : null}
+        </div>
+      );
+    }
+
+    return null;
+  };
+
+  const handleApproveRequest = async (id: string) => {
+    setReqActionBusyId(id);
+    const note = (reqReviewNotes[id] || '').trim();
+    const res = await approveCommitteeChangeRequest(id, note);
+    setReqActionBusyId(null);
+    if (!res.ok) {
+      showToast(res.error || 'অনুমোদন করা যায়নি', 'error');
+      return;
+    }
+    setReqReviewNotes((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    showToast('অনুমোদন করা হয়েছে — পরিবর্তন কমিটিতে কার্যকর হয়েছে');
+  };
+
+  const handleRejectRequest = async (id: string) => {
+    setReqActionBusyId(id);
+    const note = (reqReviewNotes[id] || '').trim();
+    const res = await rejectCommitteeChangeRequest(id, note);
+    setReqActionBusyId(null);
+    if (!res.ok) {
+      showToast(res.error || 'বাতিল করা যায়নি', 'error');
+      return;
+    }
+    setReqReviewNotes((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    showToast('অনুরোধটি বাতিল করা হয়েছে', 'info');
+  };
+
+  const renderApprovalQueuePanel = (filterCommitteeId?: string) => {
+    const pendingList = filterCommitteeId
+      ? pendingCommitteeRequests.filter((r) => r.committeeId === filterCommitteeId)
+      : pendingCommitteeRequests;
+    const historyList = filterCommitteeId
+      ? historyCommitteeRequests.filter((r) => r.committeeId === filterCommitteeId)
+      : historyCommitteeRequests;
+
+    if (!isDivisionalModerator && pendingList.length === 0 && historyList.length === 0) {
+      return null;
+    }
+    if (isDivisionalModerator && filterCommitteeId && pendingList.length === 0 && historyList.length === 0) {
+      return null;
+    }
+
+    return (
+      <div
+        className={`rounded-xl border p-4 sm:p-5 space-y-3.5 ${
+          pendingList.length > 0
+            ? 'border-amber-300 bg-amber-50/60'
+            : 'border-slate-200 bg-white'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Clock
+              className={`w-4 h-4 shrink-0 ${
+                pendingList.length > 0 ? 'text-amber-700' : 'text-slate-500'
+              }`}
+            />
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              {isSuperAdmin ? 'কমিটি পরিবর্তনের অনুমোদন তালিকা' : 'আপনার পাঠানো পরিবর্তনের অনুরোধ'}
+            </h3>
+            {pendingList.length > 0 ? (
+              <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-600 text-white tabular-nums">
+                {toBnDigits(pendingList.length)} টি অপেক্ষমাণ
+              </span>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2">
+            {historyList.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowReqHistory((v) => !v)}
+                className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                {showReqHistory
+                  ? 'ইতিহাস লুকান'
+                  : `পূর্বের ইতিহাস (${toBnDigits(historyList.length)})`}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void refreshCommitteeChangeRequests()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>রিফ্রেশ</span>
+            </button>
+          </div>
+        </div>
+
+        {pendingList.length === 0 ? (
+          <p className="text-xs text-slate-600">
+            {isDivisionalModerator
+              ? 'বর্তমানে অনুমোদনের অপেক্ষায় কোনো অনুরোধ নেই। আপনি সদস্য যোগ, পদবি পরিবর্তন বা বাদ দিলে তা এখানে দেখা যাবে এবং এডমিন অনুমোদন দিলে কার্যকর হবে।'
+              : 'বর্তমানে কোনো বিভাগীয় মডারেটরের অনুরোধ অপেক্ষমাণ নেই।'}
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {pendingList.map((req) => {
+              const actionBusy = reqActionBusyId === req.id;
+              return (
+                <div
+                  key={req.id}
+                  className="rounded-lg border border-amber-200 bg-white p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs sm:text-sm font-bold text-slate-900">
+                          {req.summary}
+                        </span>
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-blue-50 text-blue-800 border border-blue-200">
+                          {req.division} বিভাগ
+                        </span>
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-50 text-amber-800 border border-amber-200">
+                          অপেক্ষমাণ
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        কমিটি: <strong className="text-slate-700">{req.committeeName}</strong>
+                        {' · '}অনুরোধকারী: <strong className="text-slate-700">{req.requestedBy}</strong>
+                        {req.createdAt ? ` · ${formatReqTime(req.createdAt)}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  {renderRequestPayloadPreview(req.payload)}
+
+                  {isSuperAdmin ? (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={reqReviewNotes[req.id] || ''}
+                        onChange={(e) =>
+                          setReqReviewNotes((prev) => ({ ...prev, [req.id]: e.target.value }))
+                        }
+                        placeholder="মন্তব্য (ঐচ্ছিক)"
+                        className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
+                      />
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void handleApproveRequest(req.id)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{actionBusy ? 'প্রসেস হচ্ছে...' : 'অনুমোদন দিন'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void handleRejectRequest(req.id)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>বাতিল করুন</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {showReqHistory && historyList.length > 0 ? (
+          <div className="pt-2 border-t border-slate-200 space-y-2">
+            <p className="text-[11px] font-bold text-slate-500">পূর্বের সিদ্ধান্তসমূহ</p>
+            <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+              {historyList.slice(0, 20).map((req) => (
+                <div
+                  key={req.id}
+                  className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-800 truncate">{req.summary}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {req.committeeName} · {req.requestedBy}
+                      {req.reviewedBy ? ` · সিদ্ধান্ত: ${req.reviewedBy}` : ''}
+                      {req.reviewNote ? ` · মন্তব্য: ${req.reviewNote}` : ''}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 text-[10px] font-bold rounded shrink-0 ${
+                      req.status === 'approved'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-red-50 text-red-700 border border-red-200'
+                    }`}
+                  >
+                    {req.status === 'approved' ? 'অনুমোদিত' : 'বাতিল'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </div>
     );
   };
 
@@ -1532,6 +1877,14 @@ export function AdminCommitteeManager() {
             কমিটি বন্ধ করুন
           </button>
         </div>
+
+        {isDivisionalModerator ? (
+          <div className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
+            এই কমিটিতে আপনি কাউকে যোগ, পদবি পরিবর্তন, ক্রম পরিবর্তন বা বাদ দিলে তা সরাসরি পরিবর্তন হবে না — এডমিন অনুমোদনের পর কার্যকর হবে।
+          </div>
+        ) : null}
+
+        {renderApprovalQueuePanel(selectedCommittee.id)}
 
         {/* Central Committee Missing Members Excel Download */}
         {isCentralCommittee ? (
@@ -1720,15 +2073,17 @@ export function AdminCommitteeManager() {
                 <span>বাল্ক ফটোকার্ড</span>
               </button>
 
-              <button
-                type="button"
-                disabled={selectedCommittee.assignments.length === 0 || busy}
-                onClick={requestPermanentSave}
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>পার্মানেন্ট সেভ</span>
-              </button>
+              {!isDivisionalModerator ? (
+                <button
+                  type="button"
+                  disabled={selectedCommittee.assignments.length === 0 || busy}
+                  onClick={requestPermanentSave}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>পার্মানেন্ট সেভ</span>
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -3617,7 +3972,9 @@ export function AdminCommitteeManager() {
                                   assignment.memberId,
                                 );
                                 setBusy(false);
-                                if (ok) showToast('সদস্য কমিটি থেকে সরানো হয়েছে', 'info');
+                                if (ok && !isDivisionalModerator) {
+                                  showToast('সদস্য কমিটি থেকে সরানো হয়েছে', 'info');
+                                }
                               },
                             })
                           }
@@ -3715,16 +4072,34 @@ export function AdminCommitteeManager() {
   // --- COMMITTEE LIST VIEW ---
   return (
     <div className="space-y-5">
+      {renderApprovalQueuePanel()}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">কমিটি তালিকা</h2>
+          <h2 className="text-xl font-bold text-slate-900">
+            {isDivisionalModerator ? `${currentDivision} বিভাগের কমিটি তালিকা` : 'কমিটি তালিকা'}
+          </h2>
           <p className="text-xs text-slate-500 tabular-nums">
-            মোট {toBnDigits(state.committees.length)} টি কমিটি · সদস্য দেখতে যেকোনো কমিটিতে ক্লিক করুন
+            মোট {toBnDigits(visibleCommittees.length)} টি কমিটি · সদস্য দেখতে যেকোনো কমিটিতে ক্লিক করুন
           </p>
         </div>
         <button
           type="button"
-          onClick={() => setCreateFormOpen((prev) => !prev)}
+          onClick={() => {
+            setCreateFormOpen((prev) => {
+              const next = !prev;
+              if (next && isDivisionalModerator && currentDivision) {
+                setNewDivision(currentDivision);
+                if (!newName.trim()) {
+                  setNewName(`${currentDivision} বিভাগীয় কমিটি`);
+                }
+                if (!newDesc.trim()) {
+                  setNewDesc(`${currentDivision} বিভাগের সদস্যদের নিয়ে গঠিত বিভাগীয় কমিটি`);
+                }
+              }
+              return next;
+            });
+          }}
           className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -3750,7 +4125,8 @@ export function AdminCommitteeManager() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <select
-              value={newDivision}
+              value={isDivisionalModerator && currentDivision ? currentDivision : newDivision}
+              disabled={isDivisionalModerator}
               onChange={(e) => {
                 const selectedDiv = e.target.value;
                 const prevAutoName = newDivision ? `${newDivision} বিভাগীয় কমিটি` : '';
@@ -3771,14 +4147,20 @@ export function AdminCommitteeManager() {
                 }
               }}
               aria-label="কমিটির ধরন বা বিভাগ নির্বাচন"
-              className="sm:col-span-2 px-3 py-2 min-h-[42px] text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-500"
+              className="sm:col-span-2 px-3 py-2 min-h-[42px] text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-500 disabled:opacity-70"
             >
-              <option value="">সাধারণ / কেন্দ্রীয় কমিটি (বিভাগ নির্ধারিত নয়)</option>
-              {divisionStats.map((d) => (
-                <option key={d.name} value={d.name}>
-                  {d.name} বিভাগীয় কমিটি ({toBnDigits(d.count)} জন সদস্য)
-                </option>
-              ))}
+              {isDivisionalModerator && currentDivision ? (
+                <option value={currentDivision}>{currentDivision} বিভাগীয় কমিটি</option>
+              ) : (
+                <>
+                  <option value="">সাধারণ / কেন্দ্রীয় কমিটি (বিভাগ নির্ধারিত নয়)</option>
+                  {divisionStats.map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name} বিভাগীয় কমিটি ({toBnDigits(d.count)} জন সদস্য)
+                    </option>
+                  ))}
+                </>
+              )}
             </select>
             <input
               type="text"
@@ -3823,16 +4205,20 @@ export function AdminCommitteeManager() {
         </form>
       ) : null}
 
-      {state.committees.length === 0 ? (
+      {visibleCommittees.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-12 text-center space-y-2">
-          <p className="text-sm font-medium text-slate-700">কোনো কমিটি তৈরি করা হয়নি</p>
+          <p className="text-sm font-medium text-slate-700">
+            {isDivisionalModerator
+              ? `${currentDivision} বিভাগে এখনো কোনো কমিটি নেই`
+              : 'কোনো কমিটি তৈরি করা হয়নি'}
+          </p>
           <p className="text-xs text-slate-500">
             উপরের &ldquo;+ নতুন কমিটি&rdquo; বাটনে ক্লিক করে প্রথম কমিটি তৈরি করুন।
           </p>
         </div>
       ) : (
         <div className="space-y-3">
-          {state.committees.map((com) => {
+          {visibleCommittees.map((com) => {
             const confirming = confirmDeleteId === com.id;
             return (
               <div

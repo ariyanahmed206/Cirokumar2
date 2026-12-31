@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Committee,
+  CommitteeChangeRequest,
   ContentViewKind,
   DuplicateMemberMatch,
   EventItem,
@@ -69,9 +70,11 @@ interface StoreContextValue {
   hasAdmins: boolean;
   currentAdmin: string | null;
   currentRole: StaffRole | null;
+  currentDivision: string | null;
   schemaPending: boolean;
   staffAccounts: StaffAccountSummary[];
   moderatorActivities: ModeratorActivity[];
+  committeeChangeRequests: CommitteeChangeRequest[];
   toasts: ToastMessage[];
   showToast: (text: string, kind?: ToastMessage['kind']) => void;
   dismissToast: (id: string) => void;
@@ -204,9 +207,25 @@ interface StoreContextValue {
     username: string,
     password: string,
     role?: StaffRole,
+    division?: string | null,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  updateStaffDivision: (
+    id: string,
+    division: string | null,
   ) => Promise<{ ok: boolean; error?: string }>;
   deleteStaffAccount: (id: string) => Promise<{ ok: boolean; error?: string }>;
   refreshStaffAccounts: () => Promise<void>;
+
+  // Committee change request approval queue (Divisional Moderator -> Admin approval)
+  refreshCommitteeChangeRequests: () => Promise<void>;
+  approveCommitteeChangeRequest: (
+    id: string,
+    reviewNote?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  rejectCommitteeChangeRequest: (
+    id: string,
+    reviewNote?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
 
   // Moderator activity log & 7-day one-click undo (Admin only)
   refreshModeratorActivities: () => Promise<void>;
@@ -451,11 +470,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [currentAdmin, setCurrentAdmin] = useState<string | null>(null);
   const [currentRole, setCurrentRole] = useState<StaffRole | null>(null);
+  const [currentDivision, setCurrentDivision] = useState<string | null>(null);
   const [schemaPending, setSchemaPending] = useState(
     Boolean(initialFastCacheRef.current?.schemaPending),
   );
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
   const [moderatorActivities, setModeratorActivities] = useState<ModeratorActivity[]>([]);
+  const [committeeChangeRequests, setCommitteeChangeRequests] = useState<CommitteeChangeRequest[]>(
+    [],
+  );
   const [memberEditRequests, setMemberEditRequests] = useState<MemberEditRequest[]>([]);
   // Keep admin token in memory; persist member bearer token in localStorage so mobile/iframe reloads never kick members out
   const adminTokenRef = useRef<string | null>(null);
@@ -739,6 +762,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           nextRoleVal: StaffRole | null | undefined,
           hasAdminsVal: boolean,
           schemaPendingVal: boolean,
+          nextDivVal?: string | null,
         ) => {
           const hasAdm = Boolean(hasAdminsVal);
           const schPend = Boolean(schemaPendingVal);
@@ -753,10 +777,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               adminTokenRef.current = null;
             }
             currentAdminRef.current = nextAdmin;
+            const resolvedRole: StaffRole | null = nextAdmin
+              ? nextRoleVal === 'moderator'
+                ? 'moderator'
+                : 'admin'
+              : null;
             setCurrentAdmin(nextAdmin);
-            setCurrentRole(
-              nextAdmin ? (nextRoleVal === 'moderator' ? 'moderator' : 'admin') : null,
-            );
+            setCurrentRole(resolvedRole);
+            setCurrentDivision(resolvedRole === 'moderator' ? nextDivVal || null : null);
           }
         };
 
@@ -808,6 +836,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                   deltaBody.currentRole,
                   Boolean(deltaBody.hasAdmins),
                   Boolean(deltaBody.schemaPending),
+                  deltaBody.currentDivision ?? null,
                 );
                 if (deltaBody.syncHashes) {
                   syncHashesRef.current = deltaBody.syncHashes;
@@ -892,6 +921,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           body.currentRole,
           Boolean(body.hasAdmins),
           Boolean(body.schemaPending),
+          body.currentDivision ?? null,
         );
         if (body.syncHashes) {
           syncHashesRef.current = body.syncHashes;
@@ -1130,6 +1160,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             mediaRev?: string;
             currentAdmin?: string | null;
             currentRole?: StaffRole | null;
+            currentDivision?: string | null;
           } | null;
           remoteRev = typeof verBody?.rev === 'string' ? verBody.rev.trim() : '';
           remoteMediaRev = typeof verBody?.mediaRev === 'string' ? verBody.mediaRev.trim() : '';
@@ -1143,6 +1174,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
           verAdmin = verBody?.currentAdmin ?? null;
           verRole = verBody?.currentRole ?? null;
+          if (verAdmin !== undefined && !cancelled) {
+            setCurrentDivision(
+              verAdmin && verRole === 'moderator' ? verBody?.currentDivision || null : null,
+            );
+          }
         }
       } catch {
         remoteRev = '';
@@ -2360,6 +2396,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudSynced, flushViewsToServer],
   );
 
+  const refreshCommitteeChangeRequests = useCallback(async () => {
+    if (!currentAdmin || !isCloudSynced) {
+      setCommitteeChangeRequests([]);
+      return;
+    }
+    try {
+      const res = await fetch('/api/admin/committee-requests', {
+        headers: adminTokenRef.current
+          ? { Authorization: `Bearer ${adminTokenRef.current}` }
+          : undefined,
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const body = await res.json().catch(() => ({}));
+      setCommitteeChangeRequests(Array.isArray(body.requests) ? body.requests : []);
+    } catch {
+      // ignore transient error
+    }
+  }, [currentAdmin, isCloudSynced]);
+
+  const handlePendingCommitteeResponse = useCallback(
+    async (res: Response): Promise<boolean> => {
+      if (res.status !== 202) return false;
+      const body = await res.json().catch(() => ({}));
+      showToast(body.message || 'পরিবর্তনটি এডমিন অনুমোদনের জন্য পাঠানো হয়েছে', 'info');
+      void refreshCommitteeChangeRequests();
+      return true;
+    },
+    [showToast, refreshCommitteeChangeRequests],
+  );
+
   const addCommittee = useCallback(
     async (data: Omit<Committee, 'id' | 'assignments'>): Promise<boolean> => {
       if (isCloudSynced) {
@@ -2372,6 +2440,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'কমিটি যোগ করা যায়নি');
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
         return true;
       }
@@ -2381,7 +2450,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, handlePendingCommitteeResponse],
   );
 
   const deleteCommittee = useCallback(
@@ -2395,6 +2464,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'কমিটি মুছে ফেলা যায়নি');
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
         return true;
       }
@@ -2404,7 +2474,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, handlePendingCommitteeResponse],
   );
 
   const assignCommitteeMember = useCallback(
@@ -2435,6 +2505,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'সদস্য যুক্ত করা যায়নি');
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
         return true;
       }
@@ -2470,7 +2541,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, handlePendingCommitteeResponse],
   );
 
   const assignExternalCommitteeMember = useCallback(
@@ -2508,6 +2579,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'সদস্য যুক্ত করা যায়নি');
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
         return true;
       }
@@ -2539,7 +2611,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, handlePendingCommitteeResponse],
   );
 
   const bulkAssignCommitteeMembers = useCallback(
@@ -2565,6 +2637,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'সদস্যদের যুক্ত করতে ত্রুটি হয়েছে');
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
         return true;
       }
@@ -2589,7 +2662,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, handlePendingCommitteeResponse],
   );
 
   const saveCommitteeOrder = useCallback(
@@ -2615,13 +2688,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         return next;
       };
-      // Optimistically update UI ordering immediately
-      setState((prev) => ({
-        ...prev,
-        committees: prev.committees.map((c) =>
-          c.id === committeeId ? { ...c, assignments: reorderList(c.assignments) } : c,
-        ),
-      }));
+      // Optimistically update UI ordering immediately (only when user has direct commit permission)
+      const isDivMod = currentRole === 'moderator' && Boolean(currentDivision);
+      if (!isDivMod) {
+        setState((prev) => ({
+          ...prev,
+          committees: prev.committees.map((c) =>
+            c.id === committeeId ? { ...c, assignments: reorderList(c.assignments) } : c,
+          ),
+        }));
+      }
       if (isCloudSynced) {
         const res = await fetch(
           `/api/committees/${encodeURIComponent(committeeId)}/order`,
@@ -2636,11 +2712,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await refreshFromServer();
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
       }
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [
+      isCloudSynced,
+      authHeaders,
+      refreshFromServer,
+      reportAdminError,
+      handlePendingCommitteeResponse,
+      currentRole,
+      currentDivision,
+    ],
   );
 
   const bulkAssignExternalCommitteeMembers = useCallback(
@@ -2687,6 +2772,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               }
             } else {
               addedCount += 1;
+              if (res.status === 202 && i === items.length - 1) {
+                showToast('আবেদনগুলো এডমিন অনুমোদনের জন্য পাঠানো হয়েছে', 'info');
+              }
             }
           } catch {
             failedIndices.push(i);
@@ -2694,7 +2782,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           onProgress?.(i + 1, items.length);
         }
         if (addedCount > 0) {
-          await refreshFromServer();
+          await Promise.all([refreshFromServer(), refreshCommitteeChangeRequests()]);
         }
         return { addedCount, failedIndices };
       }
@@ -2725,7 +2813,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       onProgress?.(items.length, items.length);
       return { addedCount, failedIndices };
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, refreshCommitteeChangeRequests, reportAdminError, showToast],
   );
 
   const removeCommitteeMember = useCallback(
@@ -2739,6 +2827,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'সদস্যকে কমিটি থেকে সরানো যায়নি');
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
         return true;
       }
@@ -2752,7 +2841,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, handlePendingCommitteeResponse],
   );
 
   const bulkRemoveCommitteeMembers = useCallback(
@@ -2771,6 +2860,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           await reportAdminError(res, 'সদস্যদের সরাতে ত্রুটি হয়েছে');
           return false;
         }
+        if (await handlePendingCommitteeResponse(res)) return true;
         await refreshFromServer();
         return true;
       }
@@ -2785,7 +2875,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError],
+    [isCloudSynced, authHeaders, refreshFromServer, reportAdminError, handlePendingCommitteeResponse],
   );
 
   const permanentSaveCommittee = useCallback(
@@ -3338,8 +3428,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         adminTokenRef.current = body.token;
         const resolvedName = body.username || cleanUser;
         currentAdminRef.current = resolvedName;
+        const resolvedRole: StaffRole = body.role === 'moderator' ? 'moderator' : 'admin';
         setCurrentAdmin(resolvedName);
-        setCurrentRole(body.role === 'moderator' ? 'moderator' : 'admin');
+        setCurrentRole(resolvedRole);
+        setCurrentDivision(resolvedRole === 'moderator' ? body.division || null : null);
         setIsCheckingAuth(false);
         await refreshFromServer();
         return { ok: true };
@@ -3369,9 +3461,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     currentAdminRef.current = null;
     setCurrentAdmin(null);
     setCurrentRole(null);
+    setCurrentDivision(null);
     setIsCheckingAuth(false);
     setStaffAccounts([]);
     setModeratorActivities([]);
+    setCommitteeChangeRequests([]);
     setMemberEditRequests([]);
     if (isCloudSynced) {
       fetch('/api/admin/logout', { method: 'POST', credentials: 'include', cache: 'no-store' })
@@ -4189,7 +4283,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [currentAdmin, currentRole, isCloudSynced, state.admins]);
 
   const createAdminAccount = useCallback(
-    async (username: string, password: string, role: StaffRole = 'admin') => {
+    async (
+      username: string,
+      password: string,
+      role: StaffRole = 'admin',
+      division: string | null = null,
+    ) => {
       const cleanUser = username.trim();
       if (!cleanUser || !password) {
         return { ok: false, error: 'ইউজারনেম এবং পাসওয়ার্ড প্রয়োজন' };
@@ -4198,7 +4297,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch('/api/admin/accounts', {
           method: 'POST',
           headers: authHeaders(),
-          body: JSON.stringify({ username: cleanUser, password, role }),
+          body: JSON.stringify({
+            username: cleanUser,
+            password,
+            role,
+            ...(role === 'moderator' ? { division: division || null } : {}),
+          }),
         });
         const body = await res.json().catch(() => ({}));
         if (body.schemaPending) setSchemaPending(true);
@@ -4224,11 +4328,76 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
       setStaffAccounts((prev) => [
         ...prev,
-        { id: nextAdmin.id, username: nextAdmin.username, role, createdAt: nextAdmin.createdAt },
+        {
+          id: nextAdmin.id,
+          username: nextAdmin.username,
+          role,
+          division: role === 'moderator' ? division || null : null,
+          createdAt: nextAdmin.createdAt,
+        },
       ]);
       return { ok: true };
     },
     [isCloudSynced, authHeaders, state.admins, refreshStaffAccounts],
+  );
+
+  const updateStaffDivision = useCallback(
+    async (id: string, division: string | null) => {
+      if (isCloudSynced) {
+        const res = await fetch(`/api/admin/accounts/${encodeURIComponent(id)}/division`, {
+          method: 'PATCH',
+          headers: authHeaders(),
+          body: JSON.stringify({ division: division || null }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return { ok: false, error: body.error || 'বিভাগ আপডেট করা যায়নি' };
+        await refreshStaffAccounts();
+        return { ok: true };
+      }
+      setStaffAccounts((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, division: division || null } : a)),
+      );
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, refreshStaffAccounts],
+  );
+
+  const approveCommitteeChangeRequest = useCallback(
+    async (id: string, reviewNote?: string) => {
+      if (!isCloudSynced) return { ok: false, error: 'ক্লাউড ডাটাবেস সংযুক্ত নয়' };
+      const res = await fetch(
+        `/api/admin/committee-requests/${encodeURIComponent(id)}/approve`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ reviewNote: reviewNote || '' }),
+        },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, error: body.error || 'অনুমোদন করা যায়নি' };
+      await Promise.all([refreshFromServer(), refreshCommitteeChangeRequests()]);
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, refreshFromServer, refreshCommitteeChangeRequests],
+  );
+
+  const rejectCommitteeChangeRequest = useCallback(
+    async (id: string, reviewNote?: string) => {
+      if (!isCloudSynced) return { ok: false, error: 'ক্লাউড ডাটাবেস সংযুক্ত নয়' };
+      const res = await fetch(
+        `/api/admin/committee-requests/${encodeURIComponent(id)}/reject`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ reviewNote: reviewNote || '' }),
+        },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, error: body.error || 'বাতিল করা যায়নি' };
+      await refreshCommitteeChangeRequests();
+      return { ok: true };
+    },
+    [isCloudSynced, authHeaders, refreshCommitteeChangeRequests],
   );
 
   const deleteStaffAccount = useCallback(
@@ -4657,16 +4826,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [isCloudSynced, authHeaders]);
 
-  // Auto-load staff accounts, moderator activities (admin only) & member edit requests (admin + moderator)
+  // Auto-load staff accounts, moderator activities (admin only), committee requests (all staff) & member edit requests (non-divisional staff)
   useEffect(() => {
     if (currentAdmin) {
-      refreshMemberEditRequests();
+      refreshCommitteeChangeRequests();
+      const isDivMod = currentRole === 'moderator' && Boolean(currentDivision);
+      if (!isDivMod) {
+        refreshMemberEditRequests();
+      }
       if (currentRole === 'admin') {
         refreshStaffAccounts();
         refreshModeratorActivities();
       }
     }
-  }, [currentAdmin, currentRole, refreshStaffAccounts, refreshModeratorActivities, refreshMemberEditRequests]);
+  }, [
+    currentAdmin,
+    currentRole,
+    currentDivision,
+    refreshStaffAccounts,
+    refreshModeratorActivities,
+    refreshMemberEditRequests,
+    refreshCommitteeChangeRequests,
+  ]);
 
   const importBackupJson = useCallback(
     async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
@@ -4781,9 +4962,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       hasAdmins,
       currentAdmin,
       currentRole,
+      currentDivision,
       schemaPending,
       staffAccounts,
       moderatorActivities,
+      committeeChangeRequests,
       toasts,
       showToast,
       dismissToast,
@@ -4833,8 +5016,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       logoutAdmin,
       changeAdminPassword,
       createAdminAccount,
+      updateStaffDivision,
       deleteStaffAccount,
       refreshStaffAccounts,
+      refreshCommitteeChangeRequests,
+      approveCommitteeChangeRequest,
+      rejectCommitteeChangeRequest,
       refreshModeratorActivities,
       restoreModeratorActivity,
       memberEditRequests,
@@ -4887,9 +5074,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       hasAdmins,
       currentAdmin,
       currentRole,
+      currentDivision,
       schemaPending,
       staffAccounts,
       moderatorActivities,
+      committeeChangeRequests,
       toasts,
       showToast,
       dismissToast,
@@ -4939,8 +5128,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       logoutAdmin,
       changeAdminPassword,
       createAdminAccount,
+      updateStaffDivision,
       deleteStaffAccount,
       refreshStaffAccounts,
+      refreshCommitteeChangeRequests,
+      approveCommitteeChangeRequest,
+      rejectCommitteeChangeRequest,
       refreshModeratorActivities,
       restoreModeratorActivity,
       memberEditRequests,

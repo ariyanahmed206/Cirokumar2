@@ -73,6 +73,7 @@ import { BangladeshLocationPicker } from '../components/BangladeshLocationPicker
 import { ConfirmActionModal } from '../components/ConfirmActionModal';
 import { ASSETS } from '../data/seed';
 import { DEFAULT_CONSTITUTION_TEXT } from '../data/constitution';
+import { BD_DIVISIONS, parseMemberLocation } from '../data/bdLocations';
 
 interface AdminDashboardPageProps {
   navigate: (path: string) => void;
@@ -138,10 +139,12 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     isCloudSynced,
     currentAdmin,
     currentRole,
+    currentDivision,
     schemaPending,
     staffAccounts,
     moderatorActivities,
     memberEditRequests,
+    committeeChangeRequests,
     logoutAdmin,
     showToast,
     addMember,
@@ -169,9 +172,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     updateSettings,
     changeAdminPassword,
     createAdminAccount,
+    updateStaffDivision,
     deleteStaffAccount,
     refreshModeratorActivities,
     refreshMemberEditRequests,
+    refreshCommitteeChangeRequests,
     adminUpdateMemberCredentials,
     importBackupJson,
     resetAllData,
@@ -179,11 +184,29 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   } = useStore();
 
   const isSuperAdmin = currentRole !== 'moderator';
-  const visibleTabs = TABS.filter((item) => isSuperAdmin || !item.adminOnly);
+  const isDivisionalModerator = currentRole === 'moderator' && Boolean(currentDivision);
+  const visibleTabs = TABS.filter((item) => {
+    if (isDivisionalModerator) {
+      return item.id === 'committees' || item.id === 'live_chat';
+    }
+    return isSuperAdmin || !item.adminOnly;
+  });
   const activeUndoCount = moderatorActivities.filter(
     (a) => !a.restoredAt && new Date(a.expiresAt).getTime() > Date.now(),
   ).length;
   const pendingEditsCount = memberEditRequests.filter((r) => r.status === 'pending').length;
+  const pendingCommitteeRequestsCount = committeeChangeRequests.filter(
+    (r) => r.status === 'pending',
+  ).length;
+  const scopedCommitteesCount = useMemo(() => {
+    if (!isDivisionalModerator || !currentDivision) return state.committees.length;
+    return state.committees.filter((c) => {
+      if (c.id === 'com_mxdfuy4i_464a78d3') return false;
+      const byName = parseMemberLocation(c.name || '').division;
+      const byDesc = parseMemberLocation(c.description || '').division;
+      return byName === currentDivision || byDesc === currentDivision;
+    }).length;
+  }, [isDivisionalModerator, currentDivision, state.committees]);
 
   const [tab, setTab] = useState<AdminTab | null>(null);
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
@@ -341,6 +364,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<StaffRole>('moderator');
+  const [newAdminDivision, setNewAdminDivision] = useState('');
+  const [updatingDivId, setUpdatingDivId] = useState<string | null>(null);
 
   // Site settings state
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
@@ -383,10 +408,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   }, [tab]);
 
   useEffect(() => {
+    if (isDivisionalModerator && tab && tab !== 'committees' && tab !== 'live_chat') {
+      setTab(null);
+      return;
+    }
     if (!isSuperAdmin && tab && TABS.some((t) => t.id === tab && t.adminOnly)) {
       setTab(null);
     }
-  }, [isSuperAdmin, tab]);
+  }, [isSuperAdmin, isDivisionalModerator, tab]);
 
   useEffect(() => {
     if (tab === 'notifications' && currentAdmin) {
@@ -1061,16 +1090,20 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     e.preventDefault();
     setSavingSection('admin_create');
     try {
-      const res = await createAdminAccount(newAdminUser, newAdminPass, newAdminRole);
+      const assignedDiv = newAdminRole === 'moderator' ? newAdminDivision || null : null;
+      const res = await createAdminAccount(newAdminUser, newAdminPass, newAdminRole, assignedDiv);
       if (!res.ok) {
         showToast(res.error || 'ত্রুটি হয়েছে', 'error');
         return;
       }
       setNewAdminUser('');
       setNewAdminPass('');
+      setNewAdminDivision('');
       showToast(
         newAdminRole === 'moderator'
-          ? 'নতুন মডারেটর যোগ করা হয়েছে'
+          ? assignedDiv
+            ? `${assignedDiv} বিভাগীয় মডারেটর যোগ করা হয়েছে`
+            : 'নতুন মডারেটর যোগ করা হয়েছে'
           : 'নতুন এডমিন যোগ করা হয়েছে',
       );
     } finally {
@@ -1120,6 +1153,15 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   এডমিন ড্যাশবোর্ড
                 </h1>
               </>
+            ) : isDivisionalModerator ? (
+              <>
+                <p className="text-xs font-semibold text-blue-700">
+                  বিভাগীয় মডারেটর · {currentDivision} বিভাগ
+                </p>
+                <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  {currentAdmin}
+                </h1>
+              </>
             ) : (
               <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
                 {currentAdmin}
@@ -1142,6 +1184,15 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
         {isSuperAdmin && schemaPending && tab !== 'activities' ? (
           <SchemaMigrationNotice />
+        ) : null}
+
+        {isDivisionalModerator ? (
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs sm:text-sm text-blue-950 flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              আপনি <strong>{currentDivision}</strong> বিভাগের মডারেটর। আপনি শুধু আপনার বিভাগের কমিটিগুলো পরিচালনা এবং আপনার বিভাগের লগিন করা সদস্যদের লাইভ চ্যাটে রিপ্লাই দিতে পারবেন। কমিটিতে যেকোনো পরিবর্তন এডমিন অনুমোদনের পর কার্যকর হবে।
+            </p>
+          </div>
         ) : null}
 
         {tab === null ? (
@@ -1178,7 +1229,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   metaText =
                     chatUnreadCount > 0
                       ? `${toBnDigits(chatUnreadCount)} টি নতুন মেসেজ`
-                      : 'সাইট ও ফেসবুক ইনবক্স';
+                      : isDivisionalModerator
+                        ? `${currentDivision} বিভাগের সদস্য চ্যাট`
+                        : 'সাইট ও ফেসবুক ইনবক্স';
                   highlightMeta = chatUnreadCount > 0;
                   break;
                 case 'bulk_notice':
@@ -1197,7 +1250,11 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   metaText = `${toBnDigits((state.polls || []).length)} টি জরিপ`;
                   break;
                 case 'committees':
-                  metaText = `${toBnDigits(state.committees.length)} টি কমিটি`;
+                  metaText =
+                    pendingCommitteeRequestsCount > 0
+                      ? `${toBnDigits(pendingCommitteeRequestsCount)} টি অনুমোদনের অপেক্ষায়`
+                      : `${toBnDigits(scopedCommitteesCount)} টি কমিটি`;
+                  highlightMeta = pendingCommitteeRequestsCount > 0;
                   break;
                 case 'notifications':
                   metaText = `${toBnDigits(state.notifications.length + state.contactMessages.length)} টি বার্তা ও বিজ্ঞপ্তি`;
@@ -1232,6 +1289,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                       refreshModeratorActivities();
                     } else if (item.id === 'edits') {
                       refreshMemberEditRequests();
+                    } else if (item.id === 'committees') {
+                      refreshCommitteeChangeRequests();
                     }
                   }}
                   className="group flex flex-col justify-between gap-2.5 p-4 min-h-[100px] rounded-xl border border-slate-200 bg-white text-slate-900 text-left hover:border-blue-400 hover:bg-slate-50/70 transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 cursor-pointer"
@@ -1248,7 +1307,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                             ? toBnDigits(passwordResetPendingCount)
                             : item.id === 'live_chat'
                               ? toBnDigits(chatUnreadCount)
-                              : toBnDigits(activeUndoCount)}
+                              : item.id === 'committees'
+                                ? toBnDigits(pendingCommitteeRequestsCount)
+                                : toBnDigits(activeUndoCount)}
                       </span>
                     ) : null}
                   </div>
@@ -3489,7 +3550,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         নতুন এডমিন বা মডারেটর যোগ করুন
                       </h2>
                       <p className="text-xs text-slate-500">
-                        মডারেটর শুধুমাত্র সদস্য, নোটিশ, ইভেন্ট, কমিটি এবং বিজ্ঞপ্তি ও বার্তা পরিচালনা করতে পারবে।
+                        সাধারণ মডারেটর সদস্য, নোটিশ, ইভেন্ট ও কমিটি পরিচালনা করতে পারবে। বিভাগীয় মডারেটর শুধু তার বিভাগের কমিটি (এডমিন অনুমোদন সাপেক্ষে) এবং ওই বিভাগের লগিন করা সদস্যদের লাইভ চ্যাট পরিচালনা করতে পারবে।
                       </p>
                     </div>
                     <div>
@@ -3510,7 +3571,10 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setNewAdminRole('admin')}
+                          onClick={() => {
+                            setNewAdminRole('admin');
+                            setNewAdminDivision('');
+                          }}
                           className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                             newAdminRole === 'admin'
                               ? 'bg-slate-900 text-white border-slate-900'
@@ -3521,6 +3585,29 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         </button>
                       </div>
                     </div>
+                    {newAdminRole === 'moderator' ? (
+                      <div>
+                        <label
+                          htmlFor="new-admin-division"
+                          className="block text-xs font-medium text-slate-600 mb-1.5"
+                        >
+                          বিভাগীয় দায়িত্ব (ঐচ্ছিক)
+                        </label>
+                        <select
+                          id="new-admin-division"
+                          value={newAdminDivision}
+                          onChange={(e) => setNewAdminDivision(e.target.value)}
+                          className="w-full px-3 py-2 min-h-[42px] text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
+                        >
+                          <option value="">সাধারণ মডারেটর (সকল বিভাগ)</option>
+                          {BD_DIVISIONS.map((d) => (
+                            <option key={d.name} value={d.name}>
+                              বিভাগীয় মডারেটর — {d.name} বিভাগ
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : null}
                     <input
                       type="text"
                       required
@@ -3577,9 +3664,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         return (
                           <li
                             key={acc.id}
-                            className="py-3 flex items-center justify-between gap-4"
+                            className="py-3 flex flex-wrap items-center justify-between gap-3"
                           >
-                            <div className="space-y-0.5">
+                            <div className="space-y-0.5 min-w-0">
                               <p className="text-sm font-semibold text-slate-900">
                                 {acc.username}
                                 {isSelf ? (
@@ -3589,42 +3676,82 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                               <p className="text-xs text-slate-500 tabular-nums">
                                 <span
                                   className={`font-semibold ${
-                                    acc.role === 'admin' ? 'text-slate-900' : 'text-blue-700'
+                                    acc.role === 'admin'
+                                      ? 'text-slate-900'
+                                      : acc.division
+                                        ? 'text-emerald-700'
+                                        : 'text-blue-700'
                                   }`}
                                 >
-                                  {acc.role === 'admin' ? 'এডমিন' : 'মডারেটর'}
+                                  {acc.role === 'admin'
+                                    ? 'এডমিন'
+                                    : acc.division
+                                      ? `বিভাগীয় মডারেটর — ${acc.division}`
+                                      : 'সাধারণ মডারেটর'}
                                 </span>
                                 {' · '}যুক্ত: {formatBnDate(acc.createdAt)}
                               </p>
                             </div>
                             {!isSelf ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const accId = acc.id;
-                                  const accName = acc.username;
-                                  setPendingConfirm({
-                                    title: 'অ্যাকাউন্ট ডিলিট করুন',
-                                    message: `আপনি কি '${accName}' অ্যাকাউন্টটি ডিলিট করতে চান?`,
-                                    confirmLabel: 'হ্যাঁ, ডিলিট করুন',
-                                    tone: 'danger',
-                                    busyLabel: 'ডিলিট হচ্ছে...',
-                                    action: async () => {
-                                      const res = await deleteStaffAccount(accId);
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {acc.role === 'moderator' ? (
+                                  <select
+                                    aria-label={`${acc.username} এর বিভাগীয় দায়িত্ব`}
+                                    value={acc.division || ''}
+                                    disabled={updatingDivId === acc.id}
+                                    onChange={async (e) => {
+                                      const nextDiv = e.target.value || null;
+                                      setUpdatingDivId(acc.id);
+                                      const res = await updateStaffDivision(acc.id, nextDiv);
+                                      setUpdatingDivId(null);
                                       if (!res.ok) {
-                                        showToast(res.error || 'মুছে ফেলা যায়নি', 'error');
+                                        showToast(res.error || 'বিভাগ আপডেট করা যায়নি', 'error');
                                         return;
                                       }
-                                      showToast(`'${accName}' অ্যাকাউন্ট মুছে ফেলা হয়েছে`, 'info');
-                                    },
-                                  });
-                                }}
-                                aria-label={`${acc.username} মুছুন`}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>সরান</span>
-                              </button>
+                                      showToast(
+                                        nextDiv
+                                          ? `'${acc.username}' এখন ${nextDiv} বিভাগের মডারেটর`
+                                          : `'${acc.username}' এখন সাধারণ মডারেটর`,
+                                      );
+                                    }}
+                                    className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-blue-600 disabled:opacity-60"
+                                  >
+                                    <option value="">সাধারণ মডারেটর</option>
+                                    {BD_DIVISIONS.map((d) => (
+                                      <option key={d.name} value={d.name}>
+                                        {d.name} বিভাগ
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const accId = acc.id;
+                                    const accName = acc.username;
+                                    setPendingConfirm({
+                                      title: 'অ্যাকাউন্ট ডিলিট করুন',
+                                      message: `আপনি কি '${accName}' অ্যাকাউন্টটি ডিলিট করতে চান?`,
+                                      confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+                                      tone: 'danger',
+                                      busyLabel: 'ডিলিট হচ্ছে...',
+                                      action: async () => {
+                                        const res = await deleteStaffAccount(accId);
+                                        if (!res.ok) {
+                                          showToast(res.error || 'মুছে ফেলা যায়নি', 'error');
+                                          return;
+                                        }
+                                        showToast(`'${accName}' অ্যাকাউন্ট মুছে ফেলা হয়েছে`, 'info');
+                                      },
+                                    });
+                                  }}
+                                  aria-label={`${acc.username} মুছুন`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>সরান</span>
+                                </button>
+                              </div>
                             ) : null}
                           </li>
                         );

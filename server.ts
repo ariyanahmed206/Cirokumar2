@@ -18,6 +18,7 @@ import nodemailer from 'nodemailer';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { renderMemberCertificatePng } from './server/certificateRenderer.ts';
+import { BD_DIVISIONS, parseMemberLocation } from './src/data/bdLocations.ts';
 import {
   type BootstrapDeltaResponse,
   type CollectionDelta,
@@ -212,13 +213,57 @@ type StaffRole = 'admin' | 'moderator';
 interface StaffSession {
   username: string;
   role: StaffRole;
+  division?: string | null;
 }
 
 const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
 
-function signSessionToken(username: string, role: StaffRole = 'admin'): string {
+const CENTRAL_COMMITTEE_ID = 'com_mxdfuy4i_464a78d3';
+
+function normalizeDivisionName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .trim()
+    .replace(/\s*বিভাগ\s*$/u, '')
+    .replace(/\s*division\s*$/i, '')
+    .trim();
+  if (!cleaned) return null;
+  const exact = BD_DIVISIONS.find((d) => d.name === cleaned);
+  if (exact) return exact.name;
+  const parsed = parseMemberLocation(cleaned);
+  return parsed.division || null;
+}
+
+function detectDivisionFromMemberArea(area: unknown): string | null {
+  if (typeof area !== 'string' || !area.trim()) return null;
+  return parseMemberLocation(area.trim()).division || null;
+}
+
+function detectDivisionFromCommittee(com: {
+  id?: string;
+  name?: string | null;
+  description?: string | null;
+}): string | null {
+  if (com.id && com.id === CENTRAL_COMMITTEE_ID) return null;
+  const fromName = com.name ? parseMemberLocation(String(com.name)).division : undefined;
+  if (fromName) return fromName;
+  const fromDesc = com.description ? parseMemberLocation(String(com.description)).division : undefined;
+  return fromDesc || null;
+}
+
+function signSessionToken(
+  username: string,
+  role: StaffRole = 'admin',
+  division?: string | null,
+): string {
+  const normDiv = role === 'moderator' ? normalizeDivisionName(division) : null;
   const payload = Buffer.from(
-    JSON.stringify({ sub: username, role, exp: Date.now() + SESSION_TTL_MS }),
+    JSON.stringify({
+      sub: username,
+      role,
+      ...(normDiv ? { div: normDiv } : {}),
+      exp: Date.now() + SESSION_TTL_MS,
+    }),
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
@@ -239,11 +284,13 @@ function verifySessionTokenWithExp(
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       sub?: string;
       role?: string;
+      div?: string;
       exp?: number;
     };
     if (!parsed.sub || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
     const role: StaffRole = parsed.role === 'moderator' ? 'moderator' : 'admin';
-    return { session: { username: parsed.sub, role }, exp: parsed.exp };
+    const division = role === 'moderator' ? normalizeDivisionName(parsed.div) : null;
+    return { session: { username: parsed.sub, role, division }, exp: parsed.exp };
   } catch {
     return null;
   }
@@ -332,7 +379,18 @@ function isSameOriginAllowed(req: Request): boolean {
   }
 }
 
-const staffRoleCache = new Map<string, { username: string; role: StaffRole; exp: number }>();
+const staffRoleCache = new Map<
+  string,
+  { username: string; role: StaffRole; division: string | null; exp: number }
+>();
+
+function clearStaffRoleCache(username?: string) {
+  if (username) {
+    staffRoleCache.delete(username.toLowerCase());
+  } else {
+    staffRoleCache.clear();
+  }
+}
 
 async function resolveStaffSessionWithMeta(
   req: Request,
@@ -352,7 +410,11 @@ async function resolveStaffSessionWithMeta(
   const cachedRole = staffRoleCache.get(cacheKey);
   if (cachedRole && cachedRole.exp > Date.now()) {
     return {
-      session: { username: cachedRole.username, role: cachedRole.role },
+      session: {
+        username: cachedRole.username,
+        role: cachedRole.role,
+        division: cachedRole.division,
+      },
       viaCookie: extracted.viaCookie,
       exp: extracted.exp,
     };
@@ -371,13 +433,19 @@ async function resolveStaffSessionWithMeta(
   if (matched) {
     const role: StaffRole = matched.role === 'moderator' ? 'moderator' : 'admin';
     const resolvedUsername = String(matched.username);
+    let division: string | null = null;
+    if (role === 'moderator') {
+      const extras = await loadSiteExtras();
+      division = normalizeDivisionName(extras.staffDivisions?.[resolvedUsername.toLowerCase()]);
+    }
     staffRoleCache.set(cacheKey, {
       username: resolvedUsername,
       role,
+      division,
       exp: Date.now() + 30_000,
     });
     return {
-      session: { username: resolvedUsername, role },
+      session: { username: resolvedUsername, role, division },
       viaCookie: extracted.viaCookie,
       exp: extracted.exp,
     };
@@ -582,14 +650,32 @@ async function requireMember(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+function isDivisionalAllowedPath(req: Request): boolean {
+  const rawPath = (req.originalUrl || req.url || req.path || '').split('?')[0];
+  return (
+    rawPath.startsWith('/api/committees') ||
+    rawPath === '/api/admin/committee-requests' ||
+    rawPath.startsWith('/api/admin/chat/threads') ||
+    rawPath === '/api/admin/password' ||
+    rawPath === '/api/admin/warm-thumb-bundle'
+  );
+}
+
 async function requireStaff(req: Request, res: Response, next: NextFunction) {
   const session = await resolveStaffSession(req);
   if (!session) {
     res.status(401).json({ error: 'অনুমতি নেই। অনুগ্রহ করে লগইন করুন।' });
     return;
   }
+  if (session.role === 'moderator' && session.division && !isDivisionalAllowedPath(req)) {
+    res.status(403).json({
+      error: 'বিভাগীয় মডারেটর শুধুমাত্র নিজ বিভাগের কমিটি ব্যবস্থাপনা ও লাইভ চ্যাট পরিচালনা করতে পারবেন।',
+    });
+    return;
+  }
   res.locals.adminUser = session.username;
   res.locals.adminRole = session.role;
+  res.locals.adminDivision = session.division || null;
   next();
 }
 
@@ -605,6 +691,7 @@ async function requireSuperAdmin(req: Request, res: Response, next: NextFunction
   }
   res.locals.adminUser = session.username;
   res.locals.adminRole = session.role;
+  res.locals.adminDivision = null;
   next();
 }
 
@@ -2289,6 +2376,8 @@ interface StoredSiteExtras {
   liveChatThreadMeta?: Record<string, LiveChatThreadMeta>;
   memberDmThreadStates?: Record<string, StoredDmThreadState>;
   memberReferrals?: Record<string, StoredMemberReferral>;
+  // Maps lowercase moderator username -> canonical BD division name (empty/absent = general moderator)
+  staffDivisions?: Record<string, string>;
   referralBackfillNazmulCks101Done?: boolean;
   referralCapNazmul579Done?: boolean;
   noisySignupNotifsCleanedDone?: boolean;
@@ -2594,6 +2683,7 @@ type BootstrapPayloadBody = {
   mediaRev?: string;
   currentAdmin: string | null;
   currentRole: 'admin' | 'moderator' | null;
+  currentDivision?: string | null;
   syncHashes: {
     settings: string;
     payments: string;
@@ -2981,6 +3071,7 @@ async function fetchFreshBootstrapPayload(options: {
       mediaRev: currentMediaRev,
       currentAdmin: staffSession?.username || null,
       currentRole: staffSession?.role || null,
+      currentDivision: staffSession?.division || null,
       syncHashes: {
         settings: hashSettings(mappedSettings),
         payments: hashPayments(mappedPayments),
@@ -3457,6 +3548,7 @@ app.post('/api/bootstrap-delta', async (req, res) => {
       mediaRev: currentMediaRev,
       currentAdmin: payload.currentAdmin,
       currentRole: payload.currentRole,
+      currentDivision: payload.currentDivision || null,
     };
     sendCompressedJson(
       req,
@@ -3479,6 +3571,7 @@ app.post('/api/bootstrap-delta', async (req, res) => {
     mediaRev: currentMediaRev,
     currentAdmin: payload.currentAdmin,
     currentRole: payload.currentRole,
+    currentDivision: payload.currentDivision || null,
     syncHashes: payload.syncHashes,
     deltas,
   };
@@ -3524,6 +3617,7 @@ app.get('/api/sync-version', async (req, res) => {
       ts: Date.now(),
       currentAdmin: null,
       currentRole: null,
+      currentDivision: null,
     });
     return;
   }
@@ -3536,6 +3630,7 @@ app.get('/api/sync-version', async (req, res) => {
     ts: Date.now(),
     currentAdmin: staffSession?.username || null,
     currentRole: staffSession?.role || null,
+    currentDivision: staffSession?.division || null,
   });
 });
 
@@ -6047,22 +6142,190 @@ app.delete('/api/news/:id', requireSupabase, requireStaff, async (req, res) => {
   res.json({ ok: true });
 });
 
-// Committees (Staff: Admin + Moderator)
+// --- Committee Change Request Helpers (Divisional Moderator -> Admin Approval Queue) ---
+const COMMITTEE_REQ_ENTITY_TYPE = 'committee_change_request';
+
+type CommitteeChangeAction =
+  | 'add_member'
+  | 'add_external_member'
+  | 'update_member'
+  | 'bulk_add'
+  | 'remove_member'
+  | 'bulk_remove'
+  | 'reorder'
+  | 'create_committee'
+  | 'delete_committee';
+
+interface StoredCommitteeChangeRequest {
+  id: string;
+  committeeId: string;
+  committeeName: string;
+  division: string;
+  action: CommitteeChangeAction;
+  requestedBy: string;
+  summary: string;
+  status: 'pending' | 'approved' | 'rejected';
+  payload: Record<string, any>;
+  createdAt: string;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  reviewNote?: string | null;
+}
+
+function getDivisionalModScope(res: Response): string | null {
+  const role = res.locals.adminRole as StaffRole | undefined;
+  const div = res.locals.adminDivision as string | null | undefined;
+  return role === 'moderator' && div ? div : null;
+}
+
+function mapCommitteeReqRow(r: Record<string, any>): StoredCommitteeChangeRequest | null {
+  const data = r.after_data;
+  if (!data || typeof data !== 'object') return null;
+  return {
+    id: String(r.id),
+    committeeId: String(data.committeeId || r.entity_id || ''),
+    committeeName: String(data.committeeName || ''),
+    division: String(data.division || ''),
+    action: (data.action || 'add_member') as CommitteeChangeAction,
+    requestedBy: String(data.requestedBy || r.actor_username || ''),
+    summary: String(r.summary || data.summary || ''),
+    status:
+      data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending',
+    payload: data.payload && typeof data.payload === 'object' ? data.payload : {},
+    createdAt: String(data.createdAt || r.created_at || new Date().toISOString()),
+    reviewedAt: data.reviewedAt || r.restored_at || null,
+    reviewedBy: data.reviewedBy || r.restored_by || null,
+    reviewNote: data.reviewNote || null,
+  };
+}
+
+async function createCommitteeChangeRequest(input: {
+  committeeId: string;
+  committeeName: string;
+  division: string;
+  action: CommitteeChangeAction;
+  requestedBy: string;
+  summary: string;
+  payload: Record<string, any>;
+}): Promise<StoredCommitteeChangeRequest | null> {
+  if (!supabase) return null;
+  const id = makeId('creq');
+  const nowIso = new Date().toISOString();
+  const record: StoredCommitteeChangeRequest = {
+    id,
+    committeeId: input.committeeId,
+    committeeName: input.committeeName,
+    division: input.division,
+    action: input.action,
+    requestedBy: input.requestedBy,
+    summary: input.summary,
+    status: 'pending',
+    payload: input.payload,
+    createdAt: nowIso,
+    reviewedAt: null,
+    reviewedBy: null,
+    reviewNote: null,
+  };
+  const { error } = await supabase.from('moderator_activities').insert({
+    id,
+    actor_username: input.requestedBy,
+    action: 'update',
+    entity_type: COMMITTEE_REQ_ENTITY_TYPE,
+    entity_id: input.committeeId,
+    summary: input.summary,
+    after_data: record,
+    created_at: nowIso,
+    expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 180).toISOString(),
+  });
+  if (error) return null;
+  invalidateBootstrapCache({ mediaChanged: false });
+  return record;
+}
+
+async function listCommitteeChangeRequests(
+  divisionFilter?: string | null,
+): Promise<StoredCommitteeChangeRequest[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('moderator_activities')
+    .select('*')
+    .eq('entity_type', COMMITTEE_REQ_ENTITY_TYPE)
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (error || !data) return [];
+  const mapped = data
+    .map((r: any) => mapCommitteeReqRow(r))
+    .filter((x): x is StoredCommitteeChangeRequest => Boolean(x));
+  if (divisionFilter) {
+    return mapped.filter((r) => r.division === divisionFilter);
+  }
+  return mapped;
+}
+
+async function updateCommitteeChangeRequestRecord(
+  reqItem: StoredCommitteeChangeRequest,
+): Promise<boolean> {
+  if (!supabase) return false;
+  const { error } = await supabase
+    .from('moderator_activities')
+    .update({
+      after_data: reqItem,
+      restored_at: reqItem.reviewedAt || null,
+      restored_by: reqItem.reviewedBy || null,
+    })
+    .eq('id', reqItem.id);
+  return !error;
+}
+
+// Committees (Admin + General Moderator = direct; Divisional Moderator = division-scoped + Admin Approval Queue)
 app.post('/api/committees', requireSupabase, requireStaff, async (req, res) => {
   const b = req.body || {};
   const name = cleanText(b.name, 160);
+  const description = cleanText(b.description, 1200);
+  const term = cleanText(b.term, 60) || null;
   if (!name) {
     res.status(400).json({ error: 'কমিটির নাম আবশ্যক' });
     return;
   }
+
+  const divScope = getDivisionalModScope(res);
+  if (divScope) {
+    const detected = detectDivisionFromCommittee({ name, description });
+    if (detected !== divScope) {
+      res.status(403).json({
+        error: `আপনি শুধুমাত্র '${divScope}' বিভাগের কমিটি তৈরি করতে পারবেন। কমিটির নামে বিভাগের/জেলার নাম উল্লেখ করুন।`,
+      });
+      return;
+    }
+    const createdReq = await createCommitteeChangeRequest({
+      committeeId: makeId('com'),
+      committeeName: name,
+      division: divScope,
+      action: 'create_committee',
+      requestedBy: String(res.locals.adminUser || ''),
+      summary: `নতুন কমিটি '${name}' তৈরির আবেদন করেছেন`,
+      payload: { name, description, term },
+    });
+    if (!createdReq) {
+      res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+      return;
+    }
+    res.status(202).json({
+      pendingApproval: true,
+      request: createdReq,
+      message: 'নতুন কমিটি তৈরির আবেদন এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+    });
+    return;
+  }
+
   const id = makeId('com');
   const { data, error } = await supabase!
     .from('committees')
     .insert({
       id,
       name,
-      description: cleanText(b.description, 1200),
-      term: cleanText(b.term, 60) || null,
+      description,
+      term,
       assignments: [],
     })
     .select()
@@ -6100,6 +6363,38 @@ app.delete('/api/committees/:id', requireSupabase, requireStaff, async (req, res
     .eq('id', id)
     .maybeSingle();
 
+  const divScope = getDivisionalModScope(res);
+  if (divScope) {
+    if (!beforeRow) {
+      res.status(404).json({ error: 'কমিটি পাওয়া যায়নি' });
+      return;
+    }
+    const comDiv = detectDivisionFromCommittee(beforeRow);
+    if (comDiv !== divScope) {
+      res.status(403).json({ error: `আপনি শুধুমাত্র '${divScope}' বিভাগের কমিটি পরিচালনা করতে পারবেন।` });
+      return;
+    }
+    const createdReq = await createCommitteeChangeRequest({
+      committeeId: id,
+      committeeName: String(beforeRow.name || ''),
+      division: divScope,
+      action: 'delete_committee',
+      requestedBy: String(res.locals.adminUser || ''),
+      summary: `কমিটি '${beforeRow.name}' মুছে ফেলার আবেদন করেছেন`,
+      payload: { committeeId: id, committeeName: String(beforeRow.name || '') },
+    });
+    if (!createdReq) {
+      res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+      return;
+    }
+    res.status(202).json({
+      pendingApproval: true,
+      request: createdReq,
+      message: 'কমিটি মুছে ফেলার আবেদন এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+    });
+    return;
+  }
+
   const { error } = await supabase!.from('committees').delete().eq('id', id);
   if (error) {
     res.status(500).json({ error: 'কমিটি মুছে ফেলা যায়নি' });
@@ -6121,6 +6416,10 @@ app.delete('/api/committees/:id', requireSupabase, requireStaff, async (req, res
 // Permanent snapshot save: copies every committee member's name, role, and photo directly into the committee
 // so deleting a member from biodata NEVER removes their name, designation, or photo from the committee.
 app.post('/api/committees/:id/permanent-save', requireSupabase, requireStaff, async (req, res) => {
+  if (getDivisionalModScope(res)) {
+    res.status(403).json({ error: 'পার্মানেন্ট সেভ শুধুমাত্র এডমিন করতে পারবেন।' });
+    return;
+  }
   const committeeId = cleanText(req.params.id, 80);
   const { data: com, error: getErr } = await supabase!
     .from('committees')
@@ -6236,7 +6535,7 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
 
   const { data: com, error: getErr } = await supabase!
     .from('committees')
-    .select('name, assignments')
+    .select('id, name, description, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (getErr || !com) {
@@ -6244,7 +6543,123 @@ app.post('/api/committees/:id/members', requireSupabase, requireStaff, async (re
     return;
   }
 
+  const divScope = getDivisionalModScope(res);
+  if (divScope) {
+    const comDiv = detectDivisionFromCommittee(com);
+    if (comDiv !== divScope) {
+      res.status(403).json({
+        error: `আপনি শুধুমাত্র '${divScope}' বিভাগের কমিটি পরিচালনা করতে পারবেন।`,
+      });
+      return;
+    }
+  }
+
   const current = Array.isArray(com.assignments) ? com.assignments : [];
+
+  if (divScope) {
+    const existsIdx = requestedMemberId
+      ? current.findIndex((a: any) => a?.memberId === requestedMemberId)
+      : -1;
+    const existingEntry = existsIdx >= 0 ? current[existsIdx] : null;
+    const removePhoto = Boolean(req.body?.removePhoto);
+    const hasPhotoField = Object.prototype.hasOwnProperty.call(req.body || {}, 'photoUrl');
+    let safePhoto: string | null = null;
+    if (!removePhoto && hasPhotoField && req.body?.photoUrl) {
+      safePhoto = await normalizeUploadedImageForStorage(
+        resolveIncomingSingleImage(req.body?.photoUrl, existingEntry?.photoUrl),
+        { maxDim: 1200, quality: 84, maxBytes: 350_000 },
+      );
+      if (!safePhoto) {
+        res.status(400).json({ error: 'অবৈধ ছবি ফরম্যাট — অনুগ্রহ করে বৈধ ছবি আপলোড করুন' });
+        return;
+      }
+    }
+
+    if (isExternal) {
+      const extName = cleanText(req.body?.name, 160);
+      if (!extName) {
+        res.status(400).json({ error: 'সদস্যের নাম আবশ্যক' });
+        return;
+      }
+      const memberId = requestedMemberId || makeId('ext');
+      const createdReq = await createCommitteeChangeRequest({
+        committeeId,
+        committeeName: String(com.name || ''),
+        division: divScope,
+        action: existsIdx >= 0 ? 'update_member' : 'add_external_member',
+        requestedBy: String(res.locals.adminUser || ''),
+        summary:
+          existsIdx >= 0
+            ? `'${com.name}' কমিটিতে '${extName}' (${role})-এর তথ্য পরিবর্তনের আবেদন`
+            : `'${com.name}' কমিটিতে '${extName}' (${role})-কে যুক্ত করার আবেদন`,
+        payload: {
+          memberId,
+          role,
+          isExternal: true,
+          name: extName,
+          ...(hasPhotoField ? { photoUrl: safePhoto } : {}),
+          removePhoto,
+        },
+      });
+      if (!createdReq) {
+        res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+        return;
+      }
+      res.status(202).json({
+        pendingApproval: true,
+        request: createdReq,
+        assignments: mapCommitteeAssignmentsForClient(committeeId, current),
+        message: 'পরিবর্তনটি এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+      });
+      return;
+    }
+
+    if (!requestedMemberId) {
+      res.status(400).json({ error: 'সদস্য নির্বাচন করুন' });
+      return;
+    }
+    const { data: memRow } = await supabase!
+      .from('members')
+      .select('id, name, member_no')
+      .eq('id', requestedMemberId)
+      .maybeSingle();
+    const displayName =
+      cleanText(req.body?.name, 160) || String(memRow?.name || existingEntry?.name || 'সদস্য');
+    const displayNo = memRow?.member_no ? ` (${memRow.member_no})` : '';
+    const hasNameField = Object.prototype.hasOwnProperty.call(req.body || {}, 'name');
+    const createdReq = await createCommitteeChangeRequest({
+      committeeId,
+      committeeName: String(com.name || ''),
+      division: divScope,
+      action: existsIdx >= 0 ? 'update_member' : 'add_member',
+      requestedBy: String(res.locals.adminUser || ''),
+      summary:
+        existsIdx >= 0
+          ? `'${com.name}' কমিটিতে '${displayName}'${displayNo}-এর পদ/তথ্য (${role}) পরিবর্তনের আবেদন`
+          : `'${com.name}' কমিটিতে '${displayName}'${displayNo} (${role})-কে যুক্ত করার আবেদন`,
+      payload: {
+        memberId: requestedMemberId,
+        role,
+        isExternal: false,
+        memberName: displayName,
+        memberNo: memRow?.member_no || undefined,
+        ...(hasNameField ? { name: cleanText(req.body?.name, 160) } : {}),
+        ...(hasPhotoField ? { photoUrl: safePhoto } : {}),
+        removePhoto,
+      },
+    });
+    if (!createdReq) {
+      res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+      return;
+    }
+    res.status(202).json({
+      pendingApproval: true,
+      request: createdReq,
+      assignments: mapCommitteeAssignmentsForClient(committeeId, current),
+      message: 'পরিবর্তনটি এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+    });
+    return;
+  }
 
   if (isExternal) {
     const extName = cleanText(req.body?.name, 160);
@@ -6421,7 +6836,7 @@ app.post('/api/committees/:id/members/bulk', requireSupabase, requireStaff, asyn
   }
   const { data: com, error: getErr } = await supabase!
     .from('committees')
-    .select('name, assignments')
+    .select('id, name, description, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (getErr || !com) {
@@ -6429,6 +6844,48 @@ app.post('/api/committees/:id/members/bulk', requireSupabase, requireStaff, asyn
     return;
   }
   const beforeAssignments = Array.isArray(com.assignments) ? [...com.assignments] : [];
+  const divScope = getDivisionalModScope(res);
+  if (divScope) {
+    if (detectDivisionFromCommittee(com) !== divScope) {
+      res.status(403).json({
+        error: `আপনি শুধুমাত্র '${divScope}' বিভাগের কমিটি পরিচালনা করতে পারবেন।`,
+      });
+      return;
+    }
+    const { data: mRows } = await supabase!
+      .from('members')
+      .select('id, name, member_no')
+      .in('id', items.map((i: { memberId: string }) => i.memberId).slice(0, 200));
+    const mNameById = new Map<string, string>();
+    for (const m of mRows || []) {
+      mNameById.set(String(m.id), `${m.name || ''}${m.member_no ? ` (${m.member_no})` : ''}`);
+    }
+    const createdReq = await createCommitteeChangeRequest({
+      committeeId,
+      committeeName: String(com.name || ''),
+      division: divScope,
+      action: 'bulk_add',
+      requestedBy: String(res.locals.adminUser || ''),
+      summary: `'${com.name}' কমিটিতে একসাথে ${items.length} জন সদস্য যুক্ত/আপডেটের আবেদন`,
+      payload: {
+        items: items.map((it: { memberId: string; role: string }) => ({
+          ...it,
+          memberName: mNameById.get(it.memberId) || it.memberId,
+        })),
+      },
+    });
+    if (!createdReq) {
+      res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+      return;
+    }
+    res.status(202).json({
+      pendingApproval: true,
+      request: createdReq,
+      assignments: mapCommitteeAssignmentsForClient(committeeId, beforeAssignments),
+      message: 'সদস্য যুক্ত করার আবেদন এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+    });
+    return;
+  }
   const current = [...beforeAssignments];
   const indexById = new Map<string, number>();
   current.forEach((a: any, idx: number) => {
@@ -6468,7 +6925,7 @@ app.post('/api/committees/:id/members/bulk', requireSupabase, requireStaff, asyn
 app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireStaff, async (req, res) => {
   const committeeId = cleanText(req.params.id, 80);
   const rawIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
-  const removeSet = new Set(
+  const removeSet = new Set<string>(
     rawIds.slice(0, 500).map((id: any) => cleanText(id, 80)).filter(Boolean),
   );
   if (removeSet.size === 0) {
@@ -6477,7 +6934,7 @@ app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireStaf
   }
   const { data: com, error: getErr } = await supabase!
     .from('committees')
-    .select('name, assignments')
+    .select('id, name, description, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (getErr || !com) {
@@ -6485,6 +6942,51 @@ app.post('/api/committees/:id/members/bulk-remove', requireSupabase, requireStaf
     return;
   }
   const beforeAssignments = Array.isArray(com.assignments) ? com.assignments : [];
+  const divScope = getDivisionalModScope(res);
+  if (divScope) {
+    if (detectDivisionFromCommittee(com) !== divScope) {
+      res.status(403).json({
+        error: `আপনি শুধুমাত্র '${divScope}' বিভাগের কমিটি পরিচালনা করতে পারবেন।`,
+      });
+      return;
+    }
+    const targetIds = Array.from(removeSet);
+    const { data: mRows } = await supabase!
+      .from('members')
+      .select('id, name, member_no')
+      .in('id', targetIds.slice(0, 200));
+    const mNameById = new Map<string, string>();
+    for (const m of mRows || []) {
+      mNameById.set(String(m.id), `${m.name || ''}${m.member_no ? ` (${m.member_no})` : ''}`);
+    }
+    const namesPreview = targetIds.map((mid) => {
+      const assign = beforeAssignments.find((a: any) => a?.memberId === mid);
+      return mNameById.get(mid) || assign?.name || mid;
+    });
+    const createdReq = await createCommitteeChangeRequest({
+      committeeId,
+      committeeName: String(com.name || ''),
+      division: divScope,
+      action: 'bulk_remove',
+      requestedBy: String(res.locals.adminUser || ''),
+      summary: `'${com.name}' কমিটি থেকে একসাথে ${targetIds.length} জন সদস্য সরানোর আবেদন`,
+      payload: {
+        memberIds: targetIds,
+        memberNames: namesPreview,
+      },
+    });
+    if (!createdReq) {
+      res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+      return;
+    }
+    res.status(202).json({
+      pendingApproval: true,
+      request: createdReq,
+      assignments: mapCommitteeAssignmentsForClient(committeeId, beforeAssignments),
+      message: 'সদস্য সরানোর আবেদন এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+    });
+    return;
+  }
   const next = beforeAssignments.filter((a: any) => !removeSet.has(a?.memberId));
   const { error } = await supabase!
     .from('committees')
@@ -6519,7 +7021,7 @@ app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireStaf
   const memberId = cleanText(req.params.memberId, 80);
   const { data: com } = await supabase!
     .from('committees')
-    .select('name, assignments')
+    .select('id, name, description, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (!com) {
@@ -6527,6 +7029,48 @@ app.delete('/api/committees/:id/members/:memberId', requireSupabase, requireStaf
     return;
   }
   const beforeAssignments = Array.isArray(com.assignments) ? com.assignments : [];
+  const divScope = getDivisionalModScope(res);
+  if (divScope) {
+    if (detectDivisionFromCommittee(com) !== divScope) {
+      res.status(403).json({
+        error: `আপনি শুধুমাত্র '${divScope}' বিভাগের কমিটি পরিচালনা করতে পারবেন।`,
+      });
+      return;
+    }
+    const existingEntry = beforeAssignments.find((a: any) => a?.memberId === memberId);
+    const { data: memRow } = await supabase!
+      .from('members')
+      .select('id, name, member_no')
+      .eq('id', memberId)
+      .maybeSingle();
+    const displayName =
+      String(existingEntry?.name || memRow?.name || memberId) +
+      (memRow?.member_no ? ` (${memRow.member_no})` : '');
+    const createdReq = await createCommitteeChangeRequest({
+      committeeId,
+      committeeName: String(com.name || ''),
+      division: divScope,
+      action: 'remove_member',
+      requestedBy: String(res.locals.adminUser || ''),
+      summary: `'${com.name}' কমিটি থেকে '${displayName}' (${existingEntry?.role || 'সদস্য'})-কে সরানোর আবেদন`,
+      payload: {
+        memberId,
+        memberName: displayName,
+        role: existingEntry?.role || 'সদস্য',
+      },
+    });
+    if (!createdReq) {
+      res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+      return;
+    }
+    res.status(202).json({
+      pendingApproval: true,
+      request: createdReq,
+      assignments: mapCommitteeAssignmentsForClient(committeeId, beforeAssignments),
+      message: 'সদস্য সরানোর আবেদন এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+    });
+    return;
+  }
   const next = beforeAssignments.filter((a: any) => a.memberId !== memberId);
   const { error } = await supabase!
     .from('committees')
@@ -6567,7 +7111,7 @@ app.put('/api/committees/:id/order', requireSupabase, requireStaff, async (req, 
 
   const { data: com, error: getErr } = await supabase!
     .from('committees')
-    .select('name, assignments')
+    .select('id, name, description, assignments')
     .eq('id', committeeId)
     .maybeSingle();
   if (getErr || !com) {
@@ -6576,6 +7120,35 @@ app.put('/api/committees/:id/order', requireSupabase, requireStaff, async (req, 
   }
 
   const beforeAssignments = Array.isArray(com.assignments) ? com.assignments : [];
+  const divScope = getDivisionalModScope(res);
+  if (divScope) {
+    if (detectDivisionFromCommittee(com) !== divScope) {
+      res.status(403).json({
+        error: `আপনি শুধুমাত্র '${divScope}' বিভাগের কমিটি পরিচালনা করতে পারবেন।`,
+      });
+      return;
+    }
+    const createdReq = await createCommitteeChangeRequest({
+      committeeId,
+      committeeName: String(com.name || ''),
+      division: divScope,
+      action: 'reorder',
+      requestedBy: String(res.locals.adminUser || ''),
+      summary: `'${com.name}' কমিটির সিরিয়াল পরিবর্তনের আবেদন`,
+      payload: { memberIds: orderedIds },
+    });
+    if (!createdReq) {
+      res.status(500).json({ error: 'অনুমোদনের আবেদন জমা দেওয়া যায়নি' });
+      return;
+    }
+    res.status(202).json({
+      pendingApproval: true,
+      request: createdReq,
+      assignments: mapCommitteeAssignmentsForClient(committeeId, beforeAssignments),
+      message: 'সিরিয়াল পরিবর্তনের আবেদন এডমিন অনুমোদনের জন্য পাঠানো হয়েছে',
+    });
+    return;
+  }
   const byMemberId = new Map<string, any>();
   for (const a of beforeAssignments) {
     if (a?.memberId) byMemberId.set(String(a.memberId), a);
@@ -6611,6 +7184,237 @@ app.put('/api/committees/:id/order', requireSupabase, requireStaff, async (req, 
   invalidateBootstrapCache({ mediaChanged: false });
   res.json({ assignments: clientNext });
 });
+
+// Committee Change Request Approval Queue APIs
+app.get('/api/admin/committee-requests', requireSupabase, requireStaff, async (_req, res) => {
+  const divScope = getDivisionalModScope(res);
+  const requests = await listCommitteeChangeRequests(divScope);
+  const pendingCount = requests.filter((r) => r.status === 'pending').length;
+  res.json({ requests, pendingCount });
+});
+
+app.post(
+  '/api/admin/committee-requests/:id/approve',
+  requireSupabase,
+  requireSuperAdmin,
+  async (req, res) => {
+    const reqId = cleanText(req.params.id, 80);
+    const reviewNote = cleanText(req.body?.reviewNote, 400);
+    const adminUser = String(res.locals.adminUser || 'admin');
+
+    const { data: row } = await supabase!
+      .from('moderator_activities')
+      .select('*')
+      .eq('id', reqId)
+      .eq('entity_type', COMMITTEE_REQ_ENTITY_TYPE)
+      .maybeSingle();
+    const changeReq = row ? mapCommitteeReqRow(row) : null;
+    if (!changeReq) {
+      res.status(404).json({ error: 'অনুমোদনের আবেদন পাওয়া যায়নি' });
+      return;
+    }
+    if (changeReq.status !== 'pending') {
+      res.status(409).json({ error: 'এই আবেদনটি ইতিমধ্যে পর্যালোচনা করা হয়েছে' });
+      return;
+    }
+
+    const p = changeReq.payload || {};
+    if (changeReq.action === 'create_committee') {
+      const name = cleanText(p.name, 160);
+      if (!name) {
+        res.status(400).json({ error: 'কমিটির নাম পাওয়া যায়নি' });
+        return;
+      }
+      const { error } = await supabase!.from('committees').insert({
+        id: changeReq.committeeId || makeId('com'),
+        name,
+        description: cleanText(p.description, 1200),
+        term: cleanText(p.term, 60) || null,
+        assignments: [],
+      });
+      if (error) {
+        res.status(500).json({ error: 'কমিটি তৈরি করা যায়নি' });
+        return;
+      }
+    } else if (changeReq.action === 'delete_committee') {
+      const { error } = await supabase!.from('committees').delete().eq('id', changeReq.committeeId);
+      if (error) {
+        res.status(500).json({ error: 'কমিটি মুছে ফেলা যায়নি' });
+        return;
+      }
+    } else {
+      const { data: com, error: comErr } = await supabase!
+        .from('committees')
+        .select('id, name, assignments')
+        .eq('id', changeReq.committeeId)
+        .maybeSingle();
+      if (comErr || !com) {
+        res.status(404).json({ error: 'সংশ্লিষ্ট কমিটিটি পাওয়া যায়নি' });
+        return;
+      }
+      const current = Array.isArray(com.assignments) ? [...com.assignments] : [];
+      let next = current;
+
+      if (
+        changeReq.action === 'add_member' ||
+        changeReq.action === 'add_external_member' ||
+        changeReq.action === 'update_member'
+      ) {
+        const memberId = cleanText(p.memberId, 80);
+        const role = cleanText(p.role, 80) || 'সদস্য';
+        const isExternal = Boolean(p.isExternal);
+        const existsIdx = current.findIndex((a: any) => a?.memberId === memberId);
+        const existingEntry = existsIdx >= 0 ? current[existsIdx] : null;
+        const removePhoto = Boolean(p.removePhoto);
+        const hasPhoto = Object.prototype.hasOwnProperty.call(p, 'photoUrl');
+        const nextPhoto = removePhoto
+          ? null
+          : hasPhoto
+            ? p.photoUrl || null
+            : existingEntry?.photoUrl || null;
+        const nextName =
+          Object.prototype.hasOwnProperty.call(p, 'name') && cleanText(p.name, 160)
+            ? cleanText(p.name, 160)
+            : existingEntry?.name || undefined;
+
+        const record: Record<string, any> = {
+          memberId,
+          role,
+          ...(isExternal ? { isExternal: true } : {}),
+          ...(nextName ? { name: nextName } : {}),
+          ...(nextPhoto ? { photoUrl: nextPhoto } : {}),
+          ...(existingEntry?.lockedAt ? { lockedAt: existingEntry.lockedAt } : {}),
+        };
+        next =
+          existsIdx >= 0
+            ? current.map((a: any, i: number) => (i === existsIdx ? record : a))
+            : [...current, record];
+
+        if (hasPhoto || removePhoto) {
+          const cacheKey = `comm-member:${changeReq.committeeId}:${memberId}`;
+          if (nextPhoto) {
+            parseAndCacheRawMedia(cacheKey, nextPhoto);
+          } else {
+            binaryMediaCache.delete(cacheKey);
+          }
+          void updateThumbBundleForExtMember(changeReq.committeeId, memberId, nextPhoto);
+        }
+      } else if (changeReq.action === 'bulk_add') {
+        const items = Array.isArray(p.items) ? p.items : [];
+        const indexById = new Map<string, number>();
+        next = [...current];
+        next.forEach((a: any, idx: number) => {
+          if (a?.memberId) indexById.set(a.memberId, idx);
+        });
+        for (const it of items) {
+          const mid = cleanText(it?.memberId, 80);
+          const role = cleanText(it?.role, 80) || 'সদস্য';
+          if (!mid) continue;
+          const idx = indexById.get(mid);
+          if (idx !== undefined) {
+            next[idx] = { ...next[idx], memberId: mid, role };
+          } else {
+            indexById.set(mid, next.length);
+            next.push({ memberId: mid, role });
+          }
+        }
+      } else if (changeReq.action === 'remove_member') {
+        const memberId = cleanText(p.memberId, 80);
+        next = current.filter((a: any) => a?.memberId !== memberId);
+        binaryMediaCache.delete(`comm-member:${changeReq.committeeId}:${memberId}`);
+      } else if (changeReq.action === 'bulk_remove') {
+        const removeSet = new Set<string>(
+          (Array.isArray(p.memberIds) ? p.memberIds : [])
+            .map((x: any) => cleanText(x, 80))
+            .filter(Boolean),
+        );
+        next = current.filter((a: any) => !removeSet.has(a?.memberId));
+        for (const remId of removeSet) {
+          binaryMediaCache.delete(`comm-member:${changeReq.committeeId}:${remId}`);
+        }
+      } else if (changeReq.action === 'reorder') {
+        const orderedIds: string[] = Array.isArray(p.memberIds)
+          ? p.memberIds.map((x: any) => cleanText(x, 80)).filter(Boolean)
+          : [];
+        const byId = new Map<string, any>();
+        for (const a of current) {
+          if (a?.memberId) byId.set(String(a.memberId), a);
+        }
+        const reordered: any[] = [];
+        const added = new Set<string>();
+        for (const mid of orderedIds) {
+          const found = byId.get(mid);
+          if (found && !added.has(mid)) {
+            reordered.push(found);
+            added.add(mid);
+          }
+        }
+        for (const a of current) {
+          const mid = String(a?.memberId || '');
+          if (mid && !added.has(mid)) {
+            reordered.push(a);
+            added.add(mid);
+          }
+        }
+        next = reordered;
+      }
+
+      const { error: updErr } = await supabase!
+        .from('committees')
+        .update({ assignments: next })
+        .eq('id', changeReq.committeeId);
+      if (updErr) {
+        res.status(500).json({ error: 'কমিটি আপডেট করা যায়নি' });
+        return;
+      }
+    }
+
+    changeReq.status = 'approved';
+    changeReq.reviewedAt = new Date().toISOString();
+    changeReq.reviewedBy = adminUser;
+    if (reviewNote) changeReq.reviewNote = reviewNote;
+    await updateCommitteeChangeRequestRecord(changeReq);
+
+    invalidateBootstrapCache();
+    res.json({ ok: true, request: changeReq });
+  },
+);
+
+app.post(
+  '/api/admin/committee-requests/:id/reject',
+  requireSupabase,
+  requireSuperAdmin,
+  async (req, res) => {
+    const reqId = cleanText(req.params.id, 80);
+    const reviewNote = cleanText(req.body?.reviewNote, 400);
+    const adminUser = String(res.locals.adminUser || 'admin');
+
+    const { data: row } = await supabase!
+      .from('moderator_activities')
+      .select('*')
+      .eq('id', reqId)
+      .eq('entity_type', COMMITTEE_REQ_ENTITY_TYPE)
+      .maybeSingle();
+    const changeReq = row ? mapCommitteeReqRow(row) : null;
+    if (!changeReq) {
+      res.status(404).json({ error: 'অনুমোদনের আবেদন পাওয়া যায়নি' });
+      return;
+    }
+    if (changeReq.status !== 'pending') {
+      res.status(409).json({ error: 'এই আবেদনটি ইতিমধ্যে পর্যালোচনা করা হয়েছে' });
+      return;
+    }
+
+    changeReq.status = 'rejected';
+    changeReq.reviewedAt = new Date().toISOString();
+    changeReq.reviewedBy = adminUser;
+    if (reviewNote) changeReq.reviewNote = reviewNote;
+    await updateCommitteeChangeRequestRecord(changeReq);
+
+    invalidateBootstrapCache({ mediaChanged: false });
+    res.json({ ok: true, request: changeReq });
+  },
+);
 
 // Notifications (Staff: Admin + Moderator)
 app.post('/api/notifications', requireSupabase, requireStaff, async (req, res) => {
@@ -7081,9 +7885,14 @@ app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), asy
     return;
   }
   const role: StaffRole = target.role === 'moderator' ? 'moderator' : 'admin';
-  const token = signSessionToken(target.username, role);
+  let division: string | null = null;
+  if (role === 'moderator') {
+    const extras = await loadSiteExtras();
+    division = normalizeDivisionName(extras.staffDivisions?.[String(target.username).toLowerCase()]);
+  }
+  const token = signSessionToken(target.username, role, division);
   setSessionCookie(req, res, token);
-  res.json({ token, username: target.username, role });
+  res.json({ token, username: target.username, role, division });
 });
 
 app.post('/api/admin/logout', (req, res) => {
@@ -7130,17 +7939,26 @@ app.post('/api/admin/password', requireSupabase, requireStaff, async (req, res) 
 });
 
 app.get('/api/admin/accounts', requireSupabase, requireSuperAdmin, async (_req, res) => {
-  const { data, error } = await supabase!.from('admins').select('*').order('created_at', { ascending: true });
+  const [{ data, error }, extras] = await Promise.all([
+    supabase!.from('admins').select('*').order('created_at', { ascending: true }),
+    loadSiteExtras(),
+  ]);
   if (error) {
     res.status(500).json({ error: 'অ্যাকাউন্ট তালিকা লোড করা যায়নি' });
     return;
   }
-  const accounts = (data || []).map((r: any) => ({
-    id: r.id,
-    username: r.username,
-    role: r.role === 'moderator' ? 'moderator' : 'admin',
-    createdAt: r.created_at,
-  }));
+  const divMap = extras.staffDivisions || {};
+  const accounts = (data || []).map((r: any) => {
+    const role: StaffRole = r.role === 'moderator' ? 'moderator' : 'admin';
+    return {
+      id: r.id,
+      username: r.username,
+      role,
+      division:
+        role === 'moderator' ? normalizeDivisionName(divMap[String(r.username).toLowerCase()]) : null,
+      createdAt: r.created_at,
+    };
+  });
   res.json({ accounts });
 });
 
@@ -7148,6 +7966,7 @@ app.post('/api/admin/accounts', requireSupabase, requireSuperAdmin, async (req, 
   const username = cleanText(req.body?.username, 60);
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const role: StaffRole = req.body?.role === 'moderator' ? 'moderator' : 'admin';
+  const division = role === 'moderator' ? normalizeDivisionName(req.body?.division) : null;
   if (!username || password.length < 4) {
     res.status(400).json({ error: 'ইউজারনেম এবং কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড প্রয়োজন' });
     return;
@@ -7180,7 +7999,51 @@ app.post('/api/admin/accounts', requireSupabase, requireSuperAdmin, async (req, 
     res.status(500).json({ error: 'অ্যাকাউন্ট যোগ করা যায়নি' });
     return;
   }
-  res.status(201).json({ ok: true });
+  if (role === 'moderator') {
+    const extras = await loadSiteExtras(true);
+    const nextMap = { ...(extras.staffDivisions || {}) };
+    if (division) {
+      nextMap[username.toLowerCase()] = division;
+    } else {
+      delete nextMap[username.toLowerCase()];
+    }
+    await saveSiteExtras({ staffDivisions: nextMap });
+  }
+  clearStaffRoleCache(username);
+  res.status(201).json({ ok: true, division });
+});
+
+app.patch('/api/admin/accounts/:id/division', requireSupabase, requireSuperAdmin, async (req, res) => {
+  const id = cleanText(req.params.id, 80);
+  const { data: target } = await supabase!
+    .from('admins')
+    .select('id, username, role')
+    .eq('id', id)
+    .maybeSingle();
+  if (!target) {
+    res.status(404).json({ error: 'অ্যাকাউন্ট পাওয়া যায়নি' });
+    return;
+  }
+  if (target.role !== 'moderator') {
+    res.status(400).json({ error: 'শুধুমাত্র মডারেটর অ্যাকাউন্টে বিভাগ নির্ধারণ করা যায়' });
+    return;
+  }
+  const division = normalizeDivisionName(req.body?.division);
+  const extras = await loadSiteExtras(true);
+  const nextMap = { ...(extras.staffDivisions || {}) };
+  const key = String(target.username).toLowerCase();
+  if (division) {
+    nextMap[key] = division;
+  } else {
+    delete nextMap[key];
+  }
+  const saved = await saveSiteExtras({ staffDivisions: nextMap });
+  if (!saved) {
+    res.status(500).json({ error: 'বিভাগীয় দায়িত্ব আপডেট করা যায়নি' });
+    return;
+  }
+  clearStaffRoleCache(String(target.username));
+  res.json({ ok: true, division });
 });
 
 app.delete('/api/admin/accounts/:id', requireSupabase, requireSuperAdmin, async (req, res) => {
@@ -7208,6 +8071,14 @@ app.delete('/api/admin/accounts/:id', requireSupabase, requireSuperAdmin, async 
     res.status(500).json({ error: 'অ্যাকাউন্ট মুছে ফেলা যায়নি' });
     return;
   }
+  const extras = await loadSiteExtras(true);
+  const key = String(target.username).toLowerCase();
+  if (extras.staffDivisions && key in extras.staffDivisions) {
+    const nextMap = { ...extras.staffDivisions };
+    delete nextMap[key];
+    await saveSiteExtras({ staffDivisions: nextMap });
+  }
+  clearStaffRoleCache(String(target.username));
   res.json({ ok: true });
 });
 
@@ -7219,7 +8090,7 @@ app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req
     .not(
       'entity_type',
       'in',
-      '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra","member_dm_message","member_audio_call")',
+      '("member_edit_request","committee_change_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra","member_dm_message","member_audio_call")',
     )
     .order('created_at', { ascending: false })
     .limit(200);
@@ -11078,6 +11949,8 @@ interface ChatThreadPublicExtra {
   memberNo?: string;
   memberName?: string;
   memberPhotoUrl?: string;
+  memberArea?: string;
+  memberDivision?: string;
   expiresAt?: string;
 }
 
@@ -11101,6 +11974,8 @@ function toPublicChatThread(t: StoredChatThread, extra?: ChatThreadPublicExtra) 
     memberNo: extra?.memberNo,
     memberName: extra?.memberName,
     memberPhotoUrl: extra?.memberPhotoUrl,
+    memberArea: extra?.memberArea,
+    memberDivision: extra?.memberDivision,
     source: t.source,
     status: t.status,
     lastMessage: t.lastMessage,
@@ -11143,7 +12018,7 @@ async function resolveAdminChatThreadMetaMap(
   if (supabase && missingIds.length > 0) {
     const { data } = await supabase
       .from('members')
-      .select('id, name, member_no, photo_url')
+      .select('id, name, member_no, photo_url, area')
       .in('id', missingIds);
     const foundIds = new Set<string>();
     for (const row of data || []) {
@@ -11168,6 +12043,8 @@ async function resolveAdminChatThreadMetaMap(
     const memberId = row ? String(row.id) : meta.memberId;
     const memberNo = row ? String(row.member_no || meta.memberNo || '') : meta.memberNo;
     const memberName = row ? String(row.name || meta.memberName || '') : meta.memberName;
+    const memberArea = row?.area ? String(row.area) : undefined;
+    const memberDivision = memberArea ? detectDivisionFromMemberArea(memberArea) || undefined : undefined;
     const rawPhoto = row?.photo_url ? String(row.photo_url) : undefined;
     const memberPhotoUrl =
       memberId && rawPhoto
@@ -11179,6 +12056,8 @@ async function resolveAdminChatThreadMetaMap(
       memberNo,
       memberName,
       memberPhotoUrl,
+      memberArea,
+      memberDivision,
     };
   }
   return out;
@@ -12496,32 +13375,46 @@ app.post('/api/facebook/webhook', async (req: any, res) => {
   res.status(200).send('EVENT_RECEIVED');
 });
 
-// Admin & Moderator Live Chat Inbox APIs
+// Admin & Moderator Live Chat Inbox APIs (Divisional moderators strictly see & reply to logged-in members of their own division)
+function isThreadAllowedForDivisionalMod(
+  divScope: string | null,
+  extra: ChatThreadPublicExtra | undefined,
+): boolean {
+  if (!divScope) return true;
+  if (!extra?.memberId) return false; // guest / not logged-in member
+  return extra.memberDivision === divScope;
+}
+
 app.get('/api/admin/chat/threads', requireSupabase, requireStaff, async (req, res) => {
+  const divScope = getDivisionalModScope(res);
   const extras = await chatSweepExpiredThreads(false);
   let [allThreads, cfg] = await Promise.all([chatListThreads(150), getFbBridgeConfig()]);
   const metaMap = extras.liveChatThreadMeta || {};
   // Hide threads deleted from admin's inbox (they stay alive on member's device for 12h
   // and reappear automatically if the member replies within that window).
-  const threads = allThreads.filter((t) => {
+  const activeThreads = allThreads.filter((t) => {
     const m = metaMap[t.id];
     return !m?.adminDeletedAt && !isChatMetaExpired(m);
   });
-  if (FB_PAGE_ACCESS_TOKEN && !cfg.pageName) {
+  if (!divScope && FB_PAGE_ACCESS_TOKEN && !cfg.pageName) {
     const fetchedPageName = await fetchFacebookPageProfileName();
     if (fetchedPageName) {
       cfg = await saveFbBridgeConfig({ pageName: fetchedPageName });
     }
   }
-  const metaByThread = await resolveAdminChatThreadMetaMap(threads);
+  const metaByThread = await resolveAdminChatThreadMetaMap(activeThreads);
+  const threads = divScope
+    ? activeThreads.filter((t) => isThreadAllowedForDivisionalMod(divScope, metaByThread[t.id]))
+    : activeThreads;
   res.json({
     threads: threads.map((t) => toPublicChatThread(t, metaByThread[t.id])),
-    fbStatus: buildPublicFbStatus(req, cfg),
+    ...(divScope ? {} : { fbStatus: buildPublicFbStatus(req, cfg) }),
   });
 });
 
 app.get('/api/admin/chat/threads/:id/messages', requireSupabase, requireStaff, async (req, res) => {
   const id = cleanText(req.params.id, 80);
+  const divScope = getDivisionalModScope(res);
   const knownUpdatedAt = cleanText(req.query.knownUpdatedAt, 60);
   const [thread, extras] = await Promise.all([chatFindThreadById(id), loadSiteExtras()]);
   if (!thread) {
@@ -12533,8 +13426,14 @@ app.get('/api/admin/chat/threads/:id/messages', requireSupabase, requireStaff, a
     res.status(404).json({ error: 'চ্যাট কথোপকথনটির মেয়াদ শেষ হয়েছে' });
     return;
   }
+  const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
+  if (!isThreadAllowedForDivisionalMod(divScope, metaByThread[thread.id])) {
+    res.status(403).json({
+      error: `আপনি শুধুমাত্র '${divScope}' বিভাগের লগিন করা সদস্যদের চ্যাট দেখতে পারবেন।`,
+    });
+    return;
+  }
   if (knownUpdatedAt && thread.updatedAt === knownUpdatedAt && thread.unreadByAdmin === 0) {
-    const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
     res.json({
       unchanged: true,
       thread: toPublicChatThread(thread, metaByThread[thread.id]),
@@ -12545,10 +13444,7 @@ app.get('/api/admin/chat/threads/:id/messages', requireSupabase, requireStaff, a
     thread.unreadByAdmin = 0;
     await chatSaveThread(thread);
   }
-  const [messages, metaByThread] = await Promise.all([
-    chatListMessages(thread.id),
-    resolveAdminChatThreadMetaMap([thread]),
-  ]);
+  const messages = await chatListMessages(thread.id);
   res.json({
     thread: toPublicChatThread(thread, metaByThread[thread.id]),
     messages: messages.map(({ fbMid: _m, ...rest }) => rest),
@@ -12557,6 +13453,7 @@ app.get('/api/admin/chat/threads/:id/messages', requireSupabase, requireStaff, a
 
 app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, async (req, res) => {
   const id = cleanText(req.params.id, 80);
+  const divScope = getDivisionalModScope(res);
   const text = cleanText(req.body?.text, 1500);
   const safeImage = isSafeDmImage(req.body?.imageUrl);
   const safeAudio = isSafeDmAudio(req.body?.audioUrl);
@@ -12585,7 +13482,15 @@ app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, asy
     res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
     return;
   }
-  const adminName = String(res.locals.adminUser || 'এডমিন');
+  const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
+  if (!isThreadAllowedForDivisionalMod(divScope, metaByThread[thread.id])) {
+    res.status(403).json({
+      error: `আপনি শুধুমাত্র '${divScope}' বিভাগের লগিন করা সদস্যদের চ্যাটে রিপ্লাই দিতে পারবেন।`,
+    });
+    return;
+  }
+  const baseAdminName = String(res.locals.adminUser || 'এডমিন');
+  const adminName = divScope ? `${baseAdminName} (${divScope} মডারেটর)` : baseAdminName;
   const now = new Date().toISOString();
 
   let sentFbMid: string | undefined;
@@ -12631,7 +13536,6 @@ app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, asy
   thread.updatedAt = now;
   await chatSaveThread(thread);
 
-  const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
   res.status(201).json({
     ok: true,
     thread: toPublicChatThread(thread, metaByThread[thread.id]),
@@ -12653,20 +13557,31 @@ app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, asy
 
 app.put('/api/admin/chat/threads/:id/status', requireSupabase, requireStaff, async (req, res) => {
   const id = cleanText(req.params.id, 80);
+  const divScope = getDivisionalModScope(res);
   const status = req.body?.status === 'closed' ? 'closed' : 'open';
   const thread = await chatFindThreadById(id);
   if (!thread) {
     res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
     return;
   }
+  const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
+  if (!isThreadAllowedForDivisionalMod(divScope, metaByThread[thread.id])) {
+    res.status(403).json({
+      error: `আপনি শুধুমাত্র '${divScope}' বিভাগের লগিন করা সদস্যদের চ্যাট আপডেট করতে পারবেন।`,
+    });
+    return;
+  }
   thread.status = status;
   thread.updatedAt = new Date().toISOString();
   await chatSaveThread(thread);
-  const metaByThread = await resolveAdminChatThreadMetaMap([thread]);
   res.json({ ok: true, thread: toPublicChatThread(thread, metaByThread[thread.id]) });
 });
 
 app.post('/api/admin/chat/threads/delete-bulk', requireSupabase, requireStaff, async (req, res) => {
+  if (getDivisionalModScope(res)) {
+    res.status(403).json({ error: 'চ্যাট মুছে ফেলার অনুমতি শুধুমাত্র এডমিনের আছে।' });
+    return;
+  }
   const rawIds = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : [];
   if (rawIds.length === 0) {
     res.status(400).json({ error: 'কোনো চ্যাট নির্বাচন করা হয়নি' });
@@ -12682,6 +13597,10 @@ app.post('/api/admin/chat/threads/delete-bulk', requireSupabase, requireStaff, a
 });
 
 app.delete('/api/admin/chat/threads/:id', requireSupabase, requireStaff, async (req, res) => {
+  if (getDivisionalModScope(res)) {
+    res.status(403).json({ error: 'চ্যাট মুছে ফেলার অনুমতি শুধুমাত্র এডমিনের আছে।' });
+    return;
+  }
   const id = cleanText(req.params.id, 80);
   const result = await chatSoftDeleteThreadsForAdmin([id]);
   if (result.deletedIds.length === 0) {

@@ -50,6 +50,7 @@ export interface BootstrapDeltaResponse {
   mediaRev?: string;
   currentAdmin?: string | null;
   currentRole?: 'admin' | 'moderator' | null;
+  currentDivision?: string | null;
   syncHashes?: SyncMetaHashes;
   deltas?: {
     members?: CollectionDelta<Member>;
