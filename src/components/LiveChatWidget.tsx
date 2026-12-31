@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, MessageCircle, Send, UserCheck, X } from 'lucide-react';
+import {
+  ArrowRight,
+  ExternalLink,
+  MessageCircle,
+  Play,
+  Send,
+  Sparkles,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { LiveChatMessage, LiveChatThread } from '../types';
 import { toBnDigits } from '../utils/bengali';
 import { MemberAvatar } from './MemberAvatar';
-import { ResilientImage } from './ResilientImage';
+import { VideoGuideModal } from './VideoGuideModal';
 import {
   LiveChatImageLightbox,
   LiveChatMediaButtons,
@@ -122,7 +131,168 @@ function formatMsgTimeBn(iso: string): string {
   return d.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
 }
 
-export function LiveChatWidget() {
+interface AutoHelpAction {
+  label: string;
+  path?: string;
+  video?: { title: string; subtitle: string; src: string };
+}
+
+interface AutoHelpTopic {
+  id: string;
+  chip: string;
+  keywords: RegExp;
+  reply: string;
+  actions: AutoHelpAction[];
+}
+
+const AUTO_HELP_TOPICS: AutoHelpTopic[] = [
+  {
+    id: 'reset',
+    chip: 'পাসওয়ার্ড রিসেট',
+    keywords: /পাসওয়ার্ড|পাসওয়ার্ড|password|pass|reset|রিসেট|ভুলে|bhule|forgot/i,
+    reply:
+      'নিজেই ১ মিনিটে পাসওয়ার্ড রিসেট করতে পারেন! নিচের বাটনে চাপ দিয়ে সরাসরি রিসেট ট্যাবে যান, আপনার ফোন নম্বর বা ইমেইল দিয়ে রিসেট করুন। (পুরোনো সদস্যদের ডিফল্ট পাসওয়ার্ড ১২৩৪।)',
+    actions: [
+      { label: 'রিসেট পেজ খুলুন', path: '/member/login?tab=reset' },
+      {
+        label: 'ভিডিও গাইড দেখুন',
+        video: {
+          title: 'পাসওয়ার্ড রিসেট করার নিয়ম',
+          subtitle: 'হোমপেজসহ সম্পূর্ণ বাংলা গাইড',
+          src: '/downloads/how-to-reset-password.mp4',
+        },
+      },
+    ],
+  },
+  {
+    id: 'edit',
+    chip: 'তথ্য/ছবি সংশোধন',
+    keywords: /সংশোধন|এডিট|পরিবর্তন|চেঞ্জ|আপডেট|ছবি|নাম|ঠিকানা|edit|update|change|profile|প্রোফাইল|photo|pic/i,
+    reply:
+      'সদস্য লগইন করে ড্যাশবোর্ডের উপরের হলুদ "তথ্য ও ছবি চেঞ্জ" বাটন থেকেই নিজের নাম, ছবি, পেশা, জেলা ও পাসওয়ার্ড সাথে সাথে বদলাতে পারবেন!',
+    actions: [
+      { label: 'ড্যাশবোর্ডে যান', path: '/member/dashboard' },
+      {
+        label: 'ভিডিও গাইড দেখুন',
+        video: {
+          title: 'তথ্য ও ছবি সংশোধন করার নিয়ম',
+          subtitle: 'হোমপেজসহ সম্পূর্ণ বাংলা গাইড',
+          src: '/downloads/how-to-edit-profile.mp4',
+        },
+      },
+    ],
+  },
+  {
+    id: 'certificate',
+    chip: 'সার্টিফিকেট',
+    keywords: /সার্টিফিকেট|সনদ|certificate|cert|download|ডাউনলোড|qr/i,
+    reply:
+      'লগইন করে সদস্য ড্যাশবোর্ডের নিচে সবুজ-সোনালি "সার্টিফিকেট ডাউনলোড করুন" কার্ডে ক্লিক করলেই QR কোড ও অফিশিয়াল স্বাক্ষরযুক্ত সনদ পেয়ে যাবেন!',
+    actions: [
+      { label: 'ড্যাশবোর্ড খুলুন', path: '/member/dashboard' },
+      {
+        label: 'ভিডিও গাইড দেখুন',
+        video: {
+          title: 'সার্টিফিকেট ডাউনলোড করার নিয়ম',
+          subtitle: 'মাত্র ২টি সহজ ধাপ',
+          src: '/downloads/how-to-download-certificate.mp4',
+        },
+      },
+    ],
+  },
+  {
+    id: 'photocard',
+    chip: 'ফটোকার্ড',
+    keywords: /ফটোকার্ড|ফটো কার্ড|আইডি কার্ড|কার্ড|photocard|id card|card|বানা/i,
+    reply:
+      'লগইন করা থাকলে ড্যাশবোর্ড থেকেই আপনার ছবি ও তথ্যসহ অটো ডিজিটাল কার্ড পাবেন, অথবা ফটোকার্ড পেজে গিয়ে পছন্দমতো কার্ড বানাতে পারবেন!',
+    actions: [
+      { label: 'ফটোকার্ড বানান', path: '/photocard' },
+      {
+        label: 'ভিডিও গাইড দেখুন',
+        video: {
+          title: 'ডিজিটাল ফটোকার্ড বানানোর নিয়ম',
+          subtitle: 'লগইন করে মাত্র ২টি সহজ ধাপ',
+          src: '/downloads/how-to-make-photocard.mp4',
+        },
+      },
+    ],
+  },
+  {
+    id: 'biodata',
+    chip: 'বায়োডাটা জমা',
+    keywords: /বায়োডাটা|বায়োডাটা|নিবন্ধন|যোগ|নতুন সদস্য|biodata|join|register|apply|ফর্ম/i,
+    reply:
+      'নতুন সদস্য হতে চাইলে নিচের বাটনে ক্লিক করে সরাসরি বায়োডাটা ফর্ম পূরণ করুন। জমা দিলেই আপনার ইউনিক CKS সদস্য নম্বর তৈরি হয়ে যাবে! ফোন ও ইমেইল সম্পূর্ণ গোপন থাকবে।',
+    actions: [
+      { label: 'বায়োডাটা ফর্ম খুলুন', path: '/biodata' },
+      {
+        label: 'ভিডিও গাইড দেখুন',
+        video: {
+          title: 'হোমপেজ থেকে বায়োডাটা জমা দেওয়ার নিয়ম',
+          subtitle: 'মাত্র ২টি সহজ ধাপ',
+          src: '/downloads/how-to-submit-biodata.mp4',
+        },
+      },
+    ],
+  },
+  {
+    id: 'login',
+    chip: 'সদস্য লগইন',
+    keywords: /লগইন|লগ ইন|login|sign in|ড্যাশবোর্ড|dashboard|সদস্য নম্বর|member no/i,
+    reply:
+      'আপনার সদস্য নম্বর (যেমন CKS-101 বা 101) ও পাসওয়ার্ড দিয়ে লগইন করুন। পুরোনো সদস্যদের ডিফল্ট পাসওয়ার্ড ১২৩৪।',
+    actions: [
+      { label: 'লগইন পেজ খুলুন', path: '/member/login' },
+      {
+        label: 'ভিডিও গাইড দেখুন',
+        video: {
+          title: 'কীভাবে সদস্য লগইন করবেন',
+          subtitle: 'মাত্র ২টি সহজ ধাপ',
+          src: '/downloads/how-to-login.mp4',
+        },
+      },
+    ],
+  },
+  {
+    id: 'blood',
+    chip: 'রক্ত সন্ধান',
+    keywords: /রক্ত|ব্লাড|blood|donor|ডোনার|রক্তদাতা|জরুরি/i,
+    reply:
+      'জরুরি রক্তের প্রয়োজন হলে আমাদের রক্ত সন্ধান পেজ থেকে গ্রুপ ও জেলা অনুযায়ী দ্রুত রক্তদাতা খুঁজে নিন!',
+    actions: [{ label: 'রক্ত সন্ধান পেজ খুলুন', path: '/blood-search' }],
+  },
+  {
+    id: 'guides',
+    chip: 'সব ভিডিও গাইড',
+    keywords: /গাইড|ভিডিও|নিয়ম|নিয়ম|কিভাবে|কীভাবে|guide|video|help|tutorial|সাহায্য/i,
+    reply:
+      'আমাদের গাইডলাইন পেজে বায়োডাটা জমা, লগইন, পাসওয়ার্ড রিসেট, তথ্য সংশোধন, সার্টিফিকেট, ফটোকার্ড ও যোগাযোগ — সবকিছুর বাংলা ভিডিও গাইড একসাথে পাবেন!',
+    actions: [{ label: 'সব গাইডলাইন খুলুন', path: '/guidelines' }],
+  },
+];
+
+function matchAutoHelpTopic(text: string): AutoHelpTopic | null {
+  const clean = text.trim();
+  if (!clean) return null;
+  for (const topic of AUTO_HELP_TOPICS) {
+    if (topic.keywords.test(clean)) return topic;
+  }
+  return null;
+}
+
+interface LocalAutoReplyItem {
+  id: string;
+  query: string;
+  topic: AutoHelpTopic;
+  createdAt: string;
+}
+
+interface LiveChatWidgetProps {
+  navigate?: (path: string) => void;
+}
+
+export function LiveChatWidget({ navigate }: LiveChatWidgetProps) {
   const { state, isCloudSynced, currentMemberAuth, getMemberAuthHeaders, showToast } = useStore();
   const initialCacheRef = useRef(loadCachedChat());
   const initialProfileRef = useRef(loadSavedProfile());
@@ -141,6 +311,12 @@ export function LiveChatWidget() {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [autoReplies, setAutoReplies] = useState<LocalAutoReplyItem[]>([]);
+  const [guideVideo, setGuideVideo] = useState<{
+    title: string;
+    subtitle: string;
+    src: string;
+  } | null>(null);
 
   const handleMediaError = useCallback((msg: string) => showToast(msg, 'error'), [showToast]);
   const media = useLiveChatMediaComposer(handleMediaError);
@@ -329,7 +505,32 @@ export function LiveChatWidget() {
         inputRef.current?.focus({ preventScroll: true });
       }, 60);
     }
-  }, [open, messages.length, token, thread, markRead]);
+  }, [open, messages.length, autoReplies.length, token, thread, markRead]);
+
+  const handleQuickNavigate = (path: string) => {
+    setOpen(false);
+    if (navigate) {
+      navigate(path);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(path);
+    }
+  };
+
+  const handleSelectTopic = (topic: AutoHelpTopic) => {
+    setAutoReplies((prev) => [
+      ...prev.slice(-3),
+      {
+        id: `auto_${Date.now()}_${topic.id}`,
+        query: topic.chip,
+        topic,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    window.setTimeout(() => {
+      const box = messagesScrollRef.current;
+      if (box) box.scrollTop = box.scrollHeight;
+    }, 50);
+  };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -393,6 +594,18 @@ export function LiveChatWidget() {
       });
       setDraft('');
       media.clearPendingMedia();
+      const matchedTopic = matchAutoHelpTopic(text);
+      if (matchedTopic) {
+        setAutoReplies((prev) => [
+          ...prev.slice(-3),
+          {
+            id: `auto_${Date.now()}_${matchedTopic.id}`,
+            query: text,
+            topic: matchedTopic,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      }
     } catch {
       showToast('নেটওয়ার্ক ত্রুটি — আবার চেষ্টা করুন', 'error');
     } finally {
@@ -473,23 +686,54 @@ export function LiveChatWidget() {
             </div>
           ) : null}
 
+          {/* One-click quick auto-help strip */}
+          <div className="px-2.5 py-2 bg-blue-50/80 border-b border-blue-100 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-800 whitespace-nowrap shrink-0 pr-0.5">
+              <Sparkles className="w-3 h-3 text-amber-500" />
+              কুইক সাহায্য:
+            </span>
+            {AUTO_HELP_TOPICS.map((topic) => (
+              <button
+                key={topic.id}
+                type="button"
+                onClick={() => handleSelectTopic(topic)}
+                className="px-2.5 py-1 rounded-full bg-white border border-blue-200 hover:border-blue-500 hover:bg-blue-700 hover:text-white text-[11px] font-semibold text-blue-900 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                {topic.chip}
+              </button>
+            ))}
+          </div>
+
           {/* Messages area */}
           <div
             ref={messagesScrollRef}
-            className="flex-1 min-h-[240px] max-h-[380px] overflow-y-auto bg-slate-50 px-3.5 py-3 space-y-2.5"
+            className="flex-1 min-h-[230px] max-h-[380px] overflow-y-auto bg-slate-50 px-3.5 py-3 space-y-2.5"
           >
-            {messages.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600 space-y-2">
+            {messages.length === 0 && autoReplies.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600 space-y-2.5">
                 <p className="font-semibold text-slate-900">
                   আসসালামু আলাইকুম! চিরকুমার সংঘ বাংলাদেশ-এ স্বাগতম।
                 </p>
                 <p className="leading-relaxed">
                   {currentMemberAuth
-                    ? 'আপনি সদস্য হিসেবে লগইন করা আছেন। নিচে আপনার প্রশ্ন বা বার্তা লিখুন — এডমিন আপনার নাম, সদস্য নং ও ছবি সহ মেসেজ দেখতে পাবেন।'
-                    : 'যেকোনো প্রশ্ন বা পরামর্শ লিখুন। সদস্য না হলেও বা নাম ও সদস্য নং না লিখেও সরাসরি মেসেজ পাঠাতে পারবেন।'}
+                    ? 'আপনার যা দরকার নিচের যেকোনো বাটনে ১ ক্লিকেই অটো সমাধান নিন, অথবা সরাসরি এডমিনকে মেসেজ দিন।'
+                    : 'যেকোনো সমস্যায় নিচের বাটনে ১ ক্লিকেই অটো সমাধান নিন, অথবা সরাসরি মেসেজ/ভয়েস/ছবি পাঠান।'}
                 </p>
+                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                  {AUTO_HELP_TOPICS.slice(0, 6).map((topic) => (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => handleSelectTopic(topic)}
+                      className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-lg bg-blue-50/80 hover:bg-blue-100 border border-blue-200/80 text-[11px] font-bold text-blue-900 text-left transition-colors cursor-pointer"
+                    >
+                      <span className="truncate">{topic.chip}</span>
+                      <ArrowRight className="w-3 h-3 text-blue-600 shrink-0" />
+                    </button>
+                  ))}
+                </div>
                 {!currentMemberAuth ? (
-                  <div className="pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="pt-1.5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       type="text"
                       value={visitorName}
@@ -546,6 +790,56 @@ export function LiveChatWidget() {
                 </div>
               );
             })}
+
+            {/* Instant one-click auto-help replies */}
+            {autoReplies.map((item) => (
+              <div key={item.id} className="flex flex-col items-start gap-1">
+                <div className="max-w-[92%] rounded-2xl rounded-bl-sm border border-amber-300 bg-amber-50/95 px-3.5 py-2.5 text-xs text-slate-800 shadow-xs space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800">
+                      <Sparkles className="w-3 h-3 text-amber-600" />
+                      তাৎক্ষণিক অটো সমাধান · {item.topic.chip}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAutoReplies((prev) => prev.filter((r) => r.id !== item.id))
+                      }
+                      aria-label="বন্ধ করুন"
+                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <p className="leading-relaxed">{item.topic.reply}</p>
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {item.topic.actions.map((act) =>
+                      act.path ? (
+                        <button
+                          key={act.label}
+                          type="button"
+                          onClick={() => handleQuickNavigate(act.path!)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold cursor-pointer transition-colors"
+                        >
+                          <span>{act.label}</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      ) : act.video ? (
+                        <button
+                          key={act.label}
+                          type="button"
+                          onClick={() => setGuideVideo(act.video!)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 text-[11px] font-bold cursor-pointer transition-colors"
+                        >
+                          <Play className="w-3 h-3 fill-current text-blue-700" />
+                          <span>{act.label}</span>
+                        </button>
+                      ) : null,
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
 
           <LiveChatPendingMediaBar
@@ -614,6 +908,13 @@ export function LiveChatWidget() {
         </button>
       )}
       <LiveChatImageLightbox imageUrl={lightboxImage} onClose={() => setLightboxImage(null)} />
+      <VideoGuideModal
+        isOpen={Boolean(guideVideo)}
+        onClose={() => setGuideVideo(null)}
+        title={guideVideo?.title || ''}
+        subtitle={guideVideo?.subtitle}
+        videoSrc={guideVideo?.src || ''}
+      />
     </div>
   );
 }

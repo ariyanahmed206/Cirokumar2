@@ -74,12 +74,21 @@ export function MemberLoginPage({ navigate }: MemberLoginPageProps) {
 
   useEffect(() => {
     try {
-      const qNo = new URLSearchParams(window.location.search || '').get('memberNo');
+      const sp = new URLSearchParams(window.location.search || '');
+      const qTab = (sp.get('tab') || '').trim().toLowerCase();
+      if (qTab === 'reset') {
+        setMode('reset');
+      } else if (qTab === 'find_id' || qTab === 'find-id') {
+        setMode('find_id');
+      }
+      const qNo = sp.get('memberNo');
       if (qNo && qNo.trim()) {
         setMemberNo(qNo.trim());
-        window.setTimeout(() => {
-          passwordInputRef.current?.focus({ preventScroll: true });
-        }, 120);
+        if (qTab !== 'reset') {
+          window.setTimeout(() => {
+            passwordInputRef.current?.focus({ preventScroll: true });
+          }, 120);
+        }
       }
     } catch {
       // ignore invalid query

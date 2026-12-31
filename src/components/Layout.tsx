@@ -17,6 +17,7 @@ import {
   Mail,
   Menu,
   Newspaper,
+  PlayCircle,
   Share2,
   ShieldCheck,
   Trophy,
@@ -54,6 +55,7 @@ const PRIMARY_NAV = [
   { label: 'গঠনতন্ত্র', path: '/constitution' },
   { label: 'কমিটি', path: '/committees' },
   { label: 'নোটিশ', path: '/notices' },
+  { label: 'গাইডলাইন', path: '/guidelines' },
   { label: 'ভোট', path: '/polls' },
 ];
 
@@ -87,6 +89,13 @@ const MENU_CARDS: MenuCardItem[] = [
     subtitle: 'কেন্দ্রীয় নীতিমালা ও ধারা',
     path: '/constitution',
     icon: BookOpen,
+  },
+  {
+    label: 'গাইডলাইন',
+    subtitle: 'সব কাজের বাংলা ভিডিও গাইড',
+    path: '/guidelines',
+    icon: PlayCircle,
+    accent: 'blue',
   },
   { label: 'বায়োডাটা জমা দিন', subtitle: 'নতুন সদস্য নিবন্ধন', path: '/biodata', icon: UserPlus },
   { label: 'কমিটি', subtitle: 'কেন্দ্রীয় ও শাখা কমিটি', path: '/committees', icon: UsersRound },
@@ -161,6 +170,11 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
   const handleLinkClick = (e: React.MouseEvent, path: string) => {
     e.preventDefault();
     setMenuOpen(false);
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+    } catch {
+      window.scrollTo(0, 0);
+    }
     navigate(path);
   };
 
@@ -515,6 +529,15 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
                 </li>
                 <li>
                   <a
+                    href="/guidelines"
+                    onClick={(e) => handleLinkClick(e, '/guidelines')}
+                    className="hover:text-slate-900 hover:underline font-medium text-blue-700"
+                  >
+                    গাইডলাইন (ভিডিও)
+                  </a>
+                </li>
+                <li>
+                  <a
                     href="/constitution"
                     onClick={(e) => handleLinkClick(e, '/constitution')}
                     className="hover:text-slate-900 hover:underline"
@@ -558,7 +581,7 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
       ) : null}
 
       {!currentPath.startsWith('/admin') ? (
-        <LiveChatWidget />
+        <LiveChatWidget navigate={navigate} />
       ) : null}
 
       {/* Toast notifications */}

@@ -154,6 +154,7 @@ const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
 const loadMemberDashboardPage = () => import('./pages/MemberDashboardPage');
 const loadReferralRankingPage = () => import('./pages/ReferralRankingPage');
 const loadPhotocardPage = () => import('./pages/PhotocardPage');
+const loadGuidelinesPage = () => import('./pages/GuidelinesPage');
 
 const MembersPage = lazyNamed<typeof import('./pages/MembersPage').MembersPage>(
   loadMembersPage,
@@ -239,6 +240,10 @@ const PhotocardPage = lazyNamed<typeof import('./pages/PhotocardPage').Photocard
   loadPhotocardPage,
   'PhotocardPage',
 );
+const GuidelinesPage = lazyNamed<typeof import('./pages/GuidelinesPage').GuidelinesPage>(
+  loadGuidelinesPage,
+  'GuidelinesPage',
+);
 
 const prefetchedPaths = new Set<string>();
 
@@ -272,6 +277,7 @@ export function preloadRoute(rawPath: string) {
   else if (path === '/contact') void loadContactPage();
   else if (path === '/blood-search') void loadBloodSearchPage();
   else if (path === '/photocard' || path === '/photocard-maker') void loadPhotocardPage();
+  else if (path === '/guidelines' || path === '/guide' || path === '/guides') void loadGuidelinesPage();
   else if (path === '/constitution') void loadConstitutionPage();
   else if (
     path === '/referral-ranking' ||
@@ -560,6 +566,9 @@ function getTitleForPath(path: string): string {
   if (lower === '/contact') return `যোগাযোগ — ${brand}`;
   if (lower === '/blood-search') return `জরুরি রক্ত সন্ধান — ${brand}`;
   if (lower === '/photocard' || lower === '/photocard-maker') return `ফটোকার্ড বানান — ${brand}`;
+  if (lower === '/guidelines' || lower === '/guide' || lower === '/guides') {
+    return `গাইডলাইন ও ভিডিও টিউটোরিয়াল — ${brand}`;
+  }
   if (lower === '/constitution') return `গঠনতন্ত্র — ${brand}`;
   if (
     lower === '/referral-ranking' ||
@@ -607,6 +616,7 @@ function AppRoutes() {
       loadDonatePage,
       loadContactPage,
       loadConstitutionPage,
+      loadGuidelinesPage,
     ];
 
     const warmRoutesWhenFast = async () => {
@@ -797,6 +807,9 @@ function AppRoutes() {
     if (lower === '/blood-search') return <BloodSearchPage navigate={navigate} />;
     if (lower === '/photocard' || lower === '/photocard-maker') {
       return <PhotocardPage navigate={navigate} />;
+    }
+    if (lower === '/guidelines' || lower === '/guide' || lower === '/guides') {
+      return <GuidelinesPage navigate={navigate} />;
     }
     if (lower === '/constitution') return <ConstitutionPage />;
     if (
