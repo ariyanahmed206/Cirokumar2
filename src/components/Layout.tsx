@@ -12,11 +12,11 @@ import {
   FileText,
   HeartHandshake,
   Home,
-  ImagePlus,
   Info,
   Mail,
   Menu,
   Newspaper,
+  Palette,
   PlayCircle,
   Share2,
   ShieldCheck,
@@ -50,7 +50,7 @@ interface LayoutProps {
 const PRIMARY_NAV = [
   { label: 'হোম', path: '/' },
   { label: 'সদস্য', path: '/members' },
-  { label: 'ফটোকার্ড বানান', path: '/photocard' },
+  { label: 'ডিজাইন স্টুডিও', path: '/studio' },
   { label: 'রক্ত সন্ধান', path: '/blood-search' },
   { label: 'গঠনতন্ত্র', path: '/constitution' },
   { label: 'কমিটি', path: '/committees' },
@@ -71,10 +71,10 @@ const MENU_CARDS: MenuCardItem[] = [
   { label: 'হোম', subtitle: 'প্রধান পাতা ও সারসংক্ষেপ', path: '/', icon: Home },
   { label: 'সদস্য প্রোফাইল', subtitle: 'সকল নিবন্ধিত সদস্য', path: '/members', icon: Users },
   {
-    label: 'ফটোকার্ড বানান',
-    subtitle: 'নাম ও ছবি দিয়ে কার্ড তৈরি',
-    path: '/photocard',
-    icon: ImagePlus,
+    label: 'ডিজাইন স্টুডিও',
+    subtitle: 'ফটোকার্ড, পোস্টার ও ছবি এডিট',
+    path: '/studio',
+    icon: Palette,
     accent: 'blue',
   },
   {
@@ -161,6 +161,15 @@ export function Layout({ currentPath, navigate, onGoBack, children }: LayoutProp
         (currentPath.startsWith('/member/') &&
           currentPath !== '/member/login' &&
           currentPath !== '/member/dashboard')
+      );
+    }
+    if (path === '/studio') {
+      return (
+        currentPath === '/studio' ||
+        currentPath === '/photocard' ||
+        currentPath === '/photocard-maker' ||
+        currentPath === '/quote-poster' ||
+        currentPath === '/poster'
       );
     }
     if (path === '/committees') return currentPath === '/committees' || currentPath.startsWith('/committee/');

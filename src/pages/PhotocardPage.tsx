@@ -20,6 +20,7 @@ import { useStore } from '../context/StoreContext';
 
 interface PhotocardPageProps {
   navigate: (path: string) => void;
+  embedded?: boolean;
 }
 
 const TEMPLATE_SRC = '/assets/aistudio/1797996885777_1dbee6e2.jpg';
@@ -71,7 +72,7 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
-export function PhotocardPage({ navigate }: PhotocardPageProps) {
+export function PhotocardPage({ navigate, embedded = false }: PhotocardPageProps) {
   const { currentMemberAuth, showToast } = useStore();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -488,10 +489,10 @@ export function PhotocardPage({ navigate }: PhotocardPageProps) {
     }
   };
 
-  return (
-    <section className="py-8 sm:py-12 bg-slate-50/70 min-h-[75vh]">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
-        {/* Page Heading */}
+  const content = (
+    <div className={embedded ? 'space-y-8' : 'max-w-5xl mx-auto px-4 sm:px-6 space-y-8'}>
+      {/* Page Heading (hidden when embedded in StudioPage) */}
+      {!embedded ? (
         <div className="text-center max-w-2xl mx-auto space-y-2">
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
             ফটোকার্ড বানান
@@ -500,6 +501,7 @@ export function PhotocardPage({ navigate }: PhotocardPageProps) {
             শুধু আপনার নাম লিখুন এবং ছবি আপলোড করে পছন্দমতো জুম ও পজিশন ঠিক করে চিরকুমার সংঘ, বাংলাদেশের অফিসিয়াল ফটোকার্ড ডাউনলোড করুন।
           </p>
         </div>
+      ) : null}
 
         {/* Main Editor Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -852,6 +854,8 @@ export function PhotocardPage({ navigate }: PhotocardPageProps) {
           </div>
         </div>
       </div>
-    </section>
   );
+
+  if (embedded) return content;
+  return <section className="py-8 sm:py-12 bg-slate-50/70 min-h-[75vh]">{content}</section>;
 }

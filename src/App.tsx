@@ -154,6 +154,7 @@ const loadAdminDashboardPage = () => import('./pages/AdminDashboardPage');
 const loadMemberDashboardPage = () => import('./pages/MemberDashboardPage');
 const loadReferralRankingPage = () => import('./pages/ReferralRankingPage');
 const loadPhotocardPage = () => import('./pages/PhotocardPage');
+const loadStudioPage = () => import('./pages/StudioPage');
 const loadGuidelinesPage = () => import('./pages/GuidelinesPage');
 
 const MembersPage = lazyNamed<typeof import('./pages/MembersPage').MembersPage>(
@@ -240,6 +241,10 @@ const PhotocardPage = lazyNamed<typeof import('./pages/PhotocardPage').Photocard
   loadPhotocardPage,
   'PhotocardPage',
 );
+const StudioPage = lazyNamed<typeof import('./pages/StudioPage').StudioPage>(
+  loadStudioPage,
+  'StudioPage',
+);
 const GuidelinesPage = lazyNamed<typeof import('./pages/GuidelinesPage').GuidelinesPage>(
   loadGuidelinesPage,
   'GuidelinesPage',
@@ -276,7 +281,15 @@ export function preloadRoute(rawPath: string) {
   else if (path === '/donate') void loadDonatePage();
   else if (path === '/contact') void loadContactPage();
   else if (path === '/blood-search') void loadBloodSearchPage();
-  else if (path === '/photocard' || path === '/photocard-maker') void loadPhotocardPage();
+  else if (
+    path === '/studio' ||
+    path === '/photocard' ||
+    path === '/photocard-maker' ||
+    path === '/quote-poster' ||
+    path === '/poster'
+  ) {
+    void loadStudioPage();
+  }
   else if (path === '/guidelines' || path === '/guide' || path === '/guides') void loadGuidelinesPage();
   else if (path === '/constitution') void loadConstitutionPage();
   else if (
@@ -565,6 +578,8 @@ function getTitleForPath(path: string): string {
   if (lower === '/donate') return `ডোনেট ও সহযোগিতা — ${brand}`;
   if (lower === '/contact') return `যোগাযোগ — ${brand}`;
   if (lower === '/blood-search') return `জরুরি রক্ত সন্ধান — ${brand}`;
+  if (lower === '/studio') return `ডিজাইন স্টুডিও — ${brand}`;
+  if (lower === '/quote-poster' || lower === '/poster') return `উক্তির পোস্টার বানান — ${brand}`;
   if (lower === '/photocard' || lower === '/photocard-maker') return `ফটোকার্ড বানান — ${brand}`;
   if (lower === '/guidelines' || lower === '/guide' || lower === '/guides') {
     return `গাইডলাইন ও ভিডিও টিউটোরিয়াল — ${brand}`;
@@ -805,8 +820,14 @@ function AppRoutes() {
     if (lower === '/donate') return <DonatePage />;
     if (lower === '/contact') return <ContactPage />;
     if (lower === '/blood-search') return <BloodSearchPage navigate={navigate} />;
+    if (lower === '/studio') {
+      return <StudioPage navigate={navigate} initialTab="photocard" />;
+    }
+    if (lower === '/quote-poster' || lower === '/poster') {
+      return <StudioPage navigate={navigate} initialTab="quote" />;
+    }
     if (lower === '/photocard' || lower === '/photocard-maker') {
-      return <PhotocardPage navigate={navigate} />;
+      return <StudioPage navigate={navigate} initialTab="photocard" />;
     }
     if (lower === '/guidelines' || lower === '/guide' || lower === '/guides') {
       return <GuidelinesPage navigate={navigate} />;
