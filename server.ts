@@ -828,8 +828,16 @@ async function recordModeratorActivity(
       | 'news'
       | 'committee'
       | 'committee_member'
+      | 'committee_change_request'
       | 'notification'
-      | 'contact_message';
+      | 'contact_message'
+      | 'live_chat_reply'
+      | 'live_chat_status'
+      | 'live_chat_delete'
+      | 'bulk_email'
+      | 'bulk_whatsapp'
+      | 'moderator_login'
+      | 'moderator_password';
     entityId: string;
     summary: string;
     beforeData?: Record<string, any> | null;
@@ -842,7 +850,14 @@ async function recordModeratorActivity(
   const username = overrideSession
     ? overrideSession.username
     : (res.locals.adminUser as string | undefined);
+  const division = overrideSession
+    ? overrideSession.division || null
+    : ((res.locals.adminDivision as string | null | undefined) || null);
   if (role !== 'moderator' || !username) return;
+
+  const enrichedAfterData = division
+    ? { ...(entry.afterData && typeof entry.afterData === 'object' ? entry.afterData : {}), division }
+    : (entry.afterData ?? null);
 
   const now = Date.now();
   const { error } = await supabase.from('moderator_activities').insert({
@@ -853,7 +868,7 @@ async function recordModeratorActivity(
     entity_id: entry.entityId,
     summary: entry.summary.slice(0, 300),
     before_data: entry.beforeData ?? null,
-    after_data: entry.afterData ?? null,
+    after_data: enrichedAfterData,
     created_at: new Date(now).toISOString(),
     expires_at: new Date(now + SEVEN_DAYS_MS).toISOString(),
   });
@@ -7894,6 +7909,21 @@ app.post('/api/admin/login', requireSupabase, rateLimit('auth', 15, 60_000), asy
   }
   const token = signSessionToken(target.username, role, division);
   setSessionCookie(req, res, token);
+  if (role === 'moderator') {
+    await recordModeratorActivity(
+      res,
+      {
+        action: 'update',
+        entityType: 'moderator_login',
+        entityId: target.id || target.username,
+        summary: division
+          ? `${division} বিভাগীয় মডারেটর ড্যাশবোর্ডে লগইন করেছেন`
+          : 'সাধারণ মডারেটর ড্যাশবোর্ডে লগইন করেছেন',
+        afterData: { division: division || null },
+      },
+      { username: target.username, role: 'moderator', division },
+    );
+  }
   res.json({ token, username: target.username, role, division });
 });
 
@@ -7937,6 +7967,12 @@ app.post('/api/admin/password', requireSupabase, requireStaff, async (req, res) 
     res.status(500).json({ error: 'পাসওয়ার্ড পরিবর্তন করা যায়নি' });
     return;
   }
+  await recordModeratorActivity(res, {
+    action: 'update',
+    entityType: 'moderator_password',
+    entityId: row.id || adminUser,
+    summary: 'নিজের লগইন পাসওয়ার্ড পরিবর্তন করেছেন',
+  });
   res.json({ ok: true });
 });
 
@@ -8085,17 +8121,31 @@ app.delete('/api/admin/accounts/:id', requireSupabase, requireSuperAdmin, async 
 });
 
 // Moderator Activity Log & 7-Day One-Click Undo (Super Admin ONLY)
+const NON_RESTORABLE_ACTIVITY_TYPES = new Set([
+  'committee_change_request',
+  'live_chat_reply',
+  'live_chat_status',
+  'live_chat_delete',
+  'bulk_email',
+  'bulk_whatsapp',
+  'moderator_login',
+  'moderator_password',
+]);
+
 app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req, res) => {
-  const { data, error } = await supabase!
-    .from('moderator_activities')
-    .select('*')
-    .not(
-      'entity_type',
-      'in',
-      '("member_edit_request","committee_change_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra","member_dm_message","member_audio_call")',
-    )
-    .order('created_at', { ascending: false })
-    .limit(200);
+  const [{ data, error }, extras] = await Promise.all([
+    supabase!
+      .from('moderator_activities')
+      .select('*')
+      .not(
+        'entity_type',
+        'in',
+        '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra","member_dm_message","member_audio_call")',
+      )
+      .order('created_at', { ascending: false })
+      .limit(300),
+    loadSiteExtras(),
+  ]);
 
   if (error) {
     if (isMissingSchemaError(error)) {
@@ -8106,20 +8156,30 @@ app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req
     return;
   }
 
-  const activities = (data || []).map((r: any) => ({
-    id: r.id,
-    actorUsername: r.actor_username,
-    action: r.action,
-    entityType: r.entity_type,
-    entityId: r.entity_id,
-    summary: r.summary,
-    beforeData: sanitizeActivitySnapshot(r.before_data),
-    afterData: sanitizeActivitySnapshot(r.after_data),
-    createdAt: r.created_at,
-    expiresAt: r.expires_at,
-    restoredAt: r.restored_at || null,
-    restoredBy: r.restored_by || null,
-  }));
+  const divMap = extras.staffDivisions || {};
+  const activities = (data || []).map((r: any) => {
+    const actor = String(r.actor_username || '');
+    const snapshotDiv =
+      r.after_data && typeof r.after_data === 'object' && typeof r.after_data.division === 'string'
+        ? normalizeDivisionName(r.after_data.division)
+        : null;
+    const currentDiv = actor ? normalizeDivisionName(divMap[actor.toLowerCase()]) : null;
+    return {
+      id: r.id,
+      actorUsername: actor,
+      actorDivision: snapshotDiv || currentDiv || null,
+      action: r.action,
+      entityType: r.entity_type,
+      entityId: r.entity_id,
+      summary: r.summary,
+      beforeData: sanitizeActivitySnapshot(r.before_data),
+      afterData: sanitizeActivitySnapshot(r.after_data),
+      createdAt: r.created_at,
+      expiresAt: r.expires_at,
+      restoredAt: r.restored_at || null,
+      restoredBy: r.restored_by || null,
+    };
+  });
 
   res.json({ activities, schemaPending: false });
 });
@@ -8197,7 +8257,11 @@ app.post('/api/admin/activities/:id/restore', requireSupabase, requireSuperAdmin
     } else {
       const table = tableByEntity[entityType];
       if (!table) {
-        res.status(400).json({ error: 'অজানা অ্যাক্টিভিটি ধরন' });
+        res.status(400).json({
+          error: NON_RESTORABLE_ACTIVITY_TYPES.has(entityType)
+            ? 'এই অ্যাক্টিভিটি শুধুমাত্র পর্যবেক্ষণের জন্য — এটি আনডু করা যায় না'
+            : 'অজানা অ্যাক্টিভিটি ধরন',
+        });
         return;
       }
       if (action === 'create') {
@@ -13538,6 +13602,28 @@ app.post('/api/admin/chat/threads/:id/reply', requireSupabase, requireStaff, asy
   thread.updatedAt = now;
   await chatSaveThread(thread);
 
+  const targetMeta = metaByThread[thread.id];
+  const targetDisplayName = targetMeta?.memberName || thread.visitorName || 'সদস্য';
+  const mediaLabel = safeImage && safeAudio ? 'ছবি ও ভয়েস' : safeImage ? 'ছবি' : safeAudio ? 'ভয়েস' : '';
+  const textSnippet = text ? text.replace(/\s+/g, ' ').slice(0, 80) : '';
+  await recordModeratorActivity(res, {
+    action: 'create',
+    entityType: 'live_chat_reply',
+    entityId: thread.id,
+    summary: `লাইভ চ্যাটে রিপ্লাই: ${targetDisplayName} (#${thread.shortCode})${
+      textSnippet ? ` — "${textSnippet}"` : mediaLabel ? ` (${mediaLabel})` : ''
+    }`,
+    afterData: {
+      threadId: thread.id,
+      shortCode: thread.shortCode,
+      memberName: targetDisplayName,
+      memberNo: targetMeta?.memberNo || null,
+      memberDivision: targetMeta?.memberDivision || null,
+      hasImage: Boolean(safeImage),
+      hasAudio: Boolean(safeAudio),
+    },
+  });
+
   res.status(201).json({
     ok: true,
     thread: toPublicChatThread(thread, metaByThread[thread.id]),
@@ -13576,6 +13662,19 @@ app.put('/api/admin/chat/threads/:id/status', requireSupabase, requireStaff, asy
   thread.status = status;
   thread.updatedAt = new Date().toISOString();
   await chatSaveThread(thread);
+  const statusTargetName = metaByThread[thread.id]?.memberName || thread.visitorName || 'সদস্য';
+  await recordModeratorActivity(res, {
+    action: 'update',
+    entityType: 'live_chat_status',
+    entityId: thread.id,
+    summary: `লাইভ চ্যাট ${status === 'closed' ? 'সমাপ্ত' : 'পুনরায় খোলা'}: ${statusTargetName} (#${thread.shortCode})`,
+    afterData: {
+      threadId: thread.id,
+      shortCode: thread.shortCode,
+      status,
+      memberDivision: metaByThread[thread.id]?.memberDivision || null,
+    },
+  });
   res.json({ ok: true, thread: toPublicChatThread(thread, metaByThread[thread.id]) });
 });
 
@@ -13590,6 +13689,15 @@ app.post('/api/admin/chat/threads/delete-bulk', requireSupabase, requireStaff, a
     return;
   }
   const result = await chatSoftDeleteThreadsForAdmin(rawIds);
+  if (result.deletedIds.length > 0) {
+    await recordModeratorActivity(res, {
+      action: 'bulk_remove',
+      entityType: 'live_chat_delete',
+      entityId: result.deletedIds[0],
+      summary: `${result.deletedIds.length} টি লাইভ চ্যাট ইনবক্স থেকে মুছে ফেলেছেন`,
+      afterData: { deletedCount: result.deletedIds.length },
+    });
+  }
   res.json({
     ok: true,
     deletedIds: result.deletedIds,
@@ -13609,6 +13717,13 @@ app.delete('/api/admin/chat/threads/:id', requireSupabase, requireStaff, async (
     res.status(404).json({ error: 'চ্যাট কথোপকথন পাওয়া যায়নি' });
     return;
   }
+  await recordModeratorActivity(res, {
+    action: 'delete',
+    entityType: 'live_chat_delete',
+    entityId: id,
+    summary: `১ টি লাইভ চ্যাট ইনবক্স থেকে মুছে ফেলেছেন`,
+    afterData: { threadId: id },
+  });
   res.json({ ok: true, deletedId: id, expiresAt: result.expiresAt });
 });
 
@@ -13970,6 +14085,24 @@ app.post('/api/admin/bulk-email', requireSupabase, requireStaff, async (req, res
         lastError = String(e?.message || 'SMTP ত্রুটি');
       }
     }
+  }
+
+  if (sentCount > 0 || failedCount > 0) {
+    await recordModeratorActivity(res, {
+      action: 'bulk_add',
+      entityType: 'bulk_email',
+      entityId: makeId('bmail'),
+      summary: `${divScope ? `[${divScope} বিভাগ] ` : ''}বাল্ক ইমেইল (${sentCount} সফল${
+        failedCount > 0 ? `, ${failedCount} ব্যর্থ` : ''
+      }): "${subject.slice(0, 90)}"`,
+      afterData: {
+        subject: subject.slice(0, 120),
+        totalRecipients: recipients.length,
+        sentCount,
+        failedCount,
+        division: divScope || null,
+      },
+    });
   }
 
   if (sentCount === 0 && failedCount > 0) {
@@ -17381,6 +17514,20 @@ app.post('/api/admin/bulk-whatsapp', requireSupabase, requireStaff, async (req, 
     invalid: results.filter((r) => r.status === 'invalid_number').length,
     failed: results.filter((r) => r.status === 'failed').length,
   };
+
+  await recordModeratorActivity(res, {
+    action: 'bulk_add',
+    entityType: 'bulk_whatsapp',
+    entityId: makeId('bwa'),
+    summary: `বাল্ক হোয়াটসঅ্যাপ (${summary.sent} সফল, ${summary.noWhatsapp} WA নেই, ${
+      summary.failed + summary.invalid + summary.templateRequired
+    } ব্যর্থ)`,
+    afterData: {
+      mode,
+      totalRequested: memberIds.length,
+      ...summary,
+    },
+  });
 
   res.json({ ok: true, results, summary });
 });

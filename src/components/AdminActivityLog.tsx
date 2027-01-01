@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { CheckCircle2, Clock, Copy, RefreshCw, Undo2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { CheckCircle2, Clock, Copy, RefreshCw, Search, ShieldCheck, Undo2, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { ModeratorActionType, ModeratorEntityType } from '../types';
+import { ModeratorActionType, ModeratorActivity, ModeratorEntityType } from '../types';
 import { toBnDigits } from '../utils/bengali';
 
 export const SUPABASE_MIGRATION_SQL = `alter table public.admins add column if not exists role text not null default 'admin';
@@ -172,6 +172,17 @@ grant all privileges on table public.live_chat_messages to service_role;
 grant all privileges on table public.live_chat_fb_config to service_role;
 notify pgrst, 'reload schema';`;
 
+const RESTORABLE_ENTITIES = new Set<ModeratorEntityType>([
+  'member',
+  'notice',
+  'event',
+  'news',
+  'committee',
+  'committee_member',
+  'notification',
+  'contact_message',
+]);
+
 const ACTION_LABEL: Record<ModeratorActionType, { text: string; color: string }> = {
   create: { text: 'নতুন যোগ', color: 'text-emerald-700' },
   update: { text: 'সম্পাদনা', color: 'text-blue-700' },
@@ -187,10 +198,76 @@ const ENTITY_LABEL: Record<ModeratorEntityType, string> = {
   news: 'নিউজ',
   committee: 'কমিটি',
   committee_member: 'কমিটি সদস্য',
+  committee_change_request: 'কমিটি অনুরোধ',
   notification: 'বিজ্ঞপ্তি',
   contact_message: 'বার্তা',
   poll: 'ভোট ও পোল',
+  live_chat_reply: 'লাইভ চ্যাট রিপ্লাই',
+  live_chat_status: 'চ্যাট স্ট্যাটাস',
+  live_chat_delete: 'চ্যাট ডিলিট',
+  bulk_email: 'বাল্ক ইমেইল',
+  bulk_whatsapp: 'বাল্ক হোয়াটসঅ্যাপ',
+  moderator_login: 'লগইন',
+  moderator_password: 'পাসওয়ার্ড পরিবর্তন',
 };
+
+function getActionMeta(act: ModeratorActivity): { text: string; color: string } {
+  switch (act.entityType) {
+    case 'live_chat_reply':
+      return { text: 'রিপ্লাই', color: 'text-blue-700' };
+    case 'live_chat_status':
+      return { text: 'স্ট্যাটাস আপডেট', color: 'text-slate-700' };
+    case 'live_chat_delete':
+      return { text: 'চ্যাট মুছে ফেলা', color: 'text-red-700' };
+    case 'bulk_email':
+      return { text: 'ইমেইল প্রেরণ', color: 'text-indigo-700' };
+    case 'bulk_whatsapp':
+      return { text: 'WA প্রেরণ', color: 'text-emerald-700' };
+    case 'committee_change_request':
+      return { text: 'অনুমোদন অনুরোধ', color: 'text-amber-700' };
+    case 'moderator_login':
+      return { text: 'লগইন', color: 'text-emerald-700' };
+    case 'moderator_password':
+      return { text: 'সিকিউরিটি', color: 'text-purple-700' };
+    default:
+      return ACTION_LABEL[act.action] || { text: act.action, color: 'text-slate-700' };
+  }
+}
+
+type CategoryFilter =
+  | 'all'
+  | 'content'
+  | 'committee'
+  | 'chat'
+  | 'bulk'
+  | 'security'
+  | 'active'
+  | 'restored';
+
+function matchesCategory(act: ModeratorActivity, filter: CategoryFilter): boolean {
+  const expired = new Date(act.expiresAt).getTime() <= Date.now();
+  const restorable = RESTORABLE_ENTITIES.has(act.entityType);
+  switch (filter) {
+    case 'content':
+      return ['member', 'notice', 'event', 'news', 'notification', 'contact_message', 'poll'].includes(
+        act.entityType,
+      );
+    case 'committee':
+      return ['committee', 'committee_member', 'committee_change_request'].includes(act.entityType);
+    case 'chat':
+      return ['live_chat_reply', 'live_chat_status', 'live_chat_delete'].includes(act.entityType);
+    case 'bulk':
+      return ['bulk_email', 'bulk_whatsapp'].includes(act.entityType);
+    case 'security':
+      return ['moderator_login', 'moderator_password'].includes(act.entityType);
+    case 'active':
+      return restorable && !act.restoredAt && !expired;
+    case 'restored':
+      return Boolean(act.restoredAt);
+    default:
+      return true;
+  }
+}
 
 function formatDateTimeBn(iso: string): string {
   const d = new Date(iso);
@@ -256,26 +333,76 @@ export function SchemaMigrationNotice() {
 export function AdminActivityLog() {
   const {
     moderatorActivities,
+    staffAccounts,
     schemaPending,
     refreshModeratorActivities,
+    refreshStaffAccounts,
     restoreModeratorActivity,
     showToast,
   } = useStore();
-  const [filter, setFilter] = useState<'all' | 'active' | 'restored' | 'expired'>('all');
+  const [filter, setFilter] = useState<CategoryFilter>('all');
+  const [selectedModerator, setSelectedModerator] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
-  const filtered = moderatorActivities.filter((act) => {
-    const expired = new Date(act.expiresAt).getTime() <= Date.now();
-    if (filter === 'active') return !act.restoredAt && !expired;
-    if (filter === 'restored') return Boolean(act.restoredAt);
-    if (filter === 'expired') return !act.restoredAt && expired;
-    return true;
-  });
+  // Build unified moderator directory with division & activity counts
+  const moderatorSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      { username: string; division: string | null; count: number; lastAt: string | null }
+    >();
+    for (const acc of staffAccounts) {
+      if (acc.role !== 'moderator') continue;
+      const key = acc.username.toLowerCase();
+      map.set(key, {
+        username: acc.username,
+        division: acc.division || null,
+        count: 0,
+        lastAt: null,
+      });
+    }
+    for (const act of moderatorActivities) {
+      const key = act.actorUsername.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (!existing.division && act.actorDivision) existing.division = act.actorDivision;
+        if (!existing.lastAt || new Date(act.createdAt) > new Date(existing.lastAt)) {
+          existing.lastAt = act.createdAt;
+        }
+      } else {
+        map.set(key, {
+          username: act.actorUsername,
+          division: act.actorDivision || null,
+          count: 1,
+          lastAt: act.createdAt,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.username.localeCompare(b.username));
+  }, [staffAccounts, moderatorActivities]);
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return moderatorActivities.filter((act) => {
+      if (selectedModerator !== 'all' && act.actorUsername.toLowerCase() !== selectedModerator.toLowerCase()) {
+        return false;
+      }
+      if (!matchesCategory(act, filter)) return false;
+      if (!q) return true;
+      return (
+        act.actorUsername.toLowerCase().includes(q) ||
+        act.summary.toLowerCase().includes(q) ||
+        (act.actorDivision || '').toLowerCase().includes(q) ||
+        (ENTITY_LABEL[act.entityType] || '').toLowerCase().includes(q)
+      );
+    });
+  }, [moderatorActivities, selectedModerator, filter, searchQuery]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await refreshModeratorActivities();
+    await Promise.all([refreshModeratorActivities(), refreshStaffAccounts()]);
     setRefreshing(false);
   };
 
@@ -294,64 +421,151 @@ export function AdminActivityLog() {
     <div className="space-y-5">
       {schemaPending ? <SchemaMigrationNotice /> : null}
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900">মডারেটর অ্যাক্টিভিটি</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              মডারেটরদের সকল যোগ, সম্পাদনা ও মুছে ফেলার ইতিহাস এখানে সংরক্ষিত থাকে। ৭ দিনের মধ্যে এক ক্লিকে আনডু (রিস্টোর) করা যাবে।
+              কোন মডারেটর কখন লগইন করেছেন, কী যোগ/সম্পাদনা/মুছে ফেলেছেন, কোন কমিটির অনুরোধ পাঠিয়েছেন, লাইভ চ্যাটে কী রিপ্লাই দিয়েছেন এবং বাল্ক ইমেইল পাঠিয়েছেন — সব এখানে দেখা যাবে। সদস্য/কন্টেন্ট পরিবর্তন ৭ দিনের মধ্যে আনডু করা যাবে।
             </p>
           </div>
           <button
             type="button"
             onClick={handleRefresh}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             <span>রিফ্রেশ</span>
           </button>
         </div>
 
-        {/* Filter bar */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-          {(
-            [
-              { id: 'all', label: 'সব' },
-              { id: 'active', label: 'রিস্টোরযোগ্য' },
-              { id: 'restored', label: 'রিস্টোরকৃত' },
-              { id: 'expired', label: 'মেয়াদ শেষ' },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilter(f.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                filter === f.id
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
+        {/* Per-Moderator Quick Filter Summary */}
+        {moderatorSummaries.length > 0 ? (
+          <div className="space-y-2">
+            <p className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-blue-700" />
+              <span>মডারেটর অনুযায়ী ফিল্টার করুন</span>
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedModerator('all')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  selectedModerator === 'all'
+                    ? 'bg-blue-700 text-white border-blue-700'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                সকল মডারেটর ({toBnDigits(moderatorActivities.length)})
+              </button>
+              {moderatorSummaries.map((m) => {
+                const active = selectedModerator.toLowerCase() === m.username.toLowerCase();
+                return (
+                  <button
+                    key={m.username}
+                    type="button"
+                    onClick={() => setSelectedModerator(active ? 'all' : m.username)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-slate-800 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
+                    }`}
+                  >
+                    <span>{m.username}</span>
+                    {m.division ? (
+                      <span
+                        className={`px-1.5 py-0.5 text-[10px] rounded font-bold ${
+                          active
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        }`}
+                      >
+                        {m.division}
+                      </span>
+                    ) : null}
+                    <span
+                      className={`tabular-nums text-[11px] ${
+                        active ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      ({toBnDigits(m.count)})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {/* Search + Category Filter Bar */}
+        <div className="space-y-3 border-b border-slate-200 pb-3.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="মডারেটরের নাম, বিভাগ বা কাজের বিবরণ লিখুন..."
+              className="w-full pl-9 pr-9 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="সার্চ মুছুন"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'সব' },
+                { id: 'committee', label: 'কমিটি ও অনুরোধ' },
+                { id: 'chat', label: 'লাইভ চ্যাট' },
+                { id: 'bulk', label: 'বাল্ক নোটিশ' },
+                { id: 'content', label: 'সদস্য ও কন্টেন্ট' },
+                { id: 'security', label: 'লগইন ও সিকিউরিটি' },
+                { id: 'active', label: 'রিস্টোরযোগ্য' },
+                { id: 'restored', label: 'রিস্টোরকৃত' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  filter === f.id
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {filtered.length === 0 ? (
           <div className="py-12 text-center text-sm text-slate-500">
-            এই তালিকায় এখনও কোনো মডারেটর অ্যাক্টিভিটি নেই।
+            এই ফিল্টারে এখনও কোনো মডারেটর অ্যাক্টিভিটি পাওয়া যায়নি।
           </div>
         ) : (
           <ul className="divide-y divide-slate-200">
             {filtered.map((act) => {
-              const actionMeta = ACTION_LABEL[act.action] || {
-                text: act.action,
-                color: 'text-slate-700',
-              };
+              const actionMeta = getActionMeta(act);
               const entityText = ENTITY_LABEL[act.entityType] || act.entityType;
+              const isRestorable = RESTORABLE_ENTITIES.has(act.entityType);
               const remaining = getRemainingLabel(act.expiresAt);
-              const canRestore = !act.restoredAt && !remaining.expired;
+              const canRestore = isRestorable && !act.restoredAt && !remaining.expired;
+              const reqStatus =
+                act.entityType === 'committee_change_request' && act.afterData
+                  ? String(act.afterData.status || 'pending')
+                  : null;
 
               return (
                 <li
@@ -359,7 +573,7 @@ export function AdminActivityLog() {
                   className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                 >
                   <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                       <span className={`font-bold ${actionMeta.color}`}>{actionMeta.text}</span>
                       <span className="text-slate-300" aria-hidden="true">
                         ·
@@ -368,9 +582,35 @@ export function AdminActivityLog() {
                       <span className="text-slate-300" aria-hidden="true">
                         ·
                       </span>
-                      <span className="text-slate-500">
-                        মডারেটর: <strong className="text-slate-800">{act.actorUsername}</strong>
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedModerator(act.actorUsername)}
+                        className="text-slate-500 hover:underline cursor-pointer"
+                      >
+                        মডারেটর: <strong className="text-slate-900">{act.actorUsername}</strong>
+                      </button>
+                      {act.actorDivision ? (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                          {act.actorDivision} বিভাগ
+                        </span>
+                      ) : null}
+                      {reqStatus ? (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${
+                            reqStatus === 'approved'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : reqStatus === 'rejected'
+                                ? 'bg-red-50 text-red-700 border-red-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {reqStatus === 'approved'
+                            ? 'অনুমোদিত'
+                            : reqStatus === 'rejected'
+                              ? 'বাতিল'
+                              : 'অপেক্ষমাণ'}
+                        </span>
+                      ) : null}
                     </div>
 
                     <p className="text-sm font-semibold text-slate-900 break-words">
@@ -379,7 +619,7 @@ export function AdminActivityLog() {
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 tabular-nums">
                       <span>{formatDateTimeBn(act.createdAt)}</span>
-                      {!act.restoredAt ? (
+                      {isRestorable && !act.restoredAt ? (
                         <span
                           className={`inline-flex items-center gap-1 ${
                             remaining.expired ? 'text-slate-400' : 'text-amber-700 font-medium'
@@ -393,7 +633,12 @@ export function AdminActivityLog() {
                   </div>
 
                   <div className="shrink-0">
-                    {act.restoredAt ? (
+                    {!isRestorable ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                        <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
+                        <span>লগ সংরক্ষিত</span>
+                      </span>
+                    ) : act.restoredAt ? (
                       <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                         <CheckCircle2 className="w-4 h-4" />
                         <span>রিস্টোরকৃত ({act.restoredBy || 'এডমিন'})</span>

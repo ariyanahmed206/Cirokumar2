@@ -326,13 +326,22 @@ export type ModeratorEntityType =
   | 'news'
   | 'committee'
   | 'committee_member'
+  | 'committee_change_request'
   | 'notification'
   | 'contact_message'
-  | 'poll';
+  | 'poll'
+  | 'live_chat_reply'
+  | 'live_chat_status'
+  | 'live_chat_delete'
+  | 'bulk_email'
+  | 'bulk_whatsapp'
+  | 'moderator_login'
+  | 'moderator_password';
 
 export interface ModeratorActivity {
   id: string;
   actorUsername: string;
+  actorDivision?: string | null;
   action: ModeratorActionType;
   entityType: ModeratorEntityType;
   entityId: string;

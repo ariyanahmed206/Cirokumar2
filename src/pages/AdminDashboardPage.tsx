@@ -191,8 +191,21 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
     }
     return isSuperAdmin || !item.adminOnly;
   });
+  const restorableEntityTypes = new Set([
+    'member',
+    'notice',
+    'event',
+    'news',
+    'committee',
+    'committee_member',
+    'notification',
+    'contact_message',
+  ]);
   const activeUndoCount = moderatorActivities.filter(
-    (a) => !a.restoredAt && new Date(a.expiresAt).getTime() > Date.now(),
+    (a) =>
+      restorableEntityTypes.has(a.entityType) &&
+      !a.restoredAt &&
+      new Date(a.expiresAt).getTime() > Date.now(),
   ).length;
   const pendingEditsCount = memberEditRequests.filter((r) => r.status === 'pending').length;
   const pendingCommitteeRequestsCount = committeeChangeRequests.filter(
