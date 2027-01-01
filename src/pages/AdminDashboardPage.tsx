@@ -187,7 +187,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const isDivisionalModerator = currentRole === 'moderator' && Boolean(currentDivision);
   const visibleTabs = TABS.filter((item) => {
     if (isDivisionalModerator) {
-      return item.id === 'committees' || item.id === 'live_chat';
+      return item.id === 'committees' || item.id === 'live_chat' || item.id === 'bulk_notice';
     }
     return isSuperAdmin || !item.adminOnly;
   });
@@ -408,7 +408,13 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   }, [tab]);
 
   useEffect(() => {
-    if (isDivisionalModerator && tab && tab !== 'committees' && tab !== 'live_chat') {
+    if (
+      isDivisionalModerator &&
+      tab &&
+      tab !== 'committees' &&
+      tab !== 'live_chat' &&
+      tab !== 'bulk_notice'
+    ) {
       setTab(null);
       return;
     }
@@ -1190,7 +1196,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
           <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs sm:text-sm text-blue-950 flex items-start gap-2.5">
             <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              আপনি <strong>{currentDivision}</strong> বিভাগের মডারেটর। আপনি শুধু আপনার বিভাগের কমিটিগুলো পরিচালনা এবং আপনার বিভাগের লগিন করা সদস্যদের লাইভ চ্যাটে রিপ্লাই দিতে পারবেন। কমিটিতে যেকোনো পরিবর্তন এডমিন অনুমোদনের পর কার্যকর হবে।
+              আপনি <strong>{currentDivision}</strong> বিভাগের মডারেটর। আপনি শুধু আপনার বিভাগের কমিটিগুলো পরিচালনা, ইমেইলে বাল্ক নোটিশ পাঠানো এবং আপনার বিভাগের লগিন করা সদস্যদের লাইভ চ্যাটে রিপ্লাই দিতে পারবেন। কমিটিতে যেকোনো পরিবর্তন এডমিন অনুমোদনের পর কার্যকর হবে।
             </p>
           </div>
         ) : null}
@@ -1235,7 +1241,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   highlightMeta = chatUnreadCount > 0;
                   break;
                 case 'bulk_notice':
-                  metaText = 'ইমেল ও হোয়াটসঅ্যাপ';
+                  metaText = isDivisionalModerator
+                    ? `${currentDivision} বিভাগে ইমেইল`
+                    : 'ইমেল ও হোয়াটসঅ্যাপ';
                   break;
                 case 'notices':
                   metaText = `${toBnDigits(state.notices.length)} টি নোটিশ`;
@@ -3550,7 +3558,7 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                         নতুন এডমিন বা মডারেটর যোগ করুন
                       </h2>
                       <p className="text-xs text-slate-500">
-                        সাধারণ মডারেটর সদস্য, নোটিশ, ইভেন্ট ও কমিটি পরিচালনা করতে পারবে। বিভাগীয় মডারেটর শুধু তার বিভাগের কমিটি (এডমিন অনুমোদন সাপেক্ষে) এবং ওই বিভাগের লগিন করা সদস্যদের লাইভ চ্যাট পরিচালনা করতে পারবে।
+                        সাধারণ মডারেটর সদস্য, নোটিশ, ইভেন্ট ও কমিটি পরিচালনা করতে পারবে। বিভাগীয় মডারেটর শুধু তার বিভাগের কমিটি (এডমিন অনুমোদন সাপেক্ষে), নিজ বিভাগের সদস্যদের ইমেইলে বাল্ক নোটিশ এবং ওই বিভাগের লগিন করা সদস্যদের লাইভ চ্যাট পরিচালনা করতে পারবে।
                       </p>
                     </div>
                     <div>

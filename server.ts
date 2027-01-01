@@ -656,6 +656,8 @@ function isDivisionalAllowedPath(req: Request): boolean {
     rawPath.startsWith('/api/committees') ||
     rawPath === '/api/admin/committee-requests' ||
     rawPath.startsWith('/api/admin/chat/threads') ||
+    rawPath === '/api/admin/bulk-channels' ||
+    rawPath === '/api/admin/bulk-email' ||
     rawPath === '/api/admin/password' ||
     rawPath === '/api/admin/warm-thumb-bundle'
   );
@@ -13814,16 +13816,19 @@ function formatBulkEmailHtml(subject: string, message: string, viewUrl?: string)
 }
 
 app.get('/api/admin/bulk-channels', requireSupabase, requireStaff, (_req, res) => {
+  const divScope = getDivisionalModScope(res);
   const env = getBulkChannelEnv();
   res.json({
     emailConfigured: env.emailConfigured,
     emailProvider: env.emailProvider,
-    whatsappConfigured: env.whatsappConfigured,
+    whatsappConfigured: divScope ? false : env.whatsappConfigured,
     defaultTemplateName: env.waTemplateName || 'hello_world',
+    scopedDivision: divScope || null,
   });
 });
 
 app.post('/api/admin/bulk-email', requireSupabase, requireStaff, async (req, res) => {
+  const divScope = getDivisionalModScope(res);
   const env = getBulkChannelEnv();
   if (!env.emailConfigured) {
     res.status(400).json({
@@ -13858,7 +13863,7 @@ app.post('/api/admin/bulk-email', requireSupabase, requireStaff, async (req, res
     return;
   }
 
-  let query = supabase!.from('members').select('id, email').not('email', 'is', null);
+  let query = supabase!.from('members').select('id, email, area').not('email', 'is', null);
   if (!sendToAll && memberIds.length <= 500) {
     query = query.in('id', memberIds);
   }
@@ -13872,6 +13877,18 @@ app.post('/api/admin/bulk-email', requireSupabase, requireStaff, async (req, res
   const emailSet = new Set<string>();
   for (const row of rows || []) {
     if (allowedSet && !allowedSet.has(String(row.id))) continue;
+    if (divScope) {
+      const rowDiv = detectDivisionFromMemberArea(row.area);
+      if (rowDiv !== divScope) {
+        if (!sendToAll) {
+          res.status(403).json({
+            error: `বিভাগীয় মডারেটর শুধুমাত্র ${divScope} বিভাগের সদস্যদের কাছে ইমেইল পাঠাতে পারবেন।`,
+          });
+          return;
+        }
+        continue;
+      }
+    }
     const em = cleanText(row.email, 160).toLowerCase();
     if (em && isValidEmail(em)) {
       emailSet.add(em);
@@ -13880,7 +13897,11 @@ app.post('/api/admin/bulk-email', requireSupabase, requireStaff, async (req, res
 
   const recipients = Array.from(emailSet);
   if (recipients.length === 0) {
-    res.status(400).json({ error: 'নির্বাচিত সদস্যদের মধ্যে কোনো বৈধ ইমেইল পাওয়া যায়নি' });
+    res.status(400).json({
+      error: divScope
+        ? `${divScope} বিভাগের নির্বাচিত সদস্যদের মধ্যে কোনো বৈধ ইমেইল পাওয়া যায়নি`
+        : 'নির্বাচিত সদস্যদের মধ্যে কোনো বৈধ ইমেইল পাওয়া যায়নি',
+    });
     return;
   }
 
@@ -17212,6 +17233,12 @@ app.get('/api/public/letter/:id', requireSupabase, async (req, res) => {
 });
 
 app.post('/api/admin/bulk-whatsapp', requireSupabase, requireStaff, async (req, res) => {
+  if (getDivisionalModScope(res)) {
+    res.status(403).json({
+      error: 'বিভাগীয় মডারেটর শুধুমাত্র নিজ বিভাগের সদস্যদের কাছে ইমেইলে বাল্ক নোটিশ পাঠাতে পারবেন।',
+    });
+    return;
+  }
   const env = getBulkChannelEnv();
   if (!env.whatsappConfigured) {
     res.status(400).json({

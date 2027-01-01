@@ -20,6 +20,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { Member } from '../types';
 import { toBnDigits } from '../utils/bengali';
+import { parseMemberLocation } from '../data/bdLocations';
 import { ConfirmActionModal } from './ConfirmActionModal';
 
 const NO_WA_STORAGE_KEY = 'cksb_no_whatsapp_members_v1';
@@ -92,7 +93,15 @@ function personalizeText(template: string, member: Member): string {
 }
 
 export function AdminBulkNoticePanel() {
-  const { state, getAuthHeaders, showToast } = useStore();
+  const { state, currentRole, currentDivision, getAuthHeaders, showToast } = useStore();
+  const isDivisionalModerator = currentRole === 'moderator' && Boolean(currentDivision);
+
+  const scopedMembers = useMemo(() => {
+    if (!isDivisionalModerator || !currentDivision) return state.members;
+    return state.members.filter(
+      (m) => parseMemberLocation(m.area || '').division === currentDivision,
+    );
+  }, [isDivisionalModerator, currentDivision, state.members]);
 
   const [channelStatus, setChannelStatus] = useState<ChannelStatus | null>(null);
   const [search, setSearch] = useState('');
@@ -101,7 +110,7 @@ export function AdminBulkNoticePanel() {
   const [confirmSendChannel, setConfirmSendChannel] = useState<'email' | 'wa' | null>(null);
   const [filterMode, setFilterMode] = useState<
     'all' | 'selected' | 'has_email' | 'has_phone' | 'has_wa' | 'no_wa'
-  >('all');
+  >(() => (isDivisionalModerator ? 'has_email' : 'all'));
 
   const [noWhatsappIds, setNoWhatsappIds] = useState<Set<string>>(() => {
     try {
@@ -180,20 +189,22 @@ export function AdminBulkNoticePanel() {
 
   // Select all reachable members once members load
   useEffect(() => {
-    if (!initializedSelection && state.members.length > 0) {
+    if (!initializedSelection && scopedMembers.length > 0) {
       const initial = new Set<string>();
-      state.members.forEach((m) => {
-        if (isValidEmail(m.email) || normalizeBdPhone(m.phone)) {
+      scopedMembers.forEach((m) => {
+        if (isDivisionalModerator) {
+          if (isValidEmail(m.email)) initial.add(m.id);
+        } else if (isValidEmail(m.email) || normalizeBdPhone(m.phone)) {
           initial.add(m.id);
         }
       });
       setSelectedIds(initial);
       setInitializedSelection(true);
     }
-  }, [state.members, initializedSelection]);
+  }, [scopedMembers, initializedSelection, isDivisionalModerator]);
 
   const memberContactRows = useMemo(() => {
-    return state.members.map((m) => {
+    return scopedMembers.map((m) => {
       const cleanEmail = isValidEmail(m.email) ? m.email!.trim() : '';
       const waDigits = normalizeBdPhone(m.phone);
       const isFlaggedNoWa = noWhatsappIds.has(m.id) || waStatuses[m.id] === 'no_whatsapp';
@@ -207,7 +218,7 @@ export function AdminBulkNoticePanel() {
         isFlaggedNoWa,
       };
     });
-  }, [state.members, noWhatsappIds, waStatuses]);
+  }, [scopedMembers, noWhatsappIds, waStatuses]);
 
   const stats = useMemo(() => {
     let withEmail = 0;
@@ -231,12 +242,12 @@ export function AdminBulkNoticePanel() {
 
   const uniqueAreas = useMemo(() => {
     const set = new Set<string>();
-    state.members.forEach((m) => {
+    scopedMembers.forEach((m) => {
       const a = (m.area || '').trim();
       if (a) set.add(a);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'bn'));
-  }, [state.members]);
+  }, [scopedMembers]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -593,9 +604,22 @@ export function AdminBulkNoticePanel() {
       <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">বাল্ক নোটিশ (ইমেইল ও হোয়াটসঅ্যাপ)</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900">
+                {isDivisionalModerator
+                  ? `বাল্ক নোটিশ — ইমেইল (${currentDivision} বিভাগ)`
+                  : 'বাল্ক নোটিশ (ইমেইল ও হোয়াটসঅ্যাপ)'}
+              </h2>
+              {isDivisionalModerator ? (
+                <span className="px-2 py-0.5 text-[11px] font-bold rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  শুধু {currentDivision} বিভাগ
+                </span>
+              ) : null}
+            </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              সদস্যদের ফোন নম্বর ও ইমেইল তালিকা দেখুন এবং একসাথে সবার ইমেইলে মেইল বা হোয়াটসঅ্যাপে বার্তা পাঠান।
+              {isDivisionalModerator
+                ? `আপনি শুধুমাত্র ${currentDivision} বিভাগের সদস্যদের কাছে ইমেইলে বাল্ক নোটিশ পাঠাতে পারবেন।`
+                : 'সদস্যদের ফোন নম্বর ও ইমেইল তালিকা দেখুন এবং একসাথে সবার ইমেইলে মেইল বা হোয়াটসঅ্যাপে বার্তা পাঠান।'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -613,27 +637,35 @@ export function AdminBulkNoticePanel() {
                   : 'ইমেইল: Gmail/BCC মোড'}
               </span>
             </span>
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium border ${
-                channelStatus?.whatsappConfigured
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : 'bg-slate-50 text-slate-600 border-slate-200'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>
-                {channelStatus?.whatsappConfigured
-                  ? 'WhatsApp Cloud API যুক্ত'
-                  : 'WhatsApp: ডিরেক্ট কিউ ও ব্রডকাস্ট'}
+            {!isDivisionalModerator ? (
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium border ${
+                  channelStatus?.whatsappConfigured
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-slate-50 text-slate-600 border-slate-200'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>
+                  {channelStatus?.whatsappConfigured
+                    ? 'WhatsApp Cloud API যুক্ত'
+                    : 'WhatsApp: ডিরেক্ট কিউ ও ব্রডকাস্ট'}
+                </span>
               </span>
-            </span>
+            ) : null}
           </div>
         </div>
 
         {/* Summary Stats */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div
+          className={`grid gap-3 ${
+            isDivisionalModerator ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
+          }`}
+        >
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <p className="text-[11px] font-medium text-slate-500">মোট সদস্য</p>
+            <p className="text-[11px] font-medium text-slate-500">
+              {isDivisionalModerator ? `${currentDivision} বিভাগের মোট সদস্য` : 'মোট সদস্য'}
+            </p>
             <p className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
               {toBnDigits(stats.total)} জন
             </p>
@@ -644,12 +676,14 @@ export function AdminBulkNoticePanel() {
               {toBnDigits(stats.withEmail)} জন
             </p>
           </div>
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
-            <p className="text-[11px] font-medium text-emerald-700">হোয়াটসঅ্যাপ উপযোগী নম্বর</p>
-            <p className="text-xl font-bold text-emerald-900 tabular-nums mt-0.5">
-              {toBnDigits(stats.withWa)} জন
-            </p>
-          </div>
+          {!isDivisionalModerator ? (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+              <p className="text-[11px] font-medium text-emerald-700">হোয়াটসঅ্যাপ উপযোগী নম্বর</p>
+              <p className="text-xl font-bold text-emerald-900 tabular-nums mt-0.5">
+                {toBnDigits(stats.withWa)} জন
+              </p>
+            </div>
+          ) : null}
           <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3">
             <p className="text-[11px] font-medium text-indigo-700">বর্তমানে নির্বাচিত</p>
             <p className="text-xl font-bold text-indigo-900 tabular-nums mt-0.5">
@@ -697,19 +731,21 @@ export function AdminBulkNoticePanel() {
               >
                 সব ইমেইল ({toBnDigits(stats.withEmail)})
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = new Set<string>();
-                  memberContactRows.forEach((r) => {
-                    if (r.hasWhatsappLikely) next.add(r.member.id);
-                  });
-                  setSelectedIds(next);
-                }}
-                className="px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
-              >
-                সব হোয়াটসঅ্যাপ ({toBnDigits(stats.withWa)})
-              </button>
+              {!isDivisionalModerator ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = new Set<string>();
+                    memberContactRows.forEach((r) => {
+                      if (r.hasWhatsappLikely) next.add(r.member.id);
+                    });
+                    setSelectedIds(next);
+                  }}
+                  className="px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                >
+                  সব হোয়াটসঅ্যাপ ({toBnDigits(stats.withWa)})
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
@@ -760,15 +796,20 @@ export function AdminBulkNoticePanel() {
           </div>
 
           <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ['all', `সবাই (${toBnDigits(stats.total)})`],
-                ['selected', `নির্বাচিত (${toBnDigits(selectedIds.size)})`],
-                ['has_email', `ইমেইল (${toBnDigits(stats.withEmail)})`],
-                ['has_wa', `হোয়াটসঅ্যাপ (${toBnDigits(stats.withWa)})`],
-                ['has_phone', `নম্বর (${toBnDigits(stats.withPhone)})`],
-                ['no_wa', `WA নেই (${toBnDigits(stats.noWa)})`],
-              ] as const
+            {(isDivisionalModerator
+              ? ([
+                  ['has_email', `ইমেইল (${toBnDigits(stats.withEmail)})`],
+                  ['selected', `নির্বাচিত (${toBnDigits(selectedIds.size)})`],
+                  ['all', `সবাই (${toBnDigits(stats.total)})`],
+                ] as const)
+              : ([
+                  ['all', `সবাই (${toBnDigits(stats.total)})`],
+                  ['selected', `নির্বাচিত (${toBnDigits(selectedIds.size)})`],
+                  ['has_email', `ইমেইল (${toBnDigits(stats.withEmail)})`],
+                  ['has_wa', `হোয়াটসঅ্যাপ (${toBnDigits(stats.withWa)})`],
+                  ['has_phone', `নম্বর (${toBnDigits(stats.withPhone)})`],
+                  ['no_wa', `WA নেই (${toBnDigits(stats.noWa)})`],
+                ] as const)
             ).map(([mode, label]) => (
               <button
                 key={mode}
@@ -791,8 +832,11 @@ export function AdminBulkNoticePanel() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-blue-950 tabular-nums">
                   নির্বাচিত প্রাপক: {toBnDigits(selectedMemberRows.length)} জন (ইমেইল:{' '}
-                  {toBnDigits(selectedEmailRecipients.length)} · হোয়াটসঅ্যাপ:{' '}
-                  {toBnDigits(selectedWaRecipients.length)})
+                  {toBnDigits(selectedEmailRecipients.length)}
+                  {!isDivisionalModerator
+                    ? ` · হোয়াটসঅ্যাপ: ${toBnDigits(selectedWaRecipients.length)}`
+                    : ''}
+                  )
                 </span>
                 {selectedMemberRows.length > 12 ? (
                   <button
@@ -851,7 +895,7 @@ export function AdminBulkNoticePanel() {
                 <tr className="text-[11px] font-semibold text-slate-600">
                   <th className="py-2.5 pl-4 pr-2 w-10">বাছাই</th>
                   <th className="py-2.5 px-3">সদস্য</th>
-                  <th className="py-2.5 px-3">নাম্বার</th>
+                  {!isDivisionalModerator ? <th className="py-2.5 px-3">নাম্বার</th> : null}
                   <th className="py-2.5 px-3">ইমেইল</th>
                   <th className="py-2.5 pl-3 pr-4 text-right">দ্রুত অ্যাকশন</th>
                 </tr>
@@ -889,54 +933,56 @@ export function AdminBulkNoticePanel() {
                           {member.memberNo} · {member.area}
                         </p>
                       </td>
-                      <td className="py-2.5 px-3 align-middle">
-                        {member.phone ? (
-                          <div className="space-y-1" onClick={(e) => e.stopPropagation()}>
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-200 rounded">
-                              <Phone className="w-3 h-3 text-slate-500 shrink-0" />
-                              <span>নাম্বার</span>
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {isFlaggedNoWa ? (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleNoWhatsappFlag(member.id)}
-                                  title="পুনরায় হোয়াটসঅ্যাপ সক্রিয় করুন"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 rounded cursor-pointer"
-                                >
-                                  <Ban className="w-2.5 h-2.5" />
-                                  <span>WA নেই (ফিরান)</span>
-                                </button>
-                              ) : waDigits ? (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleNoWhatsappFlag(member.id)}
-                                  title="হোয়াটসঅ্যাপ না থাকলে চিহ্নিত করুন"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
-                                >
-                                  <Check className="w-2.5 h-2.5" />
-                                  <span>হোয়াটসঅ্যাপ</span>
-                                </button>
-                              ) : (
-                                <span className="text-[10px] text-amber-700">অবৈধ নাম্বার</span>
-                              )}
+                      {!isDivisionalModerator ? (
+                        <td className="py-2.5 px-3 align-middle">
+                          {member.phone ? (
+                            <div className="space-y-1" onClick={(e) => e.stopPropagation()}>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-200 rounded">
+                                <Phone className="w-3 h-3 text-slate-500 shrink-0" />
+                                <span>নাম্বার</span>
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {isFlaggedNoWa ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleNoWhatsappFlag(member.id)}
+                                    title="পুনরায় হোয়াটসঅ্যাপ সক্রিয় করুন"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 rounded cursor-pointer"
+                                  >
+                                    <Ban className="w-2.5 h-2.5" />
+                                    <span>WA নেই (ফিরান)</span>
+                                  </button>
+                                ) : waDigits ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleNoWhatsappFlag(member.id)}
+                                    title="হোয়াটসঅ্যাপ না থাকলে চিহ্নিত করুন"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
+                                  >
+                                    <Check className="w-2.5 h-2.5" />
+                                    <span>হোয়াটসঅ্যাপ</span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] text-amber-700">অবৈধ নাম্বার</span>
+                                )}
 
-                              {st === 'sent' ? (
-                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  <span>পাঠানো হয়েছে</span>
-                                </span>
-                              ) : st === 'opened' ? (
-                                <span className="text-[10px] font-medium text-blue-700">
-                                  WA খোলা হয়েছে
-                                </span>
-                              ) : null}
+                                {st === 'sent' ? (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>পাঠানো হয়েছে</span>
+                                  </span>
+                                ) : st === 'opened' ? (
+                                  <span className="text-[10px] font-medium text-blue-700">
+                                    WA খোলা হয়েছে
+                                  </span>
+                                ) : null}
+                              </div>
                             </div>
-                          </div>
-                        ) : (
-                          <span className="text-xs text-slate-400">নেই</span>
-                        )}
-                      </td>
+                          ) : (
+                            <span className="text-xs text-slate-400">নেই</span>
+                          )}
+                        </td>
+                      ) : null}
                       <td className="py-2.5 px-3 align-middle">
                         {email ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded whitespace-nowrap">
@@ -949,7 +995,7 @@ export function AdminBulkNoticePanel() {
                       </td>
                       <td className="py-2.5 pl-3 pr-4 align-middle text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1.5">
-                          {waDigits && !isFlaggedNoWa ? (
+                          {!isDivisionalModerator && waDigits && !isFlaggedNoWa ? (
                             <a
                               href={buildWaUrl(waDigits, member)}
                               target="_blank"
@@ -984,7 +1030,7 @@ export function AdminBulkNoticePanel() {
       </div>
 
       {/* Step 2: Composer Grid: Email & WhatsApp */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+      <div className={`grid grid-cols-1 gap-6 ${isDivisionalModerator ? '' : 'xl:grid-cols-2'}`}>
         {/* 1. Bulk Email Composer */}
         <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
           <div>
@@ -1212,7 +1258,8 @@ export function AdminBulkNoticePanel() {
           </div>
         </div>
 
-        {/* 2. Bulk WhatsApp Composer */}
+        {/* 2. Bulk WhatsApp Composer (Admin & General Moderator only) */}
+        {!isDivisionalModerator ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
           <div>
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -1533,6 +1580,7 @@ export function AdminBulkNoticePanel() {
             ) : null}
           </div>
         </div>
+        ) : null}
       </div>
 
       <ConfirmActionModal
@@ -1544,7 +1592,7 @@ export function AdminBulkNoticePanel() {
         }
         message={
           confirmSendChannel === 'email'
-            ? `আপনি কি নির্বাচিত ${toBnDigits(selectedEmailRecipients.length)} জন সদস্যের ইমেইলে এই বার্তা পাঠাতে চান?`
+            ? `আপনি কি ${isDivisionalModerator ? `${currentDivision} বিভাগের ` : ''}নির্বাচিত ${toBnDigits(selectedEmailRecipients.length)} জন সদস্যের ইমেইলে এই বার্তা পাঠাতে চান?`
             : `আপনি কি নির্বাচিত ${toBnDigits(selectedWaRecipients.length)} জন সদস্যের হোয়াটসঅ্যাপে এই বার্তা পাঠাতে চান?`
         }
         busyLabel="পাঠানো হচ্ছে..."
