@@ -1,13 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
   Droplets,
+  HeartHandshake,
   Mail,
   MapPin,
   Phone,
   RotateCcw,
   Search,
+  Trash2,
+  Upload,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -18,8 +21,8 @@ import {
   getUpazilasForDistrict,
   parseMemberLocation,
 } from '../data/bdLocations';
-import { BLOOD_GROUPS, Member } from '../types';
-import { toBnDigits } from '../utils/bengali';
+import { BLOOD_GROUPS, Member, PublicBloodDonor } from '../types';
+import { readImageFile, toBnDigits } from '../utils/bengali';
 import { hasEnglishLetters, translateEnglishToBengali } from '../utils/bnTransliterate';
 import { MemberAvatar } from '../components/MemberAvatar';
 
@@ -27,20 +30,31 @@ interface BloodSearchPageProps {
   navigate: (path: string) => void;
 }
 
-type BloodTab = 'search' | 'update';
+type BloodTab = 'search' | 'update' | 'register';
+
+type UnifiedDonor =
+  | { kind: 'member'; id: string; bloodGroup: string; name: string; area: string; member: Member; loc: ReturnType<typeof parseMemberLocation> }
+  | { kind: 'public'; id: string; bloodGroup: string; name: string; area: string; donor: PublicBloodDonor; loc: ReturnType<typeof parseMemberLocation> };
 
 export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
   const {
     state,
     isBootstrapping,
     currentAdmin,
+    currentRole,
     currentMemberAuth,
     updateMemberBloodGroup,
+    getAuthHeaders,
     showToast,
   } = useStore();
 
+  const isSuperAdmin = Boolean(currentAdmin) && currentRole !== 'moderator';
   const [activeTab, setActiveTab] = useState<BloodTab>('search');
   const [callingDonorId, setCallingDonorId] = useState<string | null>(null);
+  const [publicDonors, setPublicDonors] = useState<PublicBloodDonor[]>([]);
+  const [loadingPublicDonors, setLoadingPublicDonors] = useState(true);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingDonorId, setDeletingDonorId] = useState<string | null>(null);
 
   // --- Tab 1: Donor Search Filters ---
   const [selectedGroup, setSelectedGroup] = useState<string>('all');
@@ -59,10 +73,56 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
     null,
   );
 
+  // --- Tab 3: Standalone (Non-Member) Donor Registration ---
+  const donorPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const [regName, setRegName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regBloodGroup, setRegBloodGroup] = useState('');
+  const [regDivision, setRegDivision] = useState('');
+  const [regDistrict, setRegDistrict] = useState('');
+  const [regUpazila, setRegUpazila] = useState('');
+  const [regPhotoUrl, setRegPhotoUrl] = useState<string | undefined>(undefined);
+  const [regPhotoBusy, setRegPhotoBusy] = useState(false);
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [regError, setRegError] = useState('');
+  const [regSuccess, setRegSuccess] = useState<PublicBloodDonor | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingPublicDonors(true);
+    void fetch('/api/public/blood-donors', {
+      cache: 'no-store',
+      credentials: 'include',
+      headers: currentAdmin ? getAuthHeaders() : undefined,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json().catch(() => null)) as { ok?: boolean; donors?: PublicBloodDonor[] } | null;
+      })
+      .then((body) => {
+        if (!active || !body?.ok || !Array.isArray(body.donors)) return;
+        setPublicDonors(body.donors);
+      })
+      .catch(() => {
+        // Non-blocking: member donors still render
+      })
+      .finally(() => {
+        if (active) setLoadingPublicDonors(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentAdmin, getAuthHeaders]);
+
   const districts = useMemo(() => getDistrictsForDivision(division), [division]);
   const upazilas = useMemo(
     () => getUpazilasForDistrict(division, district),
     [division, district],
+  );
+  const regDistricts = useMemo(() => getDistrictsForDivision(regDivision), [regDivision]);
+  const regUpazilas = useMemo(
+    () => getUpazilasForDistrict(regDivision, regDistrict),
+    [regDivision, regDistrict],
   );
 
   const parsedMembers = useMemo(
@@ -74,31 +134,51 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
     [state.members],
   );
 
-  const donorsWithBloodGroup = useMemo(
-    () => parsedMembers.filter((item) => Boolean(item.member.bloodGroup)),
-    [parsedMembers],
-  );
+  const donorsWithBloodGroup = useMemo<UnifiedDonor[]>(() => {
+    const memberDonors: UnifiedDonor[] = parsedMembers
+      .filter((item) => Boolean(item.member.bloodGroup))
+      .map(({ member, loc }) => ({
+        kind: 'member',
+        id: member.id,
+        bloodGroup: member.bloodGroup || '',
+        name: member.name,
+        area: member.area,
+        member,
+        loc,
+      }));
+    const standaloneDonors: UnifiedDonor[] = publicDonors.map((donor) => ({
+      kind: 'public',
+      id: donor.id,
+      bloodGroup: donor.bloodGroup,
+      name: donor.name,
+      area: donor.area,
+      donor,
+      loc: parseMemberLocation(donor.area),
+    }));
+    return [...standaloneDonors, ...memberDonors];
+  }, [parsedMembers, publicDonors]);
 
   const filteredDonors = useMemo(() => {
     const q = donorQuery.trim().toLowerCase();
     const bnQ = q && hasEnglishLetters(q) ? translateEnglishToBengali(q, 'location').toLowerCase() : '';
 
-    return donorsWithBloodGroup.filter(({ member, loc }) => {
-      if (selectedGroup !== 'all' && member.bloodGroup !== selectedGroup) return false;
+    return donorsWithBloodGroup.filter((item) => {
+      if (selectedGroup !== 'all' && item.bloodGroup !== selectedGroup) return false;
       if (division) {
-        const divMatch = loc.division === division || member.area.includes(division);
+        const divMatch = item.loc.division === division || item.area.includes(division);
         if (!divMatch) return false;
       }
       if (district) {
-        const distMatch = loc.district === district || member.area.includes(district);
+        const distMatch = item.loc.district === district || item.area.includes(district);
         if (!distMatch) return false;
       }
       if (upazila) {
-        const upzMatch = loc.upazila === upazila || member.area.includes(upazila);
+        const upzMatch = item.loc.upazila === upazila || item.area.includes(upazila);
         if (!upzMatch) return false;
       }
       if (q) {
-        const hay = `${member.name} ${member.memberNo} ${member.area} ${member.bloodGroup || ''}`.toLowerCase();
+        const memberNo = item.kind === 'member' ? item.member.memberNo : '';
+        const hay = `${item.name} ${memberNo} ${item.area} ${item.bloodGroup}`.toLowerCase();
         const matchRaw = hay.includes(q);
         const matchBn = bnQ ? hay.includes(bnQ) : false;
         if (!matchRaw && !matchBn) return false;
@@ -122,17 +202,17 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
       .slice(0, 30);
   }, [state.members, profileQuery, currentAdmin]);
 
-  const handleDirectBloodCall = async (member: Member) => {
-    if (member.phone) {
-      const clean = member.phone.replace(/[^+\d]/g, '');
+  const handleDirectBloodCall = async (id: string, knownPhone?: string) => {
+    if (knownPhone) {
+      const clean = knownPhone.replace(/[^+\d]/g, '');
       if (clean) {
         window.location.href = `tel:${clean}`;
         return;
       }
     }
-    setCallingDonorId(member.id);
+    setCallingDonorId(id);
     try {
-      const res = await fetch(`/api/public/blood-donor-phone/${encodeURIComponent(member.id)}`, {
+      const res = await fetch(`/api/public/blood-donor-phone/${encodeURIComponent(id)}`, {
         cache: 'no-store',
       });
       const body = (await res.json().catch(() => ({}))) as { ok?: boolean; phone?: string; error?: string };
@@ -145,6 +225,119 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
       showToast('কল সংযোগ করতে সমস্যা হয়েছে — আবার চেষ্টা করুন', 'error');
     } finally {
       setCallingDonorId(null);
+    }
+  };
+
+  const handleDeletePublicDonor = async (id: string) => {
+    setDeletingDonorId(id);
+    try {
+      const res = await fetch(`/api/admin/blood-donors/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !body.ok) {
+        showToast(body.error || 'রক্তদাতা মুছে ফেলা যায়নি', 'error');
+        return;
+      }
+      setPublicDonors((prev) => prev.filter((d) => d.id !== id));
+      setConfirmDeleteId(null);
+      showToast('রক্তদাতার তথ্য মুছে ফেলা হয়েছে');
+    } catch {
+      showToast('রক্তদাতা মুছে ফেলা যায়নি', 'error');
+    } finally {
+      setDeletingDonorId(null);
+    }
+  };
+
+  const handleRegPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRegPhotoBusy(true);
+    setRegError('');
+    try {
+      const res = await readImageFile(file, { maxDim: 480, quality: 0.76, targetBytes: 45_000 });
+      if (!res.ok) {
+        setRegError(res.error);
+        showToast(res.error, 'error');
+        return;
+      }
+      setRegPhotoUrl(res.dataUrl);
+    } finally {
+      setRegPhotoBusy(false);
+    }
+  };
+
+  const resetRegForm = () => {
+    setRegName('');
+    setRegPhone('');
+    setRegBloodGroup('');
+    setRegDivision('');
+    setRegDistrict('');
+    setRegUpazila('');
+    setRegPhotoUrl(undefined);
+    setRegError('');
+  };
+
+  const handleRegisterDonor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRegError('');
+    const cleanName = regName.trim();
+    const cleanPhone = regPhone.trim();
+    if (cleanName.length < 2) {
+      setRegError('অনুগ্রহ করে আপনার সঠিক নাম লিখুন');
+      return;
+    }
+    if (!cleanPhone) {
+      setRegError('অনুগ্রহ করে আপনার মোবাইল নম্বর লিখুন');
+      return;
+    }
+    if (!regBloodGroup) {
+      setRegError('অনুগ্রহ করে আপনার রক্তের গ্রুপ নির্বাচন করুন');
+      return;
+    }
+    if (!regDivision || !regDistrict) {
+      setRegError('অনুগ্রহ করে বিভাগ ও জেলা নির্বাচন করুন');
+      return;
+    }
+    setRegSubmitting(true);
+    try {
+      const res = await fetch('/api/public/blood-donors', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: cleanName,
+          phone: cleanPhone,
+          bloodGroup: regBloodGroup,
+          division: regDivision,
+          district: regDistrict,
+          upazila: regUpazila || undefined,
+          photoUrl: regPhotoUrl || undefined,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        donor?: PublicBloodDonor;
+        error?: string;
+      };
+      if (!res.ok || !body.ok || !body.donor) {
+        const msg = body.error || 'রক্তদাতা হিসেবে যুক্ত করা যায়নি — আবার চেষ্টা করুন';
+        setRegError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      setPublicDonors((prev) => [body.donor!, ...prev.filter((d) => d.id !== body.donor!.id)]);
+      setRegSuccess(body.donor);
+      resetRegForm();
+      showToast(`${body.donor.name} রক্তদাতা তালিকায় যুক্ত হয়েছেন`);
+    } catch {
+      const msg = 'সার্ভারের সাথে সংযোগ করা যায়নি — আবার চেষ্টা করুন';
+      setRegError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setRegSubmitting(false);
     }
   };
 
@@ -199,36 +392,57 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
             </p>
           </div>
 
-          <div className="inline-flex p-1 bg-slate-200/80 rounded-xl self-start md:self-auto">
+          <div className="flex flex-col gap-2 self-start md:self-auto items-stretch md:items-end">
+            <div className="inline-flex flex-wrap p-1 bg-slate-200/80 rounded-xl gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('search');
+                  setSavedSuccess(null);
+                  setRegSuccess(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'search'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 text-red-600" />
+                <span>রক্তদাতা খুঁজুন</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('update');
+                  setSavedSuccess(null);
+                  setRegSuccess(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'update'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5 text-blue-700" />
+                <span>আগে সদস্য হলে রক্তের গ্রুপ যোগ করুন</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => {
-                setActiveTab('search');
+                setActiveTab('register');
                 setSavedSuccess(null);
+                setRegSuccess(null);
+                setRegError('');
               }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                activeTab === 'search'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-bold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'register'
+                  ? 'bg-red-600 text-white border-red-600 shadow-xs'
+                  : 'bg-white text-red-700 border-red-300 hover:bg-red-50'
               }`}
             >
-              <Search className="w-3.5 h-3.5 text-red-600" />
-              <span>রক্তদাতা খুঁজুন</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('update');
-                setSavedSuccess(null);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                activeTab === 'update'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <UserPlus className="w-3.5 h-3.5 text-blue-700" />
-              <span>আগে সদস্য হলে রক্তের গ্রুপ যোগ করুন</span>
+              <HeartHandshake className="w-4 h-4" />
+              <span>ডোনার হিসেবে যুক্ত হোন</span>
             </button>
           </div>
         </div>
@@ -392,7 +606,7 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
             </div>
 
             {/* Donor Cards Grid */}
-            {isBootstrapping ? (
+            {isBootstrapping && loadingPublicDonors ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {[1, 2, 3].map((idx) => (
                   <div
@@ -407,16 +621,23 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                 <div className="space-y-1">
                   <h2 className="text-lg font-bold text-slate-900">
                     {donorsWithBloodGroup.length === 0
-                      ? 'এখনো কোনো সদস্য রক্তের গ্রুপ যোগ করেননি'
+                      ? 'এখনো কোনো রক্তদাতা যুক্ত হননি'
                       : 'এই ফিল্টারে কোনো রক্তদাতা পাওয়া যায়নি'}
                   </h2>
                   <p className="text-sm text-slate-600 max-w-md mx-auto">
                     {donorsWithBloodGroup.length === 0
-                      ? 'আগে সদস্য ফর্ম জমা দিয়ে থাকলে এখনই আপনার রক্তের গ্রুপ যোগ করুন অথবা নতুন সদস্য হিসেবে নিবন্ধন করুন।'
+                      ? 'আগে সদস্য হলে রক্তের গ্রুপ যোগ করুন অথবা সরাসরি ডোনার হিসেবে যুক্ত হোন।'
                       : 'অন্য বিভাগ, জেলা বা উপজেলা পরিবর্তন করে আবার খুঁজে দেখুন।'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('register')}
+                    className="px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
+                  >
+                    ডোনার হিসেবে যুক্ত হোন
+                  </button>
                   <button
                     type="button"
                     onClick={() => setActiveTab('update')}
@@ -441,74 +662,367 @@ export function BloodSearchPage({ navigate }: BloodSearchPageProps) {
                   মোট {toBnDigits(filteredDonors.length)} জন রক্তদাতা পাওয়া গেছে
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredDonors.map(({ member }) => (
-                    <article
-                      key={member.id}
-                      className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4 hover:border-red-300 transition-colors"
-                    >
-                      <div className="flex items-start gap-3.5">
-                        <MemberAvatar
-                          src={member.photoUrl}
-                          photoVisible={member.photoVisible}
-                          alt={member.name}
-                          className="w-14 h-14 rounded-full border border-slate-200 bg-white shrink-0"
-                        />
+                  {filteredDonors.map((item) => {
+                    const isMember = item.kind === 'member';
+                    const photoUrl = isMember ? item.member.photoUrl : item.donor.photoUrl;
+                    const photoVisible = isMember ? item.member.photoVisible : true;
+                    const phone = isMember ? item.member.phone : item.donor.phone;
+                    const hasPhone = isMember ? Boolean(item.member.hasPhone || item.member.phone) : item.donor.hasPhone;
+                    const subtitle = isMember
+                      ? `সদস্য নং: ${item.member.memberNo} · ${item.member.profession}`
+                      : 'স্বেচ্ছাসেবী রক্তদাতা';
+                    return (
+                      <article
+                        key={item.id}
+                        className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4 hover:border-red-300 transition-colors"
+                      >
+                        <div className="flex items-start gap-3.5">
+                          <MemberAvatar
+                            src={photoUrl}
+                            photoVisible={photoVisible}
+                            alt={item.name}
+                            className="w-14 h-14 rounded-full border border-slate-200 bg-white shrink-0"
+                          />
 
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-start justify-between gap-2">
-                            <h2 className="text-base font-bold text-slate-900 leading-snug truncate">
-                              {member.name}
-                            </h2>
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-600 text-white text-xs font-bold shrink-0">
-                              <Droplets className="w-3 h-3" />
-                              <span>{member.bloodGroup}</span>
-                            </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <h2 className="text-base font-bold text-slate-900 leading-snug truncate">
+                                {item.name}
+                              </h2>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-600 text-white text-xs font-bold shrink-0">
+                                <Droplets className="w-3 h-3" />
+                                <span>{item.bloodGroup}</span>
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-500 tabular-nums">{subtitle}</p>
+                            <p className="text-xs text-slate-700 inline-flex items-start gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                              <span>{item.area}</span>
+                            </p>
                           </div>
-                          <p className="text-xs text-slate-500 tabular-nums">
-                            সদস্য নং: {member.memberNo} · {member.profession}
-                          </p>
-                          <p className="text-xs text-slate-700 inline-flex items-start gap-1">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                            <span>{member.area}</span>
-                          </p>
                         </div>
-                      </div>
 
-                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                        {currentAdmin && member.phone ? (
-                          <a
-                            href={`tel:${member.phone}`}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 tabular-nums"
-                          >
-                            <Phone className="w-3.5 h-3.5" />
-                            <span>{member.phone}</span>
-                          </a>
-                        ) : member.hasPhone || member.phone ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleDirectBloodCall(member)}
-                            disabled={callingDonorId === member.id}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60 cursor-pointer"
-                          >
-                            <Phone className="w-3.5 h-3.5" />
-                            <span>{callingDonorId === member.id ? 'সংযুক্ত হচ্ছে...' : 'কল করুন'}</span>
-                          </button>
-                        ) : (
-                          <span className="text-xs text-slate-400">মোবাইল দেওয়া নেই</span>
-                        )}
+                        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                          {currentAdmin && phone ? (
+                            <a
+                              href={`tel:${phone}`}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 tabular-nums"
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                              <span>{phone}</span>
+                            </a>
+                          ) : hasPhone ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDirectBloodCall(item.id, phone)}
+                              disabled={callingDonorId === item.id}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                              <span>{callingDonorId === item.id ? 'সংযুক্ত হচ্ছে...' : 'কল করুন'}</span>
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">মোবাইল দেওয়া নেই</span>
+                          )}
 
-                        <button
-                          type="button"
-                          onClick={() => navigate(`/member/${member.id}`)}
-                          className="px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
-                        >
-                          প্রোফাইল দেখুন
-                        </button>
-                      </div>
-                    </article>
-                  ))}
+                          {isMember ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/member/${item.id}`)}
+                              className="px-3 py-1.5 min-h-[36px] text-xs font-semibold text-blue-700 bg-blue-50 rounded-lg hover:bg-blue-100 cursor-pointer"
+                            >
+                              প্রোফাইল দেখুন
+                            </button>
+                          ) : isSuperAdmin ? (
+                            confirmDeleteId === item.id ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={deletingDonorId === item.id}
+                                  onClick={() => void handleDeletePublicDonor(item.id)}
+                                  className="px-2.5 py-1.5 min-h-[34px] text-xs font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+                                >
+                                  {deletingDonorId === item.id ? 'মুছছে...' : 'নিশ্চিত'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2.5 py-1.5 min-h-[34px] text-xs font-semibold text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                                >
+                                  না
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(item.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold text-rose-700 bg-rose-50 rounded-lg hover:bg-rose-100 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>মুছুন</span>
+                              </button>
+                            )
+                          ) : null}
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               </div>
+            )}
+          </div>
+        ) : activeTab === 'register' ? (
+          /* Tab 3: Standalone Non-Member Donor Registration */
+          <div className="max-w-2xl mx-auto space-y-6">
+            {regSuccess ? (
+              <div className="rounded-xl border border-emerald-200 bg-white p-8 text-center space-y-4">
+                <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-xl font-bold text-slate-900">
+                    ধন্যবাদ! আপনি রক্তদাতা তালিকায় যুক্ত হয়েছেন
+                  </h2>
+                  <p className="text-sm text-slate-600">
+                    <span className="font-semibold text-slate-900">{regSuccess.name}</span> — আপনার রক্তের গ্রুপ{' '}
+                    <span className="font-bold text-red-600">{regSuccess.bloodGroup}</span> ({regSuccess.area}) এখন জরুরি রক্ত সন্ধান তালিকায় প্রদর্শিত হচ্ছে।
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegSuccess(null);
+                      setActiveTab('search');
+                    }}
+                    className="px-5 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
+                  >
+                    রক্তদাতা তালিকা দেখুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRegSuccess(null)}
+                    className="px-5 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    আরও একজন ডোনার যুক্ত করুন
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleRegisterDonor}
+                className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5"
+              >
+                <div className="space-y-1.5 pb-4 border-b border-slate-200">
+                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 inline-flex items-center gap-2">
+                    <HeartHandshake className="w-5 h-5 text-red-600 shrink-0" />
+                    <span>ডোনার হিসেবে যুক্ত হোন</span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    সাইটে সদস্য বা বায়োডাটা না হয়েও এই ফর্মটি পূরণ করে সরাসরি জরুরি রক্তদাতা তালিকায় যুক্ত হতে পারবেন।
+                  </p>
+                </div>
+
+                {regError ? (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-rose-800"
+                  >
+                    {regError}
+                  </div>
+                ) : null}
+
+                {/* Optional Photo Upload */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <MemberAvatar
+                    src={regPhotoUrl}
+                    photoVisible={true}
+                    alt={regName || 'রক্তদাতার ছবি'}
+                    className="w-20 h-20 rounded-full border border-slate-200 bg-slate-50 shrink-0"
+                  />
+                  <div className="space-y-1.5">
+                    <label className="block text-sm font-semibold text-slate-800">
+                      ছবি (ঐচ্ছিক)
+                    </label>
+                    <input
+                      ref={donorPhotoInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => void handleRegPhotoChange(e)}
+                      className="sr-only"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={regPhotoBusy}
+                        onClick={() => donorPhotoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200/70 disabled:opacity-60 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{regPhotoBusy ? 'লোড হচ্ছে...' : regPhotoUrl ? 'ছবি পরিবর্তন করুন' : 'ছবি আপলোড করুন'}</span>
+                      </button>
+                      {regPhotoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => setRegPhotoUrl(undefined)}
+                          className="inline-flex items-center gap-1 px-3 py-2 min-h-[38px] text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>বাদ দিন</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Required Name & Phone */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="reg-donor-name" className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      নাম <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      id="reg-donor-name"
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={regName}
+                      onChange={(e) => setRegName(e.target.value)}
+                      placeholder="আপনার পূর্ণ নাম লিখুন"
+                      className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="reg-donor-phone" className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      মোবাইল নম্বর <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      id="reg-donor-phone"
+                      type="tel"
+                      required
+                      value={regPhone}
+                      onChange={(e) => setRegPhone(e.target.value)}
+                      placeholder="যেমন: 017XXXXXXXX"
+                      className="w-full px-3.5 py-2.5 min-h-[44px] text-sm border border-slate-300 rounded-lg focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                {/* Required Blood Group */}
+                <div className="space-y-2">
+                  <span className="block text-sm font-semibold text-slate-800">
+                    রক্তের গ্রুপ <span className="text-red-600">*</span>
+                  </span>
+                  <div className="grid grid-cols-4 gap-2">
+                    {BLOOD_GROUPS.map((bg) => {
+                      const active = regBloodGroup === bg;
+                      return (
+                        <button
+                          key={bg}
+                          type="button"
+                          onClick={() => setRegBloodGroup(bg)}
+                          className={`py-2.5 min-h-[44px] rounded-lg text-sm font-bold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-red-600 text-white border-red-600'
+                              : 'bg-white text-slate-800 border-slate-300 hover:border-red-300 hover:bg-red-50'
+                          }`}
+                        >
+                          {bg}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Location Selectors: Division, District, Upazila */}
+                <div className="space-y-2">
+                  <span className="block text-sm font-semibold text-slate-800">
+                    ঠিকানা (বিভাগ, জেলা ও উপজেলা) <span className="text-red-600">*</span>
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label htmlFor="reg-donor-div" className="sr-only">বিভাগ</label>
+                      <select
+                        id="reg-donor-div"
+                        required
+                        value={regDivision}
+                        onChange={(e) => {
+                          setRegDivision(e.target.value);
+                          setRegDistrict('');
+                          setRegUpazila('');
+                        }}
+                        className="w-full px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-red-600 focus:outline-none"
+                      >
+                        <option value="">বিভাগ নির্বাচন করুন *</option>
+                        {BD_DIVISIONS.map((d) => (
+                          <option key={d.name} value={d.name}>
+                            {d.name} বিভাগ
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="reg-donor-dist" className="sr-only">জেলা</label>
+                      <select
+                        id="reg-donor-dist"
+                        required
+                        disabled={!regDivision}
+                        value={regDistrict}
+                        onChange={(e) => {
+                          setRegDistrict(e.target.value);
+                          setRegUpazila('');
+                        }}
+                        className="w-full px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-red-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      >
+                        <option value="">জেলা নির্বাচন করুন *</option>
+                        {regDistricts.map((dist) => (
+                          <option key={dist.name} value={dist.name}>
+                            {dist.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="reg-donor-upz" className="sr-only">উপজেলা</label>
+                      <select
+                        id="reg-donor-upz"
+                        disabled={!regDistrict || regUpazilas.length === 0}
+                        value={regUpazila}
+                        onChange={(e) => setRegUpazila(e.target.value)}
+                        className="w-full px-3 py-2.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-lg focus:border-red-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      >
+                        <option value="">উপজেলা / থানা</option>
+                        {regUpazilas.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('search')}
+                    className="px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={regSubmitting || regPhotoBusy}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-xs sm:text-sm font-bold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <HeartHandshake className="w-4 h-4" />
+                    <span>{regSubmitting ? 'জমা হচ্ছে...' : 'রক্তদাতা হিসেবে জমা দিন'}</span>
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         ) : (

@@ -24,6 +24,22 @@ export interface Member {
   referredByName?: string;
 }
 
+export interface PublicBloodDonor {
+  id: string;
+  name: string;
+  bloodGroup: BloodGroup | string;
+  area: string;
+  division?: string;
+  district?: string;
+  upazila?: string;
+  photoUrl?: string;
+  photoVisible: boolean;
+  hasPhone: boolean;
+  phone?: string;
+  isPublicDonor: true;
+  joinedAt: string;
+}
+
 export interface DuplicateMemberMatch {
   id: string;
   memberNo: string;

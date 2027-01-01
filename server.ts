@@ -18,7 +18,7 @@ import nodemailer from 'nodemailer';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { renderMemberCertificatePng } from './server/certificateRenderer.ts';
-import { BD_DIVISIONS, parseMemberLocation } from './src/data/bdLocations.ts';
+import { BD_DIVISIONS, formatLocationArea, parseMemberLocation } from './src/data/bdLocations.ts';
 import {
   type BootstrapDeltaResponse,
   type CollectionDelta,
@@ -8130,6 +8130,7 @@ const NON_RESTORABLE_ACTIVITY_TYPES = new Set([
   'bulk_whatsapp',
   'moderator_login',
   'moderator_password',
+  'public_blood_donor',
 ]);
 
 app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req, res) => {
@@ -8140,7 +8141,7 @@ app.get('/api/admin/activities', requireSupabase, requireSuperAdmin, async (_req
       .not(
         'entity_type',
         'in',
-        '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra","member_dm_message","member_audio_call")',
+        '("member_edit_request","poll_record","poll_vote_record","push_config","push_subscription","live_chat_thread","live_chat_message","live_chat_fb_config","site_config_extra","member_dm_message","member_audio_call","public_blood_donor")',
       )
       .order('created_at', { ascending: false })
       .limit(300),
@@ -17618,7 +17619,244 @@ app.get('/api/public/member/:id', async (req, res) => {
   );
 });
 
-// Public: Emergency blood donor direct-call lookup (strictly for members with a blood group)
+const PUBLIC_BLOOD_DONOR_ENTITY_TYPE = 'public_blood_donor';
+
+function normalizePublicDonorPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const ascii = normalizeAsciiDigits(raw).trim();
+  const stripped = ascii.replace(/[\s\-()]/g, '');
+  if (/^\+?8801[3-9]\d{8}$/.test(stripped)) {
+    return stripped.replace(/^\+?88/, '');
+  }
+  if (/^01[3-9]\d{8}$/.test(stripped)) {
+    return stripped;
+  }
+  if (/^\+\d{8,15}$/.test(stripped)) {
+    return stripped;
+  }
+  return null;
+}
+
+function mapPublicBloodDonorRow(row: Record<string, any>, includePhone: boolean) {
+  const d = row.after_data && typeof row.after_data === 'object' ? row.after_data : {};
+  const rawPhoto = typeof d.photoUrl === 'string' && d.photoUrl.trim() ? d.photoUrl.trim() : undefined;
+  const safePhoto =
+    rawPhoto && /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawPhoto)
+      ? rawPhoto
+      : undefined;
+  const rawPhone = typeof d.phone === 'string' ? d.phone.trim() : '';
+  return {
+    id: String(row.id),
+    name: typeof d.name === 'string' ? d.name : '',
+    bloodGroup: cleanBloodGroup(d.bloodGroup) || '',
+    area: typeof d.area === 'string' ? d.area : '',
+    division: typeof d.division === 'string' ? d.division : undefined,
+    district: typeof d.district === 'string' ? d.district : undefined,
+    upazila: typeof d.upazila === 'string' ? d.upazila : undefined,
+    photoUrl: safePhoto,
+    photoVisible: true,
+    hasPhone: Boolean(rawPhone),
+    phone: includePhone && rawPhone ? rawPhone : undefined,
+    isPublicDonor: true as const,
+    joinedAt:
+      typeof row.created_at === 'string' && row.created_at.length >= 10
+        ? row.created_at.slice(0, 10)
+        : todayIso(),
+  };
+}
+
+// Public: List standalone (non-member) blood donors (phone hidden for non-admin callers)
+app.get('/api/public/blood-donors', requireSupabase, async (req, res) => {
+  const staff = await resolveStaffSession(req).catch(() => null);
+  const isSuperAdmin = staff?.role === 'admin';
+  const { data, error } = await supabase!
+    .from('moderator_activities')
+    .select('id, after_data, created_at')
+    .eq('entity_type', PUBLIC_BLOOD_DONOR_ENTITY_TYPE)
+    .order('created_at', { ascending: false })
+    .limit(500);
+  if (error) {
+    if (isMissingSchemaError(error)) {
+      res.json({ ok: true, donors: [] });
+      return;
+    }
+    res.status(500).json({ ok: false, error: 'রক্তদাতা তালিকা লোড করা যায়নি' });
+    return;
+  }
+  const donors = (data || [])
+    .map((r: any) => mapPublicBloodDonorRow(r, isSuperAdmin))
+    .filter((d) => Boolean(d.name));
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.json({ ok: true, donors });
+});
+
+// Public: Register a standalone (non-member) blood donor directly onto the Emergency Blood Search list
+app.post(
+  '/api/public/blood-donors',
+  requireSupabase,
+  rateLimit('public_blood_donor_submit', 10, 60_000),
+  async (req, res) => {
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const name = cleanText(b.name, 100);
+    if (!name || name.length < 2) {
+      res.status(400).json({ ok: false, error: 'অনুগ্রহ করে আপনার সঠিক নাম লিখুন' });
+      return;
+    }
+
+    const normalizedPhone = normalizePublicDonorPhone(b.phone);
+    if (!normalizedPhone) {
+      res.status(400).json({ ok: false, error: 'অনুগ্রহ করে সঠিক মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)' });
+      return;
+    }
+
+    const bloodGroup = cleanBloodGroup(b.bloodGroup);
+    if (!bloodGroup) {
+      res.status(400).json({ ok: false, error: 'অনুগ্রহ করে আপনার রক্তের গ্রুপ নির্বাচন করুন' });
+      return;
+    }
+
+    const division = cleanText(b.division, 60);
+    const district = cleanText(b.district, 60);
+    const upazila = cleanText(b.upazila, 60);
+    if (!division || !district) {
+      res.status(400).json({ ok: false, error: 'অনুগ্রহ করে বিভাগ ও জেলা নির্বাচন করুন' });
+      return;
+    }
+    const validDivision = BD_DIVISIONS.find((d) => d.name === division);
+    if (!validDivision) {
+      res.status(400).json({ ok: false, error: 'সঠিক বিভাগ নির্বাচন করুন' });
+      return;
+    }
+    const validDistrict = validDivision.districts.find((d) => d.name === district);
+    if (!validDistrict) {
+      res.status(400).json({ ok: false, error: 'নির্বাচিত বিভাগের সঠিক জেলা নির্বাচন করুন' });
+      return;
+    }
+    if (upazila && validDistrict.upazilas.length > 0 && !validDistrict.upazilas.includes(upazila)) {
+      res.status(400).json({ ok: false, error: 'সঠিক উপজেলা নির্বাচন করুন' });
+      return;
+    }
+    const area = formatLocationArea(division, district, upazila);
+
+    let storedPhoto: string | undefined;
+    if (typeof b.photoUrl === 'string' && b.photoUrl.trim()) {
+      const trimmedPhoto = b.photoUrl.trim();
+      const rasterMatch = trimmedPhoto.match(
+        /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i,
+      );
+      if (!rasterMatch || trimmedPhoto.length > 3_000_000) {
+        res.status(400).json({ ok: false, error: 'অনুগ্রহ করে বৈধ ছবি আপলোড করুন (JPG, PNG বা WebP)' });
+        return;
+      }
+      try {
+        const meta = await sharp(Buffer.from(rasterMatch[2], 'base64')).metadata();
+        if (!meta.format || !['jpeg', 'png', 'webp'].includes(meta.format)) {
+          res.status(400).json({ ok: false, error: 'অনুগ্রহ করে বৈধ ছবি আপলোড করুন (JPG, PNG বা WebP)' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ ok: false, error: 'অনুগ্রহ করে বৈধ ছবি আপলোড করুন (JPG, PNG বা WebP)' });
+        return;
+      }
+      const compressed = await normalizeUploadedImageForStorage(trimmedPhoto, {
+        maxDim: 480,
+        quality: 76,
+        maxBytes: 45_000,
+      });
+      if (
+        compressed &&
+        /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(compressed)
+      ) {
+        storedPhoto = compressed;
+      }
+    }
+
+    // Prevent duplicate standalone donor registration with the same phone number
+    const { data: existingRows, error: existErr } = await supabase!
+      .from('moderator_activities')
+      .select('id, after_data')
+      .eq('entity_type', PUBLIC_BLOOD_DONOR_ENTITY_TYPE)
+      .limit(500);
+    if (!existErr && Array.isArray(existingRows)) {
+      const dup = existingRows.find((r: any) => {
+        const existingPhone = normalizePublicDonorPhone(r?.after_data?.phone);
+        return existingPhone && existingPhone === normalizedPhone;
+      });
+      if (dup) {
+        res.status(409).json({
+          ok: false,
+          error: 'এই মোবাইল নম্বর দিয়ে আগেই রক্তদাতা হিসেবে নিবন্ধন করা হয়েছে',
+        });
+        return;
+      }
+    }
+
+    const id = makeId('bdon');
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + 1000 * 60 * 60 * 24 * 365 * 20).toISOString();
+    const payload = {
+      name,
+      bloodGroup,
+      phone: normalizedPhone,
+      division,
+      district,
+      upazila: upazila || undefined,
+      area,
+      photoUrl: storedPhoto,
+      createdAt: nowIso,
+    };
+
+    const { error: insertErr } = await supabase!.from('moderator_activities').insert({
+      id,
+      actor_username: 'public_donor',
+      action: 'create',
+      entity_type: PUBLIC_BLOOD_DONOR_ENTITY_TYPE,
+      entity_id: id,
+      summary: `পাবলিক রক্তদাতা যুক্ত: ${name} (${bloodGroup})`,
+      before_data: null,
+      after_data: payload,
+      created_at: nowIso,
+      expires_at: expiresIso,
+    });
+
+    if (insertErr) {
+      res.status(500).json({ ok: false, error: 'রক্তদাতা হিসেবে যুক্ত করা যায়নি — আবার চেষ্টা করুন' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.status(201).json({
+      ok: true,
+      donor: mapPublicBloodDonorRow({ id, after_data: payload, created_at: nowIso }, false),
+    });
+  },
+);
+
+// Super Admin: Remove a standalone public blood donor entry
+app.delete(
+  '/api/admin/blood-donors/:id',
+  requireSupabase,
+  requireSuperAdmin,
+  async (req, res) => {
+    const id = cleanText(req.params.id, 100);
+    if (!id || !id.startsWith('bdon_')) {
+      res.status(400).json({ ok: false, error: 'সঠিক রক্তদাতা আইডি নয়' });
+      return;
+    }
+    const { error } = await supabase!
+      .from('moderator_activities')
+      .delete()
+      .eq('id', id)
+      .eq('entity_type', PUBLIC_BLOOD_DONOR_ENTITY_TYPE);
+    if (error) {
+      res.status(500).json({ ok: false, error: 'রক্তদাতা মুছে ফেলা যায়নি' });
+      return;
+    }
+    res.json({ ok: true });
+  },
+);
+
+// Public: Emergency blood donor direct-call lookup (members with a blood group OR standalone public blood donors)
 app.get(
   '/api/public/blood-donor-phone/:id',
   requireSupabase,
@@ -17627,6 +17865,28 @@ app.get(
     const id = cleanText(req.params.id, 100);
     if (!id) {
       res.status(404).json({ ok: false, error: 'রক্তদাতা পাওয়া যায়নি' });
+      return;
+    }
+    if (id.startsWith('bdon_')) {
+      const { data: pubRow, error: pubErr } = await supabase!
+        .from('moderator_activities')
+        .select('id, after_data')
+        .eq('id', id)
+        .eq('entity_type', PUBLIC_BLOOD_DONOR_ENTITY_TYPE)
+        .maybeSingle();
+      if (pubErr || !pubRow || !pubRow.after_data || typeof pubRow.after_data !== 'object') {
+        res.status(404).json({ ok: false, error: 'রক্তদাতা পাওয়া যায়নি' });
+        return;
+      }
+      const rawPhone = normalizeAsciiDigits(
+        typeof pubRow.after_data.phone === 'string' ? pubRow.after_data.phone : '',
+      ).replace(/[^+\d]/g, '');
+      if (!rawPhone) {
+        res.status(404).json({ ok: false, error: 'রক্তদাতার মোবাইল নম্বর যুক্ত নেই' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.json({ ok: true, phone: rawPhone });
       return;
     }
     let [{ data, error }, extras] = await Promise.all([
