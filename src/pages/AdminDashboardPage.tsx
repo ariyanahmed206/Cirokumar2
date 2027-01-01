@@ -95,6 +95,7 @@ type AdminTab =
   | 'activities'
   | 'storage'
   | 'admins'
+  | 'change_password'
   | 'settings';
 
 type SettingsSection =
@@ -112,6 +113,7 @@ const TABS: {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   adminOnly?: boolean;
+  moderatorOnly?: boolean;
 }[] = [
   { id: 'members', label: 'সদস্য ব্যবস্থাপনা', icon: Users },
   { id: 'edits', label: 'সংশোধন', icon: UserCheck },
@@ -128,6 +130,7 @@ const TABS: {
   { id: 'activities', label: 'মডারেটর অ্যাক্টিভিটি', icon: History, adminOnly: true },
   { id: 'storage', label: 'স্টোরেজ ও ব্যাকআপ', icon: Database, adminOnly: true },
   { id: 'admins', label: 'এডমিন সেটিংস', icon: ShieldCheck, adminOnly: true },
+  { id: 'change_password', label: 'পাসওয়ার্ড পরিবর্তন', icon: KeyRound, moderatorOnly: true },
   { id: 'settings', label: 'সাইট সেটিংস', icon: Globe, adminOnly: true },
 ];
 
@@ -187,8 +190,14 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
   const isDivisionalModerator = currentRole === 'moderator' && Boolean(currentDivision);
   const visibleTabs = TABS.filter((item) => {
     if (isDivisionalModerator) {
-      return item.id === 'committees' || item.id === 'live_chat' || item.id === 'bulk_notice';
+      return (
+        item.id === 'committees' ||
+        item.id === 'live_chat' ||
+        item.id === 'bulk_notice' ||
+        item.id === 'change_password'
+      );
     }
+    if (item.moderatorOnly) return !isSuperAdmin;
     return isSuperAdmin || !item.adminOnly;
   });
   const restorableEntityTypes = new Set([
@@ -426,13 +435,17 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       tab &&
       tab !== 'committees' &&
       tab !== 'live_chat' &&
-      tab !== 'bulk_notice'
+      tab !== 'bulk_notice' &&
+      tab !== 'change_password'
     ) {
       setTab(null);
       return;
     }
     if (!isSuperAdmin && tab && TABS.some((t) => t.id === tab && t.adminOnly)) {
       setTab(null);
+    }
+    if (isSuperAdmin && tab === 'change_password') {
+      setTab('admins');
     }
   }, [isSuperAdmin, isDivisionalModerator, tab]);
 
@@ -1079,12 +1092,34 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
       showToast('সকল ক্ষেত্র পূরণ করুন', 'error');
       return;
     }
+    if (newPass.length < 4) {
+      showToast('নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে', 'error');
+      return;
+    }
     if (newPass !== confirmNewPass) {
       showToast('নতুন পাসওয়ার্ড মিলছে না', 'error');
       return;
     }
     const cPass = currPass;
     const nPass = newPass;
+    if (!isSuperAdmin) {
+      setSavingSection('password');
+      void changeAdminPassword(cPass, nPass)
+        .then((res) => {
+          if (!res.ok) {
+            showToast(res.error || 'ত্রুটি হয়েছে', 'error');
+            return;
+          }
+          setCurrPass('');
+          setNewPass('');
+          setConfirmNewPass('');
+          showToast('পাসওয়ার্ড সাথে সাথে পরিবর্তন হয়েছে');
+        })
+        .finally(() => {
+          setSavingSection(null);
+        });
+      return;
+    }
     setPendingConfirm({
       title: 'এডমিন পাসওয়ার্ড পরিবর্তন',
       message: 'আপনি কি আপনার এডমিন লগইন পাসওয়ার্ড পরিবর্তন করে সেভ করতে চান?',
@@ -1205,15 +1240,6 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
           <SchemaMigrationNotice />
         ) : null}
 
-        {isDivisionalModerator ? (
-          <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs sm:text-sm text-blue-950 flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              আপনি <strong>{currentDivision}</strong> বিভাগের মডারেটর। আপনি শুধু আপনার বিভাগের কমিটিগুলো পরিচালনা, ইমেইলে বাল্ক নোটিশ পাঠানো এবং আপনার বিভাগের লগিন করা সদস্যদের লাইভ চ্যাটে রিপ্লাই দিতে পারবেন। কমিটিতে যেকোনো পরিবর্তন এডমিন অনুমোদনের পর কার্যকর হবে।
-            </p>
-          </div>
-        ) : null}
-
         {tab === null ? (
           /* Card-Style Option Grid (Home of Admin Dashboard) */
           <nav
@@ -1295,6 +1321,9 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   break;
                 case 'admins':
                   metaText = `${toBnDigits(staffAccounts.length)} টি স্টাফ অ্যাকাউন্ট`;
+                  break;
+                case 'change_password':
+                  metaText = 'নিজের লগইন পাসওয়ার্ড';
                   break;
                 case 'settings':
                   metaText = 'স্লাইডার, গঠনতন্ত্র ও ব্যাকআপ';
@@ -3520,6 +3549,56 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
 
             {/* 6.6. Database Storage Stats & Cleanup (Admin only) */}
             {tab === 'storage' && isSuperAdmin ? <AdminStoragePanel /> : null}
+
+            {/* 6.7. Moderator Self Password Change */}
+            {tab === 'change_password' && !isSuperAdmin ? (
+              <div className="max-w-lg">
+                <form
+                  onSubmit={handlePasswordChange}
+                  className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+                >
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">পাসওয়ার্ড পরিবর্তন করুন</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে। সাবমিট করলেই সাথে সাথে পরিবর্তন হয়ে যাবে।
+                    </p>
+                  </div>
+                  <div className="space-y-3">
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={currPass}
+                      onChange={(e) => setCurrPass(e.target.value)}
+                      placeholder="বর্তমান পাসওয়ার্ড"
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPass}
+                      onChange={(e) => setNewPass(e.target.value)}
+                      placeholder="নতুন পাসওয়ার্ড (কমপক্ষে ৪ অক্ষর)"
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmNewPass}
+                      onChange={(e) => setConfirmNewPass(e.target.value)}
+                      placeholder="নতুন পাসওয়ার্ড নিশ্চিত করুন"
+                      className="w-full px-3 py-2 min-h-[42px] text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingSection === 'password'}
+                    className="w-full px-4 py-2 min-h-[42px] text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {savingSection === 'password' ? 'পরিবর্তন হচ্ছে...' : 'পাসওয়ার্ড পরিবর্তন করুন'}
+                  </button>
+                </form>
+              </div>
+            ) : null}
 
             {/* 7. Admin Settings (Admin only) */}
             {tab === 'admins' && isSuperAdmin ? (
