@@ -113,10 +113,10 @@ export default defineConfig(({ command }) => {
                 !/^\/Share(?:\/|$)/i.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'cksb-html-shell-v1',
-                networkTimeoutSeconds: 3,
+                cacheName: 'cksb-html-shell-v2',
+                networkTimeoutSeconds: 8,
                 expiration: {maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 3},
-                cacheableResponse: {statuses: [0, 200]},
+                cacheableResponse: {statuses: [200]},
               },
             },
             {
@@ -124,9 +124,9 @@ export default defineConfig(({ command }) => {
                 sameOrigin && /^\/assets\/.*\.(js|css)$/i.test(url.pathname),
               handler: 'CacheFirst',
               options: {
-                cacheName: 'cksb-hashed-assets-v1',
+                cacheName: 'cksb-hashed-assets-v2',
                 expiration: {maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30},
-                cacheableResponse: {statuses: [0, 200]},
+                cacheableResponse: {statuses: [200]},
               },
             },
             {

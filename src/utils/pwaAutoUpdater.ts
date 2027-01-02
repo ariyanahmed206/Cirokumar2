@@ -5,6 +5,8 @@ declare const __APP_BUILD_ID__: string;
 const VERSION_CHECK_THROTTLE_MS = 8_000;
 const VERSION_POLL_INTERVAL_MS = 25_000;
 const RELOAD_GUARD_KEY = 'cksb_pwa_reload_guard';
+const PWA_CACHE_RESET_KEY = 'cksb_cache_reset_ver';
+const PWA_CACHE_RESET_VERSION = '2027-01-02-v2';
 
 let lastVersionCheckAt = 0;
 let reloadInProgress = false;
@@ -29,6 +31,25 @@ function canTriggerReload(targetKey: string): boolean {
   return true;
 }
 
+async function clearObsoleteLegacyCaches(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  try {
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter(
+          (k) =>
+            k.startsWith('vite-') ||
+            k === 'cksb-html-shell-v1' ||
+            k === 'cksb-hashed-assets-v1',
+        )
+        .map((k) => caches.delete(k)),
+    );
+  } catch {
+    // ignore cache cleanup failures
+  }
+}
+
 async function clearStalePwaCaches(includeRuntimeData = false): Promise<void> {
   if (typeof caches === 'undefined') return;
   try {
@@ -38,7 +59,7 @@ async function clearStalePwaCaches(includeRuntimeData = false): Promise<void> {
         .filter((k) => {
           // Always preserve font caches
           if (k === 'cksb-fonts-v1' || k.startsWith('google-fonts-')) return false;
-          // Preserve active media/API caches during normal startup for instant repeat visits
+          // Preserve active media/API caches during normal update reloads for instant repeat visits
           if (
             !includeRuntimeData &&
             (k === 'cksb-media-cache-v3' ||
@@ -191,6 +212,85 @@ async function checkServerBuildVersion(force = false): Promise<void> {
   }
 }
 
+function setupBrokenAssetRecovery(): void {
+  const recoverFromBrokenAsset = (reason: string) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    void (async () => {
+      try {
+        if (activeRegistration) {
+          await activeRegistration.update().catch(() => {});
+        }
+      } catch {
+        // ignore update error
+      }
+      await triggerSafeReload(`asset-recover-${reason}`);
+    })();
+  };
+
+  // Catch failed <link rel="stylesheet"> or <script> loads under /assets/
+  window.addEventListener(
+    'error',
+    (event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (target.tagName === 'LINK') {
+        const link = target as HTMLLinkElement;
+        if (link.rel === 'stylesheet' && link.href.includes('/assets/')) {
+          recoverFromBrokenAsset('css-error');
+        }
+      } else if (target.tagName === 'SCRIPT') {
+        const script = target as HTMLScriptElement;
+        if (script.src && script.src.includes('/assets/')) {
+          recoverFromBrokenAsset('js-error');
+        }
+      }
+    },
+    true,
+  );
+
+  window.addEventListener('vite:preloadError', () => {
+    recoverFromBrokenAsset('preload');
+  });
+
+  // Verify bundled stylesheets actually applied (recovers PWA already stuck on stale HTML)
+  window.setTimeout(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const links = Array.from(
+      document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href*="/assets/"]'),
+    );
+    if (links.length === 0) return;
+    const broken = links.some((link) => {
+      try {
+        return !link.sheet || link.sheet.cssRules.length === 0;
+      } catch {
+        return false;
+      }
+    });
+    if (broken) {
+      recoverFromBrokenAsset('css-missing');
+    }
+  }, 1800);
+}
+
+async function runOneTimeGlobalCacheReset(): Promise<void> {
+  if (typeof window === 'undefined' || import.meta.env.DEV) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  try {
+    const doneVer = localStorage.getItem(PWA_CACHE_RESET_KEY);
+    if (doneVer === PWA_CACHE_RESET_VERSION) return;
+    localStorage.setItem(PWA_CACHE_RESET_KEY, PWA_CACHE_RESET_VERSION);
+  } catch {
+    // if localStorage is blocked, rely on session guard in triggerSafeReload
+    return;
+  }
+
+  await clearStalePwaCaches(true);
+  if (activeRegistration) {
+    await activeRegistration.update().catch(() => {});
+  }
+  await triggerSafeReload(`global-reset-${PWA_CACHE_RESET_VERSION}`);
+}
+
 export function initPwaAutoUpdater(): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
@@ -204,9 +304,25 @@ export function initPwaAutoUpdater(): void {
     return;
   }
 
-  // Only remove legacy/obsolete cache buckets on startup; keep active v3 media/API caches for instant speed
-  void clearStalePwaCaches(false);
+  // Only remove obsolete v1/legacy caches on startup — keep active Workbox precache & hashed CSS/JS intact!
+  void clearObsoleteLegacyCaches();
   void ensureUnifiedServiceWorker();
+  setupBrokenAssetRecovery();
+  void runOneTimeGlobalCacheReset();
+
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    const data = event.data;
+    if (data && data.type === 'CKSB_CACHE_RESET') {
+      const ver = typeof data.version === 'string' ? data.version : PWA_CACHE_RESET_VERSION;
+      try {
+        if (localStorage.getItem(PWA_CACHE_RESET_KEY) === ver) return;
+        localStorage.setItem(PWA_CACHE_RESET_KEY, ver);
+      } catch {
+        // ignore storage errors
+      }
+      void triggerSafeReload(`sw-reset-${ver}`);
+    }
+  });
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'prod';

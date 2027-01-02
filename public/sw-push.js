@@ -132,3 +132,45 @@ self.addEventListener('periodicsync', (event) => {
   }
 });
 
+// One-time automatic cleanup of legacy mismatched PWA caches on SW activation
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        if (typeof caches !== 'undefined') {
+          const keys = await caches.keys();
+          await Promise.all(
+            keys
+              .filter(
+                (k) =>
+                  k.startsWith('vite-') ||
+                  k === 'cksb-html-shell-v1' ||
+                  k === 'cksb-hashed-assets-v1' ||
+                  k.startsWith('cksb-public-api'),
+              )
+              .map((k) => caches.delete(k)),
+          );
+        }
+        if (self.clients && typeof self.clients.claim === 'function') {
+          await self.clients.claim().catch(() => undefined);
+        }
+        const clientList = await self.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+        for (const client of clientList) {
+          try {
+            client.postMessage({
+              type: 'CKSB_CACHE_RESET',
+              version: '2027-01-02-v2',
+            });
+          } catch {
+            // ignore closed client
+          }
+        }
+      } catch {
+        // never block SW activation
+      }
+    })(),
+  );
+});
