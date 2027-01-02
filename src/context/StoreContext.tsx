@@ -3500,7 +3500,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             m.memberNo.toLowerCase() === `cks-${normNo}`,
         );
         const normPass = password.trim().replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d).toString());
-        if (!found || normPass !== '1234') {
+        const expectedPass = (found?.memberNo || '')
+          .replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d).toString())
+          .replace(/\D+/g, '') || '1234';
+        if (!found || normPass !== expectedPass) {
           return { ok: false, error: 'সদস্য নম্বর বা পাসওয়ার্ড সঠিক নয়' };
         }
         setCurrentMemberAuth(found);

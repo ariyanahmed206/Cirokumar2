@@ -14330,10 +14330,16 @@ async function findMemberByMemberNoInput(rawInput: unknown): Promise<Record<stri
   return null;
 }
 
+function getMemberDefaultPassword(memberNo?: string): string {
+  const digits = normalizeAsciiDigits(String(memberNo || '')).replace(/\D+/g, '');
+  return digits || MEMBER_DEFAULT_PASSWORD;
+}
+
 function verifyMemberPassword(
   memberId: string,
   candidatePassword: string,
   extras: StoredSiteExtras,
+  memberNo?: string,
 ): { valid: boolean; usingDefaultPassword: boolean } {
   const storedHash = extras.memberAuthHashes?.[memberId];
   const normalizedCandidate = normalizeAsciiDigits(candidatePassword).trim();
@@ -14346,8 +14352,9 @@ function verifyMemberPassword(
       usingDefaultPassword: false,
     };
   }
+  const expectedDefault = getMemberDefaultPassword(memberNo);
   return {
-    valid: verifyConstantTime(normalizedCandidate, MEMBER_DEFAULT_PASSWORD),
+    valid: verifyConstantTime(normalizedCandidate, expectedDefault),
     usingDefaultPassword: true,
   };
 }
@@ -14414,7 +14421,12 @@ app.post(
 
     const extras = await loadSiteExtras(true);
     const memberId = String(memberRow.id);
-    const check = verifyMemberPassword(memberId, passwordInput, extras);
+    const check = verifyMemberPassword(
+      memberId,
+      passwordInput,
+      extras,
+      String(memberRow.member_no || ''),
+    );
     if (!check.valid) {
       res.status(401).json({ error: 'সদস্য নম্বর বা পাসওয়ার্ড সঠিক নয়' });
       return;
@@ -14469,7 +14481,12 @@ app.post(
     }
 
     const memberId = String(session.memberRow.id);
-    const check = verifyMemberPassword(memberId, currentPassword, session.extras);
+    const check = verifyMemberPassword(
+      memberId,
+      currentPassword,
+      session.extras,
+      String(session.memberRow.member_no || ''),
+    );
     if (!check.valid) {
       res.status(401).json({ error: 'বর্তমান পাসওয়ার্ড সঠিক নয়' });
       return;
