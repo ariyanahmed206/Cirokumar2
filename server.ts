@@ -57,6 +57,16 @@ const HAS_CLOUDFLARE_D1_BACKUP = Boolean(
     CLOUDFLARE_BACKUP_D1_DATABASE_ID &&
     CLOUDFLARE_BACKUP_API_TOKEN,
 );
+const CLOUDFLARE_BACKUP2_ACCOUNT_ID = (process.env.CLOUDFLARE_BACKUP2_ACCOUNT_ID || '').trim();
+const CLOUDFLARE_BACKUP2_D1_DATABASE_ID = (
+  process.env.CLOUDFLARE_BACKUP2_D1_DATABASE_ID || ''
+).trim();
+const CLOUDFLARE_BACKUP2_API_TOKEN = (process.env.CLOUDFLARE_BACKUP2_API_TOKEN || '').trim();
+const HAS_CLOUDFLARE_D1_BACKUP2 = Boolean(
+  CLOUDFLARE_BACKUP2_ACCOUNT_ID &&
+    CLOUDFLARE_BACKUP2_D1_DATABASE_ID &&
+    CLOUDFLARE_BACKUP2_API_TOKEN,
+);
 const DB_PROVIDER: 'd1' | 'supabase' | 'none' = HAS_CLOUDFLARE_D1
   ? 'd1'
   : SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
@@ -91,6 +101,14 @@ const d1FailoverController =
           apiToken: CLOUDFLARE_BACKUP_API_TOKEN,
           timeoutMs: 15_000,
         },
+        HAS_CLOUDFLARE_D1_BACKUP2
+          ? {
+              accountId: CLOUDFLARE_BACKUP2_ACCOUNT_ID,
+              databaseId: CLOUDFLARE_BACKUP2_D1_DATABASE_ID,
+              apiToken: CLOUDFLARE_BACKUP2_API_TOKEN,
+              timeoutMs: 15_000,
+            }
+          : undefined,
       )
     : null;
 
@@ -99,19 +117,49 @@ const getD1FailoverStatus = (): D1FailoverStatus =>
     ? d1FailoverController.getStatus()
     : {
         hasBackup: false,
+        hasBackup2: false,
         activeSource: 'primary',
         primaryQuotaBlocked: false,
         backupQuotaBlocked: false,
+        backup2QuotaBlocked: false,
         backupSchemaReady: false,
+        backup2SchemaReady: false,
         lastFailoverAt: null,
         lastFailoverReason: null,
       };
 
-let lastDualMemberCounts: { primaryMembers: number | null; backupMembers: number | null } | null =
-  null;
+let lastDualMemberCounts: {
+  primaryMembers: number | null;
+  backupMembers: number | null;
+  backup2Members?: number | null;
+} | null = null;
 let lastDualSyncAt: string | null = null;
 let lastDualSyncResult: D1DualSyncResult | null = null;
 let dualSyncInProgress = false;
+const AUTO_D1_SYNC_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+const CRON_SECRET = (process.env.CRON_SECRET || '').trim();
+let lastAutoD1SyncAttemptMs = Date.now();
+
+function maybeRunHourlyD1AutoSync() {
+  if (!d1FailoverController || dualSyncInProgress) return;
+  const now = Date.now();
+  if (now - lastAutoD1SyncAttemptMs < AUTO_D1_SYNC_INTERVAL_MS) return;
+  const st = getD1FailoverStatus();
+  if (st.primaryQuotaBlocked && st.backupQuotaBlocked) return;
+  lastAutoD1SyncAttemptMs = now;
+  void runDualD1Sync({ dryRun: false })
+    .then((res) => {
+      if (res.ok) {
+        invalidateBootstrapCache();
+        console.log(
+          `Hourly D1 auto-sync complete — primary: ${res.primaryMembersAfter}, backup1: ${res.backupMembersAfter}${res.backup2MembersAfter !== undefined && res.backup2MembersAfter !== null ? `, backup2: ${res.backup2MembersAfter}` : ''}`,
+        );
+      } else {
+        console.warn('Hourly D1 auto-sync skipped/failed:', res.error || 'unknown');
+      }
+    })
+    .catch(() => undefined);
+}
 
 async function runDualD1Sync(opts?: { dryRun?: boolean }): Promise<D1DualSyncResult> {
   if (!d1FailoverController) {
@@ -151,6 +199,9 @@ async function runDualD1Sync(opts?: { dryRun?: boolean }): Promise<D1DualSyncRes
       lastDualMemberCounts = {
         primaryMembers: result.primaryMembersAfter,
         backupMembers: result.backupMembersAfter,
+        ...(result.backup2MembersAfter !== undefined
+          ? { backup2Members: result.backup2MembersAfter }
+          : {}),
       };
     }
     return result;
@@ -175,7 +226,9 @@ const supabase: SupabaseClient | null =
           })
         : null;
 
-if (DB_PROVIDER === 'd1' && HAS_CLOUDFLARE_D1_BACKUP) {
+if (DB_PROVIDER === 'd1' && HAS_CLOUDFLARE_D1_BACKUP && HAS_CLOUDFLARE_D1_BACKUP2) {
+  console.log('Database provider: Cloudflare D1 (Primary + Backup 1 + Backup 2 Failover)');
+} else if (DB_PROVIDER === 'd1' && HAS_CLOUDFLARE_D1_BACKUP) {
   console.log('Database provider: Cloudflare D1 (Primary + Automatic Backup Failover)');
 } else if (DB_PROVIDER === 'd1') {
   console.log('Database provider: Cloudflare D1');
@@ -3336,8 +3389,10 @@ app.get('/api/db-status', (_req, res) => {
         dryRun: lastDualSyncResult.dryRun,
         primaryMembersBefore: lastDualSyncResult.primaryMembersBefore,
         backupMembersBefore: lastDualSyncResult.backupMembersBefore,
+        backup2MembersBefore: lastDualSyncResult.backup2MembersBefore ?? null,
         primaryMembersAfter: lastDualSyncResult.primaryMembersAfter,
         backupMembersAfter: lastDualSyncResult.backupMembersAfter,
+        backup2MembersAfter: lastDualSyncResult.backup2MembersAfter ?? null,
         copiedToBackup: lastDualSyncResult.tables.reduce((acc, t) => acc + t.copiedToBackup, 0),
         copiedToPrimary: lastDualSyncResult.tables.reduce((acc, t) => acc + t.copiedToPrimary, 0),
         skippedConflicts: lastDualSyncResult.tables.reduce((acc, t) => acc + t.skippedConflicts, 0),
@@ -3345,14 +3400,43 @@ app.get('/api/db-status', (_req, res) => {
         error: lastDualSyncResult.error || null,
       }
     : null;
+  maybeRunHourlyD1AutoSync();
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     provider: DB_PROVIDER,
     ...getD1FailoverStatus(),
     memberCounts: lastDualMemberCounts,
     dualSyncInProgress,
+    autoSyncIntervalMinutes: d1FailoverController ? 60 : null,
+    nextAutoSyncAt: d1FailoverController
+      ? new Date(lastAutoD1SyncAttemptMs + AUTO_D1_SYNC_INTERVAL_MS).toISOString()
+      : null,
     lastSync: lastSyncSummary,
   });
+});
+
+// Protected hourly D1 sync trigger (accepts CRON_SECRET Bearer token OR Super Admin session)
+app.get('/api/cron/sync-d1', requireSupabase, async (req, res) => {
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const cronOk = Boolean(CRON_SECRET && bearerToken && verifyConstantTime(bearerToken, CRON_SECRET));
+  if (!cronOk) {
+    const staff = await resolveStaffSession(req).catch(() => null);
+    if (!staff || staff.role !== 'admin') {
+      res.status(401).json({ ok: false, error: 'অনুমতি নেই' });
+      return;
+    }
+  }
+  if (!d1FailoverController) {
+    res.status(400).json({ ok: false, error: 'ব্যাকাপ Cloudflare D1 কনফিগার করা হয়নি।' });
+    return;
+  }
+  lastAutoD1SyncAttemptMs = Date.now();
+  const result = await runDualD1Sync({ dryRun: false });
+  if (result.ok) {
+    invalidateBootstrapCache();
+  }
+  res.status(result.ok ? 200 : 409).json(result);
 });
 
 app.get('/api/admin/dual-d1-counts', requireSupabase, requireSuperAdmin, async (_req, res) => {
@@ -19038,12 +19122,17 @@ async function startServer() {
     if (d1FailoverController) {
       void d1FailoverController
         .ensureBothSchemas()
-        .then(async ({ primary: pRes, backup: bRes }) => {
-          if (pRes.ok && bRes.ok) {
-            console.log('Primary & Backup Cloudflare D1 schemas & indexes verified automatically.');
+        .then(async ({ primary: pRes, backup: bRes, backup2: b2Res }) => {
+          if (pRes.ok && bRes.ok && (!b2Res || b2Res.ok)) {
+            console.log(
+              b2Res
+                ? 'Primary, Backup 1 & Backup 2 Cloudflare D1 schemas & indexes verified automatically.'
+                : 'Primary & Backup Cloudflare D1 schemas & indexes verified automatically.',
+            );
           } else {
             if (!pRes.ok) console.warn('Primary D1 schema/index init warning:', pRes.error || 'unknown error');
             if (!bRes.ok) console.warn('Backup D1 schema/index init warning:', bRes.error || 'unknown error');
+            if (b2Res && !b2Res.ok) console.warn('Backup 2 D1 schema/index init warning:', b2Res.error || 'unknown error');
           }
           if (process.env.VERCEL) return;
           const drained = await d1FailoverController.drainOutbox();
@@ -19053,7 +19142,7 @@ async function startServer() {
           const counts = await d1FailoverController.getCounts();
           lastDualMemberCounts = counts;
           console.log(
-            `Dual D1 member counts — primary: ${counts.primaryMembers ?? 'unavailable'}, backup: ${counts.backupMembers ?? 'unavailable'}`,
+            `Dual D1 member counts — primary: ${counts.primaryMembers ?? 'unavailable'}, backup: ${counts.backupMembers ?? 'unavailable'}${counts.backup2Members !== undefined ? `, backup2: ${counts.backup2Members ?? 'unavailable'}` : ''}`,
           );
           if (
             counts.primaryMembers !== null &&
@@ -19066,6 +19155,12 @@ async function startServer() {
           }
         })
         .catch(() => undefined);
+      if (!process.env.VERCEL) {
+        const autoSyncTimer = setInterval(() => {
+          maybeRunHourlyD1AutoSync();
+        }, AUTO_D1_SYNC_INTERVAL_MS);
+        autoSyncTimer.unref();
+      }
     }
     if (supabase && !process.env.VERCEL) {
       void (async () => {

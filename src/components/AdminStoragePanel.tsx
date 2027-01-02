@@ -61,6 +61,46 @@ interface StorageStatsResponse {
   stale?: boolean;
 }
 
+interface D1DbStatusPayload {
+  provider?: 'd1' | 'supabase' | 'none';
+  hasBackup?: boolean;
+  hasBackup2?: boolean;
+  activeSource?: 'primary' | 'backup' | 'backup2';
+  primaryQuotaBlocked?: boolean;
+  backupQuotaBlocked?: boolean;
+  backup2QuotaBlocked?: boolean;
+  backupSchemaReady?: boolean;
+  backup2SchemaReady?: boolean;
+  lastFailoverAt?: string | null;
+  lastFailoverReason?: string | null;
+  syncDegraded?: boolean;
+  pendingOutboxCount?: number;
+  memberCounts?: {
+    primaryMembers: number | null;
+    backupMembers: number | null;
+    backup2Members?: number | null;
+  } | null;
+  dualSyncInProgress?: boolean;
+  autoSyncIntervalMinutes?: number | null;
+  nextAutoSyncAt?: string | null;
+  lastSync?: {
+    ok: boolean;
+    winner: 'primary' | 'backup';
+    dryRun: boolean;
+    primaryMembersBefore: number;
+    backupMembersBefore: number;
+    backup2MembersBefore?: number | null;
+    primaryMembersAfter: number;
+    backupMembersAfter: number;
+    backup2MembersAfter?: number | null;
+    copiedToBackup: number;
+    copiedToPrimary: number;
+    skippedConflicts: number;
+    at: string | null;
+    error: string | null;
+  } | null;
+}
+
 function formatBytesBn(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '০ KB';
   if (bytes < 1024) return `${toBnDigits(Math.round(bytes))} B`;
@@ -88,6 +128,93 @@ export function AdminStoragePanel() {
     'append_keep_existing',
   );
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [d1Status, setD1Status] = useState<D1DbStatusPayload | null>(null);
+  const [d1CountsBusy, setD1CountsBusy] = useState(false);
+  const [d1SyncBusy, setD1SyncBusy] = useState(false);
+  const [d1SyncConfirmOpen, setD1SyncConfirmOpen] = useState(false);
+  const [d1ActionMsg, setD1ActionMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  const loadD1Status = useCallback(async () => {
+    try {
+      const res = await fetch('/api/db-status', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
+        setD1Status(data as D1DbStatusPayload);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, []);
+
+  const handleCheckD1Counts = async () => {
+    setD1CountsBusy(true);
+    setD1ActionMsg(null);
+    try {
+      const res = await fetch('/api/admin/dual-d1-counts', {
+        cache: 'no-store',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        const msg = data?.error || 'সদস্য সংখ্যা চেক করা যায়নি';
+        setD1ActionMsg({ tone: 'error', text: msg });
+        showToast(msg, 'error');
+        return;
+      }
+      setD1Status((prev) => ({
+        ...(prev || {}),
+        ...(data.status || {}),
+        memberCounts: {
+          primaryMembers: data.primaryMembers ?? null,
+          backupMembers: data.backupMembers ?? null,
+          backup2Members:
+            data.backup2Members !== undefined ? data.backup2Members : prev?.memberCounts?.backup2Members,
+        },
+      }));
+      setD1ActionMsg({ tone: 'ok', text: 'সবগুলো D1 ডাটাবেইজের বর্তমান সদস্য সংখ্যা আপডেট করা হয়েছে।' });
+    } catch {
+      setD1ActionMsg({ tone: 'error', text: 'সার্ভারের সাথে সংযোগ করা যায়নি' });
+    } finally {
+      setD1CountsBusy(false);
+    }
+  };
+
+  const handleConfirmD1Sync = async () => {
+    setD1SyncBusy(true);
+    setD1ActionMsg(null);
+    try {
+      const res = await fetch('/api/admin/sync-dual-d1', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        const msg = data?.error || 'ডাটাবেইজ সিঙ্ক করা যায়নি';
+        setD1ActionMsg({ tone: 'error', text: msg });
+        showToast(msg, 'error');
+        return;
+      }
+      const b2Text =
+        data.backup2MembersAfter !== null && data.backup2MembersAfter !== undefined
+          ? `, ব্যাকআপ ২: ${toBnDigits(data.backup2MembersAfter)}`
+          : '';
+      const msg = `সিঙ্ক সম্পন্ন! মেইন: ${toBnDigits(data.primaryMembersAfter)}, ব্যাকআপ ১: ${toBnDigits(data.backupMembersAfter)}${b2Text} জন সদস্য।`;
+      setD1ActionMsg({ tone: 'ok', text: msg });
+      showToast(msg);
+      await loadD1Status();
+      await loadStats(retentionDays, true);
+    } catch {
+      const msg = 'ডাটাবেইজ সিঙ্ক করতে সমস্যা হয়েছে';
+      setD1ActionMsg({ tone: 'error', text: msg });
+      showToast(msg, 'error');
+    } finally {
+      setD1SyncBusy(false);
+      setD1SyncConfirmOpen(false);
+    }
+  };
 
   const loadStats = useCallback(
     async (days = retentionDays, forceRefresh = false) => {
@@ -117,7 +244,8 @@ export function AdminStoragePanel() {
 
   useEffect(() => {
     void loadStats(retentionDays, false);
-  }, [loadStats, retentionDays]);
+    void loadD1Status();
+  }, [loadStats, loadD1Status, retentionDays]);
 
   const handleConfirmCleanup = async () => {
     if (!pendingTarget) return;
@@ -277,6 +405,141 @@ export function AdminStoragePanel() {
 
   return (
     <div className="space-y-6">
+      {/* Cloudflare D1 Multi-Database Backup & One-Click Sync */}
+      {d1Status?.provider === 'd1' && d1Status?.hasBackup ? (
+        <div className="rounded-xl border border-blue-200 bg-white p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  ক্লাউডফ্লেয়ার D1 ব্যাকআপ ও সিঙ্ক
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  বর্তমানে সক্রিয়:{' '}
+                  <strong className="text-blue-700">
+                    {d1Status.activeSource === 'backup2'
+                      ? 'ব্যাকআপ ২'
+                      : d1Status.activeSource === 'backup'
+                        ? 'ব্যাকআপ ১'
+                        : 'মেইন ডাটাবেইজ'}
+                  </strong>
+                  {' · '}প্রতি {toBnDigits(d1Status.autoSyncIntervalMinutes || 60)} মিনিট (১ ঘণ্টা) পর পর অটো সিঙ্ক চালু আছে।
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={d1CountsBusy || d1SyncBusy}
+                onClick={() => void handleCheckD1Counts()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              >
+                {d1CountsBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>সংখ্যা চেক করুন</span>
+              </button>
+              <button
+                type="button"
+                disabled={d1SyncBusy || d1CountsBusy}
+                onClick={() => setD1SyncConfirmOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+              >
+                {d1SyncBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5" />
+                )}
+                <span>{d1SyncBusy ? 'সিঙ্ক হচ্ছে...' : 'সব ডাটাবেইজ সিঙ্ক করুন'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`grid grid-cols-1 gap-3 ${
+              d1Status.hasBackup2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+            }`}
+          >
+            {[
+              {
+                key: 'primary',
+                label: 'মেইন D1',
+                active: d1Status.activeSource === 'primary',
+                blocked: Boolean(d1Status.primaryQuotaBlocked),
+                count: d1Status.memberCounts?.primaryMembers ?? null,
+              },
+              {
+                key: 'backup',
+                label: 'ব্যাকআপ ১',
+                active: d1Status.activeSource === 'backup',
+                blocked: Boolean(d1Status.backupQuotaBlocked),
+                count: d1Status.memberCounts?.backupMembers ?? null,
+              },
+              ...(d1Status.hasBackup2
+                ? [
+                    {
+                      key: 'backup2',
+                      label: 'ব্যাকআপ ২',
+                      active: d1Status.activeSource === 'backup2',
+                      blocked: Boolean(d1Status.backup2QuotaBlocked),
+                      count: d1Status.memberCounts?.backup2Members ?? null,
+                    },
+                  ]
+                : []),
+            ].map((db) => (
+              <div
+                key={db.key}
+                className={`rounded-xl border p-3.5 flex items-center justify-between gap-2 ${
+                  db.blocked
+                    ? 'border-rose-200 bg-rose-50/50'
+                    : db.active
+                      ? 'border-blue-300 bg-blue-50/40'
+                      : 'border-slate-200 bg-slate-50/60'
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <span>{db.label}</span>
+                    {db.active ? (
+                      <span className="text-[10px] font-semibold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">
+                        সক্রিয়
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {db.blocked ? 'সীমা শেষ / সাময়িকভাবে বন্ধ' : 'সংযুক্ত ও প্রস্তুত'}
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-sm font-bold text-slate-900 tabular-nums">
+                    {db.count !== null ? `${toBnDigits(db.count)}` : '—'}
+                  </p>
+                  <p className="text-[10px] text-slate-500">সদস্য</p>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {d1ActionMsg ? (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                d1ActionMsg.tone === 'error'
+                  ? 'border-rose-200 bg-rose-50 text-rose-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}
+            >
+              {d1ActionMsg.text}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Header & Summary Card */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -703,6 +966,25 @@ export function AdminStoragePanel() {
         onConfirm={handleConfirmCleanup}
         onCancel={() => {
           if (!cleaning) setPendingTarget(null);
+        }}
+      />
+
+      <ConfirmActionModal
+        open={d1SyncConfirmOpen}
+        title="সব ক্লাউডফ্লেয়ার D1 ডাটাবেইজ সিঙ্ক করুন"
+        message={
+          d1Status?.hasBackup2
+            ? 'মেইন, ব্যাকআপ ১ ও ব্যাকআপ ২ — তিনটি ডাটাবেইজের টেবিল ও সব পুরোনো রেকর্ড নিরাপদভাবে মিলিয়ে সিঙ্ক করা হবে। আপনি কি শুরু করতে চান?'
+            : 'মেইন ও ব্যাকআপ ১ — দুটি ডাটাবেইজের টেবিল ও সব পুরোনো রেকর্ড নিরাপদভাবে মিলিয়ে সিঙ্ক করা হবে। আপনি কি শুরু করতে চান?'
+        }
+        confirmLabel="হ্যাঁ, সিঙ্ক করুন"
+        cancelLabel="বাতিল"
+        busyLabel="সিঙ্ক হচ্ছে..."
+        tone="primary"
+        busy={d1SyncBusy}
+        onConfirm={() => void handleConfirmD1Sync()}
+        onCancel={() => {
+          if (!d1SyncBusy) setD1SyncConfirmOpen(false);
         }}
       />
     </div>

@@ -216,10 +216,13 @@ interface OrderClause {
 
 export interface D1FailoverStatus {
   hasBackup: boolean;
-  activeSource: 'primary' | 'backup';
+  hasBackup2?: boolean;
+  activeSource: 'primary' | 'backup' | 'backup2';
   primaryQuotaBlocked: boolean;
   backupQuotaBlocked: boolean;
+  backup2QuotaBlocked?: boolean;
   backupSchemaReady: boolean;
+  backup2SchemaReady?: boolean;
   lastFailoverAt: string | null;
   lastFailoverReason: string | null;
   syncDegraded?: boolean;
@@ -1121,8 +1124,10 @@ export interface D1DualSyncResult {
   dryRun: boolean;
   primaryMembersBefore: number;
   backupMembersBefore: number;
+  backup2MembersBefore?: number | null;
   primaryMembersAfter: number;
   backupMembersAfter: number;
+  backup2MembersAfter?: number | null;
   tables: D1TableSyncStat[];
   error?: string;
 }
@@ -1197,19 +1202,30 @@ function extractDeletedIds(calls: RecordedCall[]): string[] {
 export function createFailoverD1SupabaseAdapter(
   primaryConfig: D1Config,
   backupConfig: D1Config,
+  backup2Config?: D1Config,
 ): {
   client: SupabaseClient;
   getStatus: () => D1FailoverStatus;
   ensureBackupSchema: () => Promise<{ ok: boolean; error?: string }>;
-  ensureBothSchemas: () => Promise<{ primary: { ok: boolean; error?: string }; backup: { ok: boolean; error?: string } }>;
-  getCounts: () => Promise<{ primaryMembers: number | null; backupMembers: number | null }>;
+  ensureBothSchemas: () => Promise<{
+    primary: { ok: boolean; error?: string };
+    backup: { ok: boolean; error?: string };
+    backup2?: { ok: boolean; error?: string };
+  }>;
+  getCounts: () => Promise<{
+    primaryMembers: number | null;
+    backupMembers: number | null;
+    backup2Members?: number | null;
+  }>;
   syncBothDatabases: (opts?: { dryRun?: boolean }) => Promise<D1DualSyncResult>;
   drainOutbox: () => Promise<{ replayed: number; remaining: number }>;
   reserveNextMemberNo: (fallbackMax?: number) => Promise<string | null>;
 } {
   const primary = createD1ClientHandle(primaryConfig);
   const backup = createD1ClientHandle(backupConfig);
+  const backup2 = backup2Config ? createD1ClientHandle(backup2Config) : null;
   let activeSource: 'primary' | 'backup' = 'primary';
+  let usingBackup2 = false;
   let epoch = 1;
   let lastFailoverAt: string | null = null;
   let lastFailoverReason: string | null = null;
@@ -1662,8 +1678,23 @@ export function createFailoverD1SupabaseAdapter(
         const firstRes = await this.runOn(first, effectiveCalls);
         if (!firstRes.error) {
           activeSource = first;
+          usingBackup2 = false;
           if (isWrite) {
             await this.mirrorWriteAwait(first, second, effectiveCalls, nowIso);
+            if (backup2 && !INTERNAL_SYNC_TABLES.has(this.table) && !backup2.isQuotaBlocked()) {
+              void (async () => {
+                try {
+                  if (!backup2.isSchemaReady()) await backup2.ensureSchema();
+                  const b2Res = await replayQuery(backup2.client, this.table, effectiveCalls);
+                  if (b2Res.error?.code === 'PGRST205') {
+                    await backup2.ensureSchema();
+                    await replayQuery(backup2.client, this.table, effectiveCalls);
+                  }
+                } catch {
+                  // best-effort third replica mirror
+                }
+              })();
+            }
           }
           return firstRes;
         }
@@ -1671,6 +1702,7 @@ export function createFailoverD1SupabaseAdapter(
           if (!getHandle(second).isQuotaBlocked()) {
             const secondRes = await this.runOn(second, effectiveCalls);
             if (!secondRes.error || !isFailoverWorthyError(secondRes.error, secondRes.status)) {
+              usingBackup2 = false;
               markFailover(second, firstRes.error.message || firstRes.error.code);
               if (isWrite && !secondRes.error) {
                 await recordOutbox(
@@ -1681,22 +1713,77 @@ export function createFailoverD1SupabaseAdapter(
                   effectiveCalls,
                   firstRes.error.message || 'Failover write queued for recovery',
                 );
+                if (backup2 && !INTERNAL_SYNC_TABLES.has(this.table) && !backup2.isQuotaBlocked()) {
+                  void (async () => {
+                    try {
+                      if (!backup2.isSchemaReady()) await backup2.ensureSchema();
+                      await replayQuery(backup2.client, this.table, effectiveCalls);
+                    } catch {
+                      // best-effort third replica mirror
+                    }
+                  })();
+                }
               }
               return secondRes;
+            }
+          }
+          if (backup2 && !backup2.isQuotaBlocked()) {
+            try {
+              if (!backup2.isSchemaReady()) await backup2.ensureSchema();
+              const b2Res = await replayQuery(backup2.client, this.table, effectiveCalls);
+              if (!b2Res.error || !isFailoverWorthyError(b2Res.error, b2Res.status)) {
+                usingBackup2 = true;
+                syncDegraded = true;
+                lastFailoverAt = new Date().toISOString();
+                lastFailoverReason = `Failover to Backup 2: ${(firstRes.error.message || firstRes.error.code).slice(0, 180)}`;
+                return b2Res;
+              }
+            } catch {
+              // fall through to original error
             }
           }
         }
         return firstRes;
       }
 
-      const fallbackRes = await this.runOn(second, effectiveCalls);
-      if (!fallbackRes.error) {
-        markFailover(second, 'Recovered from quota block');
-        if (isWrite) {
-          await this.mirrorWriteAwait(second, first, effectiveCalls, nowIso);
+      if (!getHandle(second).isQuotaBlocked()) {
+        const fallbackRes = await this.runOn(second, effectiveCalls);
+        if (!fallbackRes.error) {
+          usingBackup2 = false;
+          markFailover(second, 'Recovered from quota block');
+          if (isWrite) {
+            await this.mirrorWriteAwait(second, first, effectiveCalls, nowIso);
+            if (backup2 && !INTERNAL_SYNC_TABLES.has(this.table) && !backup2.isQuotaBlocked()) {
+              void (async () => {
+                try {
+                  if (!backup2.isSchemaReady()) await backup2.ensureSchema();
+                  await replayQuery(backup2.client, this.table, effectiveCalls);
+                } catch {
+                  // best-effort third replica mirror
+                }
+              })();
+            }
+          }
+          return fallbackRes;
+        }
+        if (!isFailoverWorthyError(fallbackRes.error, fallbackRes.status)) {
+          return fallbackRes;
         }
       }
-      return fallbackRes;
+
+      if (backup2 && !backup2.isQuotaBlocked()) {
+        if (!backup2.isSchemaReady()) await backup2.ensureSchema();
+        const b2FallbackRes = await replayQuery(backup2.client, this.table, effectiveCalls);
+        if (!b2FallbackRes.error) {
+          usingBackup2 = true;
+          syncDegraded = true;
+          lastFailoverAt = new Date().toISOString();
+          lastFailoverReason = 'Primary & Backup 1 unavailable — serving from Backup 2';
+        }
+        return b2FallbackRes;
+      }
+
+      return this.runOn(second, effectiveCalls);
     }
 
     then<TResult1 = QueryResponse, TResult2 = never>(
@@ -1969,13 +2056,49 @@ export function createFailoverD1SupabaseAdapter(
         });
       }
 
-      const [pAfter, bAfter] = await Promise.all([
+      const [pAfter, bAfter, b2After] = await Promise.all([
         countMembersOn(primary),
         countMembersOn(backup),
+        backup2 ? countMembersOn(backup2) : Promise.resolve(null),
       ]);
+
+      let finalB2After: number | null = b2After;
+      if (!dryRun && backup2 && !backup2.isQuotaBlocked()) {
+        try {
+          await backup2.ensureSchema();
+          for (const tbl of SYNC_TABLES) {
+            const extraCols = tbl.name === 'members' ? 'member_no' : undefined;
+            const [wRows, b2Rows] = await Promise.all([
+              fetchIds(winnerHandle, tbl.name, tbl.idCol, extraCols),
+              fetchIds(backup2, tbl.name, tbl.idCol, extraCols),
+            ]);
+            if (!wRows || !b2Rows) continue;
+            const b2IdSet = new Set(b2Rows.map((r) => String(r[tbl.idCol])));
+            const missingInB2 = tbl.singleton
+              ? wRows.slice(0, 1).map((r) => String(r[tbl.idCol]))
+              : wRows.map((r) => String(r[tbl.idCol])).filter((id) => !b2IdSet.has(id));
+            if (missingInB2.length > 0) {
+              await copyMissingRows(winnerHandle, backup2, tbl.name, tbl.idCol, missingInB2, tbl.batchSize);
+            }
+            if (tbl.name === 'moderator_activities') {
+              const wIdSet = new Set(wRows.map((r) => String(r[tbl.idCol])));
+              const sysIds = ['sys_site_extras_v1', 'sys_sync_rev_v1', 'sys_content_views_v1'].filter((id) =>
+                wIdSet.has(id),
+              );
+              if (sysIds.length > 0) {
+                await copyMissingRows(winnerHandle, backup2, tbl.name, tbl.idCol, sysIds, 3);
+              }
+            }
+          }
+          finalB2After = await countMembersOn(backup2);
+        } catch {
+          // Keep primary+backup1 sync result intact even if backup2 is temporarily unreachable
+        }
+      }
 
       if (!dryRun && pendingOutboxCount === 0 && !primary.isQuotaBlocked() && !backup.isQuotaBlocked()) {
         syncDegraded = false;
+        usingBackup2 = false;
         void persistSyncState(activeSource, false, null, false);
       }
 
@@ -1985,8 +2108,10 @@ export function createFailoverD1SupabaseAdapter(
         dryRun,
         primaryMembersBefore: pBefore,
         backupMembersBefore: bBefore,
+        backup2MembersBefore: backup2 ? b2After : null,
         primaryMembersAfter: pAfter ?? pBefore,
         backupMembersAfter: bAfter ?? bBefore,
+        backup2MembersAfter: backup2 ? finalB2After : null,
         tables,
       };
     } catch (err: any) {
@@ -2014,10 +2139,13 @@ export function createFailoverD1SupabaseAdapter(
     client,
     getStatus: () => ({
       hasBackup: true,
-      activeSource,
+      hasBackup2: Boolean(backup2),
+      activeSource: usingBackup2 ? 'backup2' : activeSource,
       primaryQuotaBlocked: primary.isQuotaBlocked(),
       backupQuotaBlocked: backup.isQuotaBlocked(),
+      backup2QuotaBlocked: backup2 ? backup2.isQuotaBlocked() : false,
       backupSchemaReady: backup.isSchemaReady(),
+      backup2SchemaReady: backup2 ? backup2.isSchemaReady() : false,
       lastFailoverAt,
       lastFailoverReason,
       syncDegraded,
@@ -2026,15 +2154,24 @@ export function createFailoverD1SupabaseAdapter(
     }),
     ensureBackupSchema: () => backup.ensureSchema(),
     ensureBothSchemas: async () => {
-      const [pRes, bRes] = await Promise.all([primary.ensureSchema(), backup.ensureSchema()]);
-      return { primary: pRes, backup: bRes };
+      const [pRes, bRes, b2Res] = await Promise.all([
+        primary.ensureSchema(),
+        backup.ensureSchema(),
+        backup2 ? backup2.ensureSchema() : Promise.resolve(undefined),
+      ]);
+      return { primary: pRes, backup: bRes, ...(b2Res ? { backup2: b2Res } : {}) };
     },
     getCounts: async () => {
-      const [primaryMembers, backupMembers] = await Promise.all([
+      const [primaryMembers, backupMembers, backup2Members] = await Promise.all([
         countMembersOn(primary),
         countMembersOn(backup),
+        backup2 ? countMembersOn(backup2) : Promise.resolve(null),
       ]);
-      return { primaryMembers, backupMembers };
+      return {
+        primaryMembers,
+        backupMembers,
+        ...(backup2 ? { backup2Members } : {}),
+      };
     },
     syncBothDatabases,
     drainOutbox,
