@@ -41,9 +41,70 @@
       type="font/ttf"
       crossorigin
     />
+    <style>
+      .cksb-boot{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;background:#ffffff;color:#0f172a;font-family:system-ui,-apple-system,sans-serif;text-align:center}
+      .cksb-boot img{width:68px;height:68px;border-radius:16px;object-fit:contain}
+      .cksb-boot-title{font-size:18px;font-weight:700;margin:0;color:#1e3a8a}
+      .cksb-boot-sub{font-size:13px;color:#475569;margin:0}
+      .cksb-boot-spin{width:28px;height:28px;border:3px solid #dbeafe;border-top-color:#1d4ed8;border-radius:50%;animation:cksbSpin .8s linear infinite}
+      .cksb-boot-retry{display:none;margin-top:8px;padding:10px 20px;border:0;border-radius:10px;background:#1d4ed8;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+      .cksb-boot-slow .cksb-boot-retry{display:inline-flex;align-items:center;justify-content:center}
+      @keyframes cksbSpin{to{transform:rotate(360deg)}}
+    </style>
   </head>
   <body class="bg-white text-slate-900 antialiased selection:bg-blue-700 selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div id="cksb-boot-shell" class="cksb-boot">
+        <img src="/pwa-192x192.png" alt="চিরকুমার সংঘ বাংলাদেশ" width="68" height="68" />
+        <p class="cksb-boot-title">চিরকুমার সংঘ বাংলাদেশ</p>
+        <div class="cksb-boot-spin" aria-hidden="true"></div>
+        <p id="cksb-boot-status" class="cksb-boot-sub">অ্যাপ লোড হচ্ছে...</p>
+        <button id="cksb-boot-retry-btn" type="button" class="cksb-boot-retry">
+          আবার লোড করুন
+        </button>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var btn = document.getElementById('cksb-boot-retry-btn');
+        if (btn) {
+          btn.addEventListener('click', function () {
+            btn.disabled = true;
+            btn.textContent = 'রিলোড হচ্ছে...';
+            var done = function () {
+              window.location.reload();
+            };
+            if (window.caches && window.caches.keys) {
+              window.caches
+                .keys()
+                .then(function (keys) {
+                  return Promise.all(
+                    keys
+                      .filter(function (k) {
+                        return k !== 'cksb-fonts-v1' && k.indexOf('google-fonts-') !== 0;
+                      })
+                      .map(function (k) {
+                        return window.caches.delete(k).catch(function () {});
+                      }),
+                  );
+                })
+                .then(done, done);
+            } else {
+              done();
+            }
+          });
+        }
+        window.setTimeout(function () {
+          var shell = document.getElementById('cksb-boot-shell');
+          if (!shell) return;
+          shell.classList.add('cksb-boot-slow');
+          var status = document.getElementById('cksb-boot-status');
+          if (status) {
+            status.textContent = 'নেটওয়ার্ক ধীর বা সংযোগ সমস্যা হচ্ছে। অনুগ্রহ করে অপেক্ষা করুন অথবা আবার লোড করুন।';
+          }
+        }, 12000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

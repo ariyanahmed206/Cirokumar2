@@ -97,6 +97,8 @@ export default defineConfig(({ command }) => {
             'assets/react-vendor-*.js',
             'assets/rolldown-runtime-*.js',
             'assets/icons-*.js',
+            'assets/photocardCache-*.js',
+            'assets/bengali-*.js',
           ],
           globIgnores: [
             '**/Screenshot*',

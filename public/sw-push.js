@@ -132,7 +132,8 @@ self.addEventListener('periodicsync', (event) => {
   }
 });
 
-// One-time automatic cleanup of legacy mismatched PWA caches on SW activation
+// Silent background cleanup of obsolete legacy PWA caches on SW activation
+// Never deletes active v2/v3 or Workbox precaches and never force-reloads healthy pages
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
@@ -146,6 +147,8 @@ self.addEventListener('activate', (event) => {
                   k.startsWith('vite-') ||
                   k === 'cksb-html-shell-v1' ||
                   k === 'cksb-hashed-assets-v1' ||
+                  k === 'cksb-media-cache-v1' ||
+                  k === 'cksb-media-cache-v2' ||
                   k.startsWith('cksb-public-api'),
               )
               .map((k) => caches.delete(k)),
@@ -153,20 +156,6 @@ self.addEventListener('activate', (event) => {
         }
         if (self.clients && typeof self.clients.claim === 'function') {
           await self.clients.claim().catch(() => undefined);
-        }
-        const clientList = await self.clients.matchAll({
-          type: 'window',
-          includeUncontrolled: true,
-        });
-        for (const client of clientList) {
-          try {
-            client.postMessage({
-              type: 'CKSB_CACHE_RESET',
-              version: '2027-01-02-v2',
-            });
-          } catch {
-            // ignore closed client
-          }
         }
       } catch {
         // never block SW activation

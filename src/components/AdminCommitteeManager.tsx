@@ -39,6 +39,8 @@ import { MemberAvatar } from './MemberAvatar';
 import { preloadPhotocardAssets } from '../utils/photocardCache';
 import {
   COMMITTEE_ROLE_POOL_100,
+  extractUniqueCommitteeRoles,
+  findCentralCommittee,
   generateUniqueCommitteeRoles,
   sortCommitteeAssignmentsByRank,
 } from '../utils/committeeRoles';
@@ -447,10 +449,25 @@ export function AdminCommitteeManager() {
     [singleDivision, sortedMembers, memberLocationsById],
   );
 
-  const bulkDistrictStats = useMemo(
-    () => getDistrictStats(bulkDivision),
-    [bulkDivision, sortedMembers, memberLocationsById],
-  );
+  const hasMemberPhoto = (m: Member): boolean =>
+    Boolean(typeof m.photoUrl === 'string' && m.photoUrl.trim());
+
+  const centralCommitteeRoles = useMemo(() => {
+    const central = findCentralCommittee(state.committees);
+    return extractUniqueCommitteeRoles(central);
+  }, [state.committees]);
+
+  const bulkDistrictStats = useMemo(() => {
+    if (bulkDivision) return getDistrictStats(bulkDivision);
+    const counts = new Map<string, number>();
+    for (const m of sortedMembers) {
+      const dist = memberLocationsById.get(m.id)?.district;
+      if (dist) counts.set(dist, (counts.get(dist) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [bulkDivision, sortedMembers, memberLocationsById]);
 
   const selectedCommittee = useMemo(
     () => visibleCommittees.find((c) => c.id === selectedCommitteeId) || null,
@@ -710,6 +727,49 @@ export function AdminCommitteeManager() {
     [bulkFilteredMembers, assignedIdSet],
   );
 
+  // Eligible members in the currently filtered district (or visible list):
+  // MUST have a photo AND MUST NOT already belong to any other committee (nor this one)
+  const eligibleTargetMembersInfo = useMemo(() => {
+    const scopeMembers = bulkDistrict
+      ? sortedMembers.filter((m) => {
+          const loc = memberLocationsById.get(m.id);
+          if (bulkDivision && loc?.division !== bulkDivision) return false;
+          return loc?.district === bulkDistrict;
+        })
+      : bulkBaseMembers;
+
+    const eligibleIds: string[] = [];
+    let skippedNoPhoto = 0;
+    let skippedInOther = 0;
+    let skippedBoth = 0;
+
+    for (const m of scopeMembers) {
+      if (assignedIdSet.has(m.id)) continue;
+      const missingPhoto = !hasMemberPhoto(m);
+      const inOther = (otherCommitteesByMemberId.get(m.id)?.length || 0) > 0;
+      if (!missingPhoto && !inOther) {
+        eligibleIds.push(m.id);
+      } else if (missingPhoto && inOther) {
+        skippedBoth += 1;
+        skippedNoPhoto += 1;
+        skippedInOther += 1;
+      } else if (missingPhoto) {
+        skippedNoPhoto += 1;
+      } else {
+        skippedInOther += 1;
+      }
+    }
+    return { eligibleIds, skippedNoPhoto, skippedInOther, skippedBoth };
+  }, [
+    bulkDistrict,
+    bulkDivision,
+    bulkBaseMembers,
+    sortedMembers,
+    memberLocationsById,
+    assignedIdSet,
+    otherCommitteesByMemberId,
+  ]);
+
   const toggleBulkSelect = (memberId: string) => {
     setBulkSelectedIds((prev) =>
       prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId],
@@ -722,6 +782,29 @@ export function AdminCommitteeManager() {
       availableVisibleBulkIds.forEach((id) => set.add(id));
       return Array.from(set);
     });
+  };
+
+  const selectAllEligibleBulk = () => {
+    const { eligibleIds, skippedNoPhoto, skippedInOther } = eligibleTargetMembersInfo;
+    if (eligibleIds.length === 0) {
+      showToast(
+        `${bulkDistrict ? `${bulkDistrict} জেলায় ` : ''}ছবিসহ এবং অন্য কমিটিতে নেই এমন কোনো নতুন সদস্য পাওয়া যায়নি`,
+        'error',
+      );
+      return;
+    }
+    setBulkSelectedIds((prev) => {
+      const set = new Set(prev);
+      eligibleIds.forEach((id) => set.add(id));
+      return Array.from(set);
+    });
+    const skippedParts: string[] = [];
+    if (skippedNoPhoto > 0) skippedParts.push(`ছবি নেই ${toBnDigits(skippedNoPhoto)} জন`);
+    if (skippedInOther > 0) skippedParts.push(`অন্য কমিটিতে ${toBnDigits(skippedInOther)} জন`);
+    const skipNote = skippedParts.length > 0 ? ` (বাদ: ${skippedParts.join(', ')})` : '';
+    showToast(
+      `${bulkDistrict ? `${bulkDistrict} জেলার ` : ''}${toBnDigits(eligibleIds.length)} জন সদস্য সিলেক্ট হয়েছে${skipNote}`,
+    );
   };
 
   const handleRollRandomRoles = (
@@ -738,6 +821,7 @@ export function AdminCommitteeManager() {
       count,
       locked,
       existingRoles,
+      centralCommitteeRoles,
     );
     setRandomAssignedRoles(generated);
   };
@@ -786,6 +870,7 @@ export function AdminCommitteeManager() {
           randomAdvisorCount,
           randomLockedRoles,
           existingRoles,
+          centralCommitteeRoles,
         );
         setRandomAssignedRoles(roleMap);
       }
@@ -3116,14 +3201,13 @@ export function AdminCommitteeManager() {
                       ))}
                     </select>
                     <select
-                      disabled={!bulkDivision}
                       value={bulkDistrict}
                       onChange={(e) => setBulkDistrict(e.target.value)}
                       aria-label="জেলা নির্বাচন করুন"
-                      className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-violet-500 disabled:bg-slate-100 disabled:text-slate-400"
+                      className="px-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-violet-500"
                     >
                       <option value="">
-                        {bulkDivision ? `সব জেলা (${bulkDivision})` : 'আগে বিভাগ নির্বাচন করুন'}
+                        {bulkDivision ? `সব জেলা (${bulkDivision})` : 'যেকোনো জেলা নির্বাচন করুন'}
                       </option>
                       {bulkDistrictStats.map((dist) => (
                         <option key={dist.name} value={dist.name}>
@@ -3132,16 +3216,40 @@ export function AdminCommitteeManager() {
                       ))}
                     </select>
                   </div>
-                  {bulkDivision ? (
-                    <p className="text-xs text-violet-700 inline-flex items-center gap-1 tabular-nums">
-                      <MapPin className="w-3 h-3 shrink-0" />
-                      <span>
-                        {bulkDivision}
-                        {bulkDistrict ? ` · ${bulkDistrict}` : ' বিভাগ'}:{' '}
-                        {toBnDigits(bulkFilteredMembers.length)} জন সদস্য (নতুন যুক্ত করা যাবে:{' '}
-                        {toBnDigits(availableVisibleBulkIds.length)} জন)
-                      </span>
-                    </p>
+                  {bulkDistrict || bulkDivision ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <p className="text-xs text-violet-700 inline-flex items-center gap-1 tabular-nums">
+                        <MapPin className="w-3 h-3 shrink-0" />
+                        <span>
+                          {bulkDivision ? `${bulkDivision}` : ''}
+                          {bulkDivision && bulkDistrict ? ' · ' : ''}
+                          {bulkDistrict ? `${bulkDistrict} জেলা` : ' বিভাগ'}:{' '}
+                          {toBnDigits(bulkFilteredMembers.length)} জন সদস্য (ছবিসহ ফ্রি:{' '}
+                          {toBnDigits(eligibleTargetMembersInfo.eligibleIds.length)} জন
+                          {eligibleTargetMembersInfo.skippedNoPhoto > 0
+                            ? `, ছবি নেই: ${toBnDigits(eligibleTargetMembersInfo.skippedNoPhoto)}`
+                            : ''}
+                          {eligibleTargetMembersInfo.skippedInOther > 0
+                            ? `, অন্য কমিটিতে: ${toBnDigits(eligibleTargetMembersInfo.skippedInOther)}`
+                            : ''}
+                          )
+                        </span>
+                      </p>
+                      {bulkDistrict ? (
+                        <button
+                          type="button"
+                          disabled={eligibleTargetMembersInfo.eligibleIds.length === 0}
+                          onClick={selectAllEligibleBulk}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {bulkDistrict} জেলার সবাইকে সিলেক্ট (
+                            {toBnDigits(eligibleTargetMembersInfo.eligibleIds.length)})
+                          </span>
+                        </button>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
 
@@ -3157,12 +3265,21 @@ export function AdminCommitteeManager() {
                       className="w-full pl-9 pr-3 py-2 min-h-[38px] text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-violet-500"
                     />
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={eligibleTargetMembersInfo.eligibleIds.length === 0}
+                      onClick={selectAllEligibleBulk}
+                      className="px-3 py-1.5 min-h-[36px] text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-40 tabular-nums"
+                      title="যাদের ছবি আছে এবং অন্য কোনো কমিটিতে নেই শুধুমাত্র তাদের সিলেক্ট করবে"
+                    >
+                      ছবিসহ ফ্রি সিলেক্ট ({toBnDigits(eligibleTargetMembersInfo.eligibleIds.length)})
+                    </button>
                     <button
                       type="button"
                       disabled={availableVisibleBulkIds.length === 0}
                       onClick={selectAllVisibleBulk}
-                      className="px-3 py-1.5 min-h-[36px] text-xs font-medium text-violet-700 bg-white border border-violet-200 rounded-lg hover:bg-violet-50 cursor-pointer disabled:opacity-40"
+                      className="px-3 py-1.5 min-h-[36px] text-xs font-medium text-violet-700 bg-white border border-violet-200 rounded-lg hover:bg-violet-50 cursor-pointer disabled:opacity-40 tabular-nums"
                     >
                       সব নির্বাচন ({toBnDigits(availableVisibleBulkIds.length)})
                     </button>
@@ -3270,6 +3387,11 @@ export function AdminCommitteeManager() {
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <p className="font-medium text-slate-900 truncate">{m.name}</p>
+                                {!hasMemberPhoto(m) ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 shrink-0">
+                                    ছবি নেই
+                                  </span>
+                                ) : null}
                                 {hasOther ? (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
                                     <Layers className="w-3 h-3 shrink-0" />
@@ -3418,7 +3540,9 @@ export function AdminCommitteeManager() {
                       </button>
                     </div>
                     <p className="text-xs text-slate-600">
-                      মোট {toBnDigits(COMMITTEE_ROLE_POOL_100.length)}টি ভিন্ন পদের তালিকা থেকে কমিটির বর্তমান পদ বাদ দিয়ে র‍্যান্ডম পদ দেওয়া হবে — একই পদ কখনোই দুইবার হবে না।
+                      {centralCommitteeRoles.length > 0
+                        ? `প্রথমে কেন্দ্রীয় কমিটির ${toBnDigits(centralCommitteeRoles.length)}টি পদ থেকে র‍্যান্ডম পদ দেওয়া হবে; সদস্য সংখ্যা বেশি হলে বাকিদের জন্য অতিরিক্ত ${toBnDigits(COMMITTEE_ROLE_POOL_100.length)}টি পদবির তালিকা থেকে পদ আনা হবে — একই পদ কখনোই দুইবার হবে না।`
+                        : `মোট ${toBnDigits(COMMITTEE_ROLE_POOL_100.length)}টি ভিন্ন পদের তালিকা থেকে কমিটির বর্তমান পদ বাদ দিয়ে র‍্যান্ডম পদ দেওয়া হবে — একই পদ কখনোই দুইবার হবে না।`}
                     </p>
                     <div className="rounded-lg border border-slate-200 bg-white max-h-72 overflow-y-auto divide-y divide-slate-100">
                       {bulkSelectedIds.map((memberId) => {

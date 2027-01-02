@@ -2,122 +2,169 @@ import { Committee, CommitteeAssignment, Member } from '../types';
 import { toBnDigits } from './bengali';
 
 /**
- * 100 unique, ranked Bengali committee roles.
- * Hierarchy:
- *   1. উপদেষ্টা (10 roles)
- *   2. সভাপতি (1)
- *   3. সিনিয়র সহ-সভাপতি (1)
- *   4. সহ-সভাপতি (2: ১ম সহ-সভাপতি, ২য় সহ-সভাপতি)
- *   5. সাধারণ সম্পাদক (1)
- *   6. সিনিয়র সহ-সাধারণ সম্পাদক (1)
- *   7. সহ-সাধারণ সম্পাদক (2: ১ম সহ-সাধারণ সম্পাদক, ২য় সহ-সাধারণ সম্পাদক)
- *   8. অন্যান্য সম্পাদক ও সদস্য (82 unique roles)
- * Total = 100 unique roles (zero duplicate role strings).
+ * Extended master pool of unique Bengali committee roles compiled from the
+ * official 12-department Central Committee list (120 roles) plus additional
+ * sample roles provided by the organization.
+ *
+ * When assigning random roles:
+ *   Tier 1: Roles actually present in the live Central Committee (কেন্দ্রীয় কমিটি)
+ *   Tier 2: Overflow unique roles from this extended master pool (only used when
+ *           the target committee needs more members than the Central Committee has roles)
+ *   Tier 3: Numbered fallback ("উপদেষ্টা (১)..." / "কার্যনির্বাহী সদস্য (১)...")
  */
 export const COMMITTEE_ADVISOR_ROLES: readonly string[] = [
-  'স্বাস্থ্য বিষয়ক উপদেষ্টা',
   'প্রধান উপদেষ্টা',
   'সিনিয়র উপদেষ্টা',
+  'স্বাস্থ্য বিষয়ক উপদেষ্টা',
+  'নারী বিষয়ক উপদেষ্টা',
+  'সাংগঠনিক উপদেষ্টা',
   'আইন বিষয়ক উপদেষ্টা',
-  'শিক্ষা উপদেষ্টা',
-  'সাংস্কৃতিক উপদেষ্টা',
-  'অর্থনৈতিক উপদেষ্টা',
-  'ক্রীড়া উপদেষ্টা',
-  'সমাজকল্যাণ উপদেষ্টা',
+  'আন্তর্জাতিক বিষয়ক উপদেষ্টা',
+  'সমাজকল্যাণ বিষয়ক উপদেষ্টা',
+  'বিশেষ উপদেষ্টা',
   'উপদেষ্টা',
 ];
 
 export const COMMITTEE_EXECUTIVE_ROLES: readonly string[] = [
+  // সভাপতি ও নেতৃত্ব
+  'প্রতিষ্ঠাতা সভাপতি',
   'সভাপতি',
+  'নির্বাহী সভাপতি',
+  'কার্যকরী সভাপতি',
   'সিনিয়র সহ-সভাপতি',
-  '১ম সহ-সভাপতি',
-  '২য় সহ-সভাপতি',
+  'সহ-সভাপতি',
   'সাধারণ সম্পাদক',
   'সিনিয়র সহ-সাধারণ সম্পাদক',
-  '১ম সহ-সাধারণ সম্পাদক',
-  '২য় সহ-সাধারণ সম্পাদক',
+  'যুগ্ম সাধারণ সম্পাদক',
+  'সহ-সাধারণ সম্পাদক',
+
+  // সাংগঠনিক বিভাগ
+  'প্রধান সমন্বয়ক',
   'সাংগঠনিক সম্পাদক',
   'সিনিয়র সহ-সাংগঠনিক সম্পাদক',
-  '১ম সহ-সাংগঠনিক সম্পাদক',
-  '২য় সহ-সাংগঠনিক সম্পাদক',
-  'অর্থ সম্পাদক',
-  'সহ-অর্থ সম্পাদক',
+  'সহ-সাংগঠনিক সম্পাদক',
+  'সাংগঠনিক সমন্বয়ক',
+  'সহ-সাংগঠনিক সমন্বয়ক',
+  'বিভাগীয় সমন্বয়ক',
+  'জেলা সমন্বয়ক',
+  'উপজেলা সমন্বয়ক',
+  'সদস্য সংগ্রহ সম্পাদক',
+  'সহ-সদস্য সংগ্রহ সম্পাদক',
+  'সদস্য কল্যাণ সম্পাদক',
+  'সদস্য অধিকার সম্পাদক',
+  'সদস্য অভিযোগ নিষ্পত্তি সম্পাদক',
+
+  // প্রশাসনিক ও দাপ্তরিক বিভাগ
   'দপ্তর সম্পাদক',
   'সহ-দপ্তর সম্পাদক',
-  'মিডিয়া ও প্রচার সম্পাদক',
-  'প্রচার সম্পাদক',
-  'সহ-প্রচার সম্পাদক',
-  'প্রকাশনা সম্পাদক',
-  'সহ-প্রকাশনা সম্পাদক',
-  'তথ্য ও প্রযুক্তি সম্পাদক',
-  'সহ-তথ্য ও প্রযুক্তি সম্পাদক',
+  'প্রশাসনিক সম্পাদক',
+  'সহ-প্রশাসনিক সম্পাদক',
+  'পরিকল্পনা সম্পাদক',
+  'বাস্তবায়ন সম্পাদক',
+  'নথি ও সংরক্ষণ সম্পাদক',
+  'কার্যবিবরণী সম্পাদক',
+  'সমন্বয় ও যোগাযোগ সম্পাদক',
+
+  // অর্থ ও হিসাব বিভাগ
+  'অর্থ সম্পাদক',
+  'সহ-অর্থ সম্পাদক',
+  'হিসাবরক্ষণ সম্পাদক',
+  'সহ-হিসাবরক্ষণ সম্পাদক',
+  'নিরীক্ষা সম্পাদক',
+  'তহবিল সংগ্রহ সম্পাদক',
+  'বাজেট ও অর্থ পরিকল্পনা সম্পাদক',
+
+  // আইন, শৃঙ্খলা ও নিরাপত্তা বিভাগ
   'আইন বিষয়ক সম্পাদক',
   'সহ-আইন বিষয়ক সম্পাদক',
-  'নারী বিরোধী সম্পাদক',
-  'সহ-নারী বিরোধী সম্পাদক',
-  'স্বাস্থ্য বিষয়ক সম্পাদক',
-  'সহ-স্বাস্থ্য বিষয়ক সম্পাদক',
-  'আন্তর্জাতিক বিষয়ক সম্পাদক',
-  'সহ-আন্তর্জাতিক বিষয়ক সম্পাদক',
-  'শিক্ষা ও সাহিত্য সম্পাদক',
+  'শৃঙ্খলা ও নিরাপত্তা বিষয়ক সম্পাদক',
+  'সহ-শৃঙ্খলা সম্পাদক',
+  'বিরোধ নিষ্পত্তি সম্পাদক',
+  'তদন্ত বিষয়ক সম্পাদক',
+  'নৈতিকতা ও আচরণবিধি সম্পাদক',
+  'মানবাধিকার সম্পাদক',
+
+  // প্রচার, মিডিয়া ও প্রযুক্তি বিভাগ
+  'মিডিয়া ও প্রচার সম্পাদক',
+  'সহ-মিডিয়া ও প্রচার সম্পাদক',
+  'প্রচার সম্পাদক',
+  'সহ-প্রচার সম্পাদক',
+  'গণমাধ্যম সম্পাদক',
+  'সহ-গণমাধ্যম সম্পাদক',
+  'জনসংযোগ সম্পাদক',
+  'তথ্য ও প্রযুক্তি সম্পাদক',
+  'সহ-তথ্য ও প্রযুক্তি সম্পাদক',
+  'গোপন তথ্য বিষয়ক সম্পাদক',
+  'সামাজিক যোগাযোগমাধ্যম সম্পাদক',
+  'ফেসবুক পেজ সম্পাদক',
+  'ওয়েবসাইট ব্যবস্থাপনা সম্পাদক',
+  'ডিজিটাল কনটেন্ট সম্পাদক',
+  'ফটোগ্রাফি সম্পাদক',
+  'ভিডিও সম্পাদক',
+  'ডিজিটাল আর্কাইভ সম্পাদক',
+
+  // শিক্ষা, সাহিত্য ও সংস্কৃতি বিভাগ
   'শিক্ষা বিষয়ক সম্পাদক',
-  'সাহিত্য সম্পাদক',
+  'সহ-শিক্ষা বিষয়ক সম্পাদক',
+  'সাহিত্য বিষয়ক সম্পাদক',
+  'সহ-সাহিত্য সম্পাদক',
+  'শিশু ও সাহিত্য বিষয়ক সম্পাদক',
   'সাংস্কৃতিক সম্পাদক',
   'সহ-সাংস্কৃতিক সম্পাদক',
   'ক্রীড়া সম্পাদক',
   'সহ-ক্রীড়া সম্পাদক',
+  'বিনোদন সম্পাদক',
+  'অনুষ্ঠান সম্পাদক',
+  'সহ-অনুষ্ঠান সম্পাদক',
+  'আড্ডা ও বিনোদন সম্পাদক',
+  'পিকনিক ও মিলনমেলা সম্পাদক',
+  'ভ্রমণ বিষয়ক সম্পাদক',
+  'উৎসব উদযাপন সম্পাদক',
+
+  // সমাজকল্যাণ ও স্বাস্থ্য বিভাগ
   'সমাজকল্যাণ সম্পাদক',
   'সহ-সমাজকল্যাণ সম্পাদক',
-  'ত্রাণ ও দুর্যোগ সম্পাদক',
-  'সহ-ত্রাণ ও দুর্যোগ সম্পাদক',
-  'ধর্ম বিষয়ক সম্পাদক',
-  'সহ-ধর্ম বিষয়ক সম্পাদক',
-  'পরিবেশ ও বন সম্পাদক',
-  'সহ-পরিবেশ ও বন সম্পাদক',
-  'মানবাধিকার সম্পাদক',
-  'সহ-মানবাধিকার সম্পাদক',
-  'ছাত্র বিষয়ক সম্পাদক',
-  'সহ-ছাত্র বিষয়ক সম্পাদক',
-  'যুব বিষয়ক সম্পাদক',
-  'সহ-যুব বিষয়ক সম্পাদক',
-  'শ্রম বিষয়ক সম্পাদক',
-  'বিজ্ঞান ও গবেষণা সম্পাদক',
-  'পরিকল্পনা সম্পাদক',
-  'উন্নয়ন সম্পাদক',
-  'আপ্যায়ন সম্পাদক',
-  'সহ-আপ্যায়ন সম্পাদক',
-  'জনসংযোগ সম্পাদক',
-  'সহ-জনসংযোগ সম্পাদক',
-  'নিরাপত্তা সম্পাদক',
-  'শৃঙ্খলা সম্পাদক',
-  'পাঠাগার সম্পাদক',
-  'সমবায় সম্পাদক',
-  'সমন্বয়কারী',
-  'সহ-সমন্বয়কারী',
-  'মিডিয়া সমন্বয়কারী',
-  'যোগাযোগ সম্পাদক',
-  'সহ-যোগাযোগ সম্পাদক',
-  'কার্যনির্বাহী সদস্য (১)',
-  'কার্যনির্বাহী সদস্য (২)',
-  'কার্যনির্বাহী সদস্য (৩)',
-  'কার্যনির্বাহী সদস্য (৪)',
-  'কার্যনির্বাহী সদস্য (৫)',
-  'কার্যনির্বাহী সদস্য (৬)',
-  'কার্যনির্বাহী সদস্য (৭)',
-  'কার্যনির্বাহী সদস্য (৮)',
-  'কার্যনির্বাহী সদস্য (৯)',
-  'কার্যনির্বাহী সদস্য (১০)',
-  'কার্যনির্বাহী সদস্য (১১)',
-  'কার্যনির্বাহী সদস্য (১২)',
-  'কার্যনির্বাহী সদস্য (১৩)',
-  'কার্যনির্বাহী সদস্য (১৪)',
-  'কার্যনির্বাহী সদস্য (১৫)',
-  'কার্যনির্বাহী সদস্য (১৬)',
-  'কার্যনির্বাহী সদস্য (১৭)',
-  'কার্যনির্বাহী সদস্য (১৮)',
-  'কার্যনির্বাহী সদস্য (১৯)',
-  'কার্যনির্বাহী সদস্য (২০)',
-  'কার্যনির্বাহী সদস্য (২১)',
+  'ত্রাণ ও দুর্যোগ ব্যবস্থাপনা সম্পাদক',
+  'ত্রাণ ও সমাজকল্যাণ সম্পাদক',
+  'দুর্যোগ ব্যবস্থাপনা সম্পাদক',
+  'স্বাস্থ্য বিষয়ক সম্পাদক',
+  'সহ-স্বাস্থ্য বিষয়ক সম্পাদক',
+  'রক্তদান সম্পাদক',
+  'পরিবেশ বিষয়ক সম্পাদক',
+  'নেশা বিরোধী সম্পাদক',
+  'মানসিক স্বাস্থ্য ও কাউন্সেলিং সম্পাদক',
+  'যুব উন্নয়ন সম্পাদক',
+  'প্রবীণ সদস্য কল্যাণ সম্পাদক',
+
+  // বিশেষ বিষয়ক বিভাগ
+  'নারী বিষয়ক সম্পাদক',
+  'নারী বিরোধী সম্পাদক',
+  'নারী ও শিশু কল্যাণ সম্পাদক',
+  'নারী অধিকার ও সচেতনতা সম্পাদক',
+  'প্রেম বিরোধী সম্পাদক',
+  'বিবাহবিষয়ক সচেতনতা সম্পাদক',
+  'অবিবাহিত জীবনবিষয়ক গবেষণা সম্পাদক',
+  'বন্ধুত্ব ও সম্পর্ক উন্নয়ন সম্পাদক',
+  'প্রবাসী সদস্য কল্যাণ সম্পাদক',
+  'ব্যবসা উন্নয়ন সম্পাদক',
+  'উদ্যোক্তা উন্নয়ন সম্পাদক',
+  'চাকরি ও কর্মসংস্থান সম্পাদক',
+  'পেশাজীবী সমন্বয় সম্পাদক',
+  'প্রশিক্ষণ ও দক্ষতা উন্নয়ন সম্পাদক',
+
+  // আন্তর্জাতিক বিভাগ
+  'আন্তর্জাতিক বিষয়ক সম্পাদক',
+  'সহ-আন্তর্জাতিক বিষয়ক সম্পাদক',
+  'আন্তর্জাতিক যোগাযোগ সম্পাদক',
+  'প্রবাসী সমন্বয়ক',
+  'আন্তর্জাতিক সদস্য কল্যাণ সম্পাদক',
+
+  // অন্যান্য পদ
+  'বিশেষ দায়িত্বপ্রাপ্ত সম্পাদক',
+  'বিশেষ সহকারী সম্পাদক',
+  'সহকারী সমন্বয়ক',
+  'সাংগঠনিক প্রতিনিধি',
+  'কার্যনির্বাহী সদস্য',
 ];
 
 export const COMMITTEE_ROLE_POOL_100: readonly string[] = [
@@ -142,9 +189,12 @@ export function normalizeRoleKey(role: string): string {
 
 /**
  * Deterministic authority rank for automatic committee ordering:
- *   উপদেষ্টা (নাহিদ ভাই আগে) -> সভাপতি -> সিনিয়র সহ-সভাপতি -> সহ-সভাপতি
- *   -> সাধারণ সম্পাদক -> সিনিয়র সহ-সাধারণ সম্পাদক / যুগ্ম সাধারণ সম্পাদক -> সহ-সাধারণ সম্পাদক
- *   -> সাংগঠনিক -> অর্থ -> দপ্তর -> প্রচার -> অন্যান্য সম্পাদক -> সহ-সম্পাদক -> কার্যনির্বাহী সদস্য
+ *   উপদেষ্টা (নাহিদ ভাই আগে) -> প্রতিষ্ঠাতা সভাপতি / সভাপতি -> নির্বাহী/কার্যকরী সভাপতি
+ *   -> সিনিয়র সহ-সভাপতি -> সহ-সভাপতি
+ *   -> সাধারণ সম্পাদক -> সিনিয়র সহ-সাধারণ সম্পাদক -> যুগ্ম সাধারণ সম্পাদক -> সহ-সাধারণ সম্পাদক
+ *   -> সাংগঠনিক -> প্রশাসনিক/দাপ্তরিক -> অর্থ -> আইন/শৃঙ্খলা -> প্রচার/মিডিয়া/প্রযুক্তি
+ *   -> শিক্ষা/সাহিত্য/সংস্কৃতি/ক্রীড়া/বিনোদন -> সমাজকল্যাণ/স্বাস্থ্য -> বিশেষ বিষয়ক
+ *   -> আন্তর্জাতিক -> অন্যান্য -> কার্যনির্বাহী সদস্য
  */
 export function getCommitteeRoleRank(role: string, nameHint = ''): number {
   const r = normalizeRoleKey(role);
@@ -156,29 +206,40 @@ export function getCommitteeRoleRank(role: string, nameHint = ''): number {
     if (r.includes('প্রধান')) return 11;
     if (r.includes('সিনিয়র') || r.includes('সিনিয়র')) return 12;
     if (r.includes('স্বাস্থ্য')) return 13;
-    if (r.includes('আইন')) return 14;
-    if (r.includes('শিক্ষা')) return 15;
-    if (r.includes('সাংস্কৃতিক')) return 16;
-    if (r.includes('অর্থ')) return 17;
-    if (r.includes('ক্রীড়া') || r.includes('ক্রীড়া')) return 18;
-    if (r.includes('সমাজকল্যাণ')) return 19;
+    if (r.includes('নারী')) return 14;
+    if (r.includes('সাংগঠনিক')) return 15;
+    if (r.includes('আইন')) return 16;
+    if (r.includes('আন্তর্জাতিক')) return 17;
+    if (r.includes('সমাজকল্যাণ')) return 18;
+    if (r.includes('শিক্ষা')) return 19;
+    if (r.includes('সাংস্কৃতিক')) return 20;
+    if (r.includes('অর্থ')) return 21;
+    if (r.includes('ক্রীড়া') || r.includes('ক্রীড়া')) return 22;
+    if (r.includes('বিশেষ')) return 23;
     return 25;
   }
 
-  // 2. President
+  // 2. President & Executive leadership
+  if (r.includes('প্রতিষ্ঠাতা সভাপতি')) return 95;
   if (
     r === 'সভাপতি' ||
-    (r.includes('সভাপতি') && !r.includes('সহ') && !r.includes('উপ'))
+    (r.includes('সভাপতি') &&
+      !r.includes('সহ') &&
+      !r.includes('উপ') &&
+      !r.includes('নির্বাহী') &&
+      !r.includes('কার্যকরী'))
   ) {
     return 100;
   }
+  if (r.includes('নির্বাহী সভাপতি')) return 103;
+  if (r.includes('কার্যকরী সভাপতি')) return 105;
 
-  // 3. Senior Vice President (max 1)
+  // 3. Senior Vice President
   if (r.includes('সিনিয়র সহ-সভাপতি') || r.includes('সিনিয়র সহ সভাপতি')) {
     return 110;
   }
 
-  // 4. Vice President (max 2)
+  // 4. Vice President
   if (r.includes('সহ-সভাপতি') || r.includes('সহ সভাপতি') || r.includes('উপ-সভাপতি')) {
     if (r.includes('১') || r.includes('1')) return 120;
     if (r.includes('২') || r.includes('2')) return 121;
@@ -193,7 +254,7 @@ export function getCommitteeRoleRank(role: string, nameHint = ''): number {
     return 130;
   }
 
-  // 6. Senior Joint / Senior Assistant General Secretary (max 1)
+  // 6. Senior Joint / Senior Assistant General Secretary
   if (
     r.includes('সিনিয়র সহ-সাধারণ') ||
     r.includes('সিনিয়র সহ সাধারণ') ||
@@ -203,83 +264,144 @@ export function getCommitteeRoleRank(role: string, nameHint = ''): number {
     return 140;
   }
 
-  // 7. Assistant / Joint General Secretary (max 2)
-  if (
-    r.includes('সহ-সাধারণ সম্পাদক') ||
-    r.includes('সহ সাধারণ সম্পাদক') ||
-    r.includes('যুগ্ম সাধারণ সম্পাদক') ||
-    r.includes('যুগ্ম সম্পাদক')
-  ) {
+  // 7. Joint General Secretary & Assistant General Secretary
+  if (r.includes('যুগ্ম সাধারণ সম্পাদক') || r.includes('যুগ্ম সম্পাদক')) {
+    if (r.includes('১') || r.includes('1')) return 145;
+    if (r.includes('২') || r.includes('2')) return 146;
+    return 147;
+  }
+  if (r.includes('সহ-সাধারণ সম্পাদক') || r.includes('সহ সাধারণ সম্পাদক')) {
     if (r.includes('১') || r.includes('1')) return 150;
     if (r.includes('২') || r.includes('2')) return 151;
     return 152;
   }
 
-  // 8. Organizational Secretary
-  if (r.includes('সাংগঠনিক')) {
-    if (r.includes('সিনিয়র')) return 165;
+  // 8. Organizational department
+  if (r.includes('প্রধান সমন্বয়ক') || r.includes('প্রধান সমন্বয়ক')) return 158;
+  if (r.includes('সাংগঠনিক সম্পাদক') || r.includes('সাংগঠনিক')) {
+    if (r.includes('প্রতিনিধি')) return 485;
+    if (r.includes('সমন্বয়ক') || r.includes('সমন্বয়ক')) return r.includes('সহ') ? 176 : 174;
+    if (r.includes('সিনিয়র') || r.includes('সিনিয়র')) return 165;
     if (r.includes('সহ')) return r.includes('১') ? 170 : r.includes('২') ? 171 : 172;
     return 160;
   }
-
-  // 9. Finance Secretary
-  if (r.includes('অর্থ')) {
-    return r.includes('সহ') ? 185 : 180;
+  if (r.includes('বিভাগীয় সমন্বয়ক') || r.includes('বিভাগীয় সমন্বয়ক')) return 177;
+  if (r.includes('জেলা সমন্বয়ক') || r.includes('জেলা সমন্বয়ক')) return 178;
+  if (r.includes('উপজেলা সমন্বয়ক') || r.includes('উপজেলা সমন্বয়ক')) return 179;
+  if (r.includes('সদস্য সংগ্রহ')) return r.includes('সহ') ? 182 : 181;
+  if (r.includes('সদস্য কল্যাণ') && !r.includes('প্রবীণ') && !r.includes('প্রবাসী') && !r.includes('আন্তর্জাতিক')) {
+    return 183;
   }
+  if (r.includes('সদস্য অধিকার')) return 184;
+  if (r.includes('সদস্য অভিযোগ')) return 185;
 
-  // 10. Office Secretary
-  if (r.includes('দপ্তর')) {
-    return r.includes('সহ') ? 195 : 190;
-  }
+  // 9. Administration & Office
+  if (r.includes('দপ্তর')) return r.includes('সহ') ? 193 : 190;
+  if (r.includes('প্রশাসনিক')) return r.includes('সহ') ? 196 : 194;
+  if (r.includes('পরিকল্পনা') && !r.includes('বাজেট')) return 197;
+  if (r.includes('বাস্তবায়ন') || r.includes('বাস্তবায়ন')) return 198;
+  if (r.includes('নথি ও সংরক্ষণ')) return 199;
+  if (r.includes('কার্যবিবরণী')) return 200;
+  if (r.includes('সমন্বয় ও যোগাযোগ') || r.includes('সমন্বয় ও যোগাযোগ')) return 201;
 
-  // 11. Publicity & Media
-  if (r.includes('মিডিয়া') && r.includes('প্রচার')) return 200;
-  if (r.includes('প্রচার')) return r.includes('সহ') ? 208 : 204;
-  if (r.includes('প্রকাশনা')) return r.includes('সহ') ? 215 : 212;
+  // 10. Finance & Accounting
+  if (r.includes('অর্থ সম্পাদক')) return r.includes('সহ') ? 212 : 210;
+  if (r.includes('হিসাবরক্ষণ')) return r.includes('সহ') ? 215 : 213;
+  if (r.includes('নিরীক্ষা')) return 216;
+  if (r.includes('তহবিল সংগ্রহ')) return 217;
+  if (r.includes('বাজেট')) return 218;
 
-  // 12. Major thematic secretaries
+  // 11. Law, Discipline & Security
   if (r.includes('আইন')) return r.includes('সহ') ? 225 : 220;
-  if (r.includes('নারী বিরোধী')) return r.includes('সহ') ? 232 : 228;
-  if (r.includes('আন্তর্জাতিক')) return r.includes('সহ') ? 240 : 236;
-  if (r.includes('স্বাস্থ্য')) return r.includes('সহ') ? 248 : 244;
-  if (r.includes('তথ্য') || r.includes('প্রযুক্তি')) return r.includes('সহ') ? 256 : 252;
-  if (r.includes('শিক্ষা') || r.includes('সাহিত্য')) return r.includes('সহ') ? 265 : 260;
-  if (r.includes('সাংস্কৃতিক')) return r.includes('সহ') ? 275 : 270;
-  if (r.includes('ক্রীড়া') || r.includes('ক্রীড়া')) return r.includes('সহ') ? 285 : 280;
-  if (r.includes('সমাজকল্যাণ')) return r.includes('সহ') ? 295 : 290;
-  if (r.includes('ত্রাণ') || r.includes('দুর্যোগ')) return r.includes('সহ') ? 305 : 300;
-  if (r.includes('ধর্ম')) return r.includes('সহ') ? 315 : 310;
-  if (r.includes('পরিবেশ')) return r.includes('সহ') ? 325 : 320;
-  if (r.includes('মানবাধিকার')) return r.includes('সহ') ? 335 : 330;
-  if (r.includes('ছাত্র')) return r.includes('সহ') ? 345 : 340;
-  if (r.includes('যুব')) return r.includes('সহ') ? 355 : 350;
-  if (r.includes('শ্রম')) return 360;
-  if (r.includes('বিজ্ঞান') || r.includes('গবেষণা')) return 365;
-  if (r.includes('পরিকল্পনা')) return 370;
-  if (r.includes('উন্নয়ন') || r.includes('উন্নয়ন')) return 375;
-  if (r.includes('আপ্যায়ন') || r.includes('আপ্যায়ন')) return r.includes('সহ') ? 385 : 380;
-  if (r.includes('জনসংযোগ')) return r.includes('সহ') ? 395 : 390;
-  if (r.includes('নিরাপত্তা')) return 400;
-  if (r.includes('শৃঙ্খলা')) return 405;
-  if (r.includes('পাঠাগার')) return 410;
-  if (r.includes('সমবায়') || r.includes('সমবায়')) return 415;
-  if (r.includes('যোগাযোগ')) return r.includes('সহ') ? 425 : 420;
+  if (r.includes('শৃঙ্খলা') || r.includes('শঙ্খলা')) return r.includes('সহ') ? 229 : 227;
+  if (r.includes('নিরাপত্তা')) return 228;
+  if (r.includes('বিরোধ নিষ্পত্তি')) return 230;
+  if (r.includes('তদন্ত')) return 231;
+  if (r.includes('নৈতিকতা') || r.includes('আচরণবিধি')) return 232;
+  if (r.includes('মানবাধিকার')) return r.includes('সহ') ? 235 : 233;
+
+  // 12. Publicity, Media & Technology
+  if (r.includes('মিডিয়া') && r.includes('প্রচার')) return r.includes('সহ') ? 242 : 240;
+  if (r.includes('প্রচার')) return r.includes('সহ') ? 244 : 243;
+  if (r.includes('গণমাধ্যম')) return r.includes('সহ') ? 246 : 245;
+  if (r.includes('জনসংযোগ')) return r.includes('সহ') ? 248 : 247;
+  if (r.includes('গোপন তথ্য')) return 249;
+  if (r.includes('তথ্য') || r.includes('প্রযুক্তি')) return r.includes('সহ') ? 252 : 250;
+  if (r.includes('সামাজিক যোগাযোগ')) return 253;
+  if (r.includes('ফেসবুক')) return 254;
+  if (r.includes('ওয়েবসাইট') || r.includes('ওয়েবসাইট')) return 255;
+  if (r.includes('ডিজিটাল কনটেন্ট')) return 256;
+  if (r.includes('ফটোগ্রাফি')) return 257;
+  if (r.includes('ভিডিও')) return 258;
+  if (r.includes('ডিজিটাল আর্কাইভ')) return 259;
+
+  // 13. Education, Literature & Culture
+  if (r.includes('শিক্ষা')) return r.includes('সহ') ? 265 : 262;
+  if (r.includes('শিশু ও সাহিত্য')) return 268;
+  if (r.includes('সাহিত্য')) return r.includes('সহ') ? 269 : 266;
+  if (r.includes('সাংস্কৃতিক')) return r.includes('সহ') ? 273 : 270;
+  if (r.includes('ক্রীড়া') || r.includes('ক্রীড়া')) return r.includes('সহ') ? 276 : 274;
+  if (r.includes('আড্ডা ও বিনোদন')) return 279;
+  if (r.includes('বিনোদন')) return 277;
+  if (r.includes('অনুষ্ঠান')) return r.includes('সহ') ? 281 : 280;
+  if (r.includes('পিকনিক') || r.includes('মিলনমেলা')) return 282;
+  if (r.includes('ভ্রমণ') || r.includes('ভ্রমন')) return 283;
+  if (r.includes('উৎসব')) return 284;
+
+  // 14. Social Welfare & Health
+  if (r.includes('সমাজকল্যাণ') && r.includes('ত্রাণ')) return 293;
+  if (r.includes('সমাজকল্যাণ')) return r.includes('সহ') ? 292 : 290;
+  if (r.includes('ত্রাণ') || r.includes('দুর্যোগ')) return r.includes('সহ') ? 296 : 294;
+  if (r.includes('স্বাস্থ্য')) return r.includes('সহ') ? 302 : 300;
+  if (r.includes('রক্তদান')) return 303;
+  if (r.includes('পরিবেশ')) return r.includes('সহ') ? 306 : 304;
+  if (r.includes('নেশা বিরোধী')) return 308;
+  if (r.includes('মানসিক স্বাস্থ্য') || r.includes('কাউন্সেলিং')) return 310;
+  if (r.includes('যুব উন্নয়ন') || r.includes('যুব উন্নয়ন') || r.includes('যুব')) return 312;
+  if (r.includes('প্রবীণ')) return 314;
+
+  // 15. Special Thematic Roles
+  if (r.includes('নারী বিষয়ক') || r.includes('নারী বিষয়ক')) return 320;
+  if (r.includes('নারী ও শিশু')) return 322;
+  if (r.includes('নারী অধিকার')) return 324;
+  if (r.includes('নারী বিরোধী')) return r.includes('সহ') ? 328 : 326;
+  if (r.includes('প্রেম বিরোধী')) return 330;
+  if (r.includes('বিবাহবিষয়ক') || r.includes('বিবাহ বিষয়ক')) return 332;
+  if (r.includes('অবিবাহিত জীবন')) return 334;
+  if (r.includes('বন্ধুত্ব ও সম্পর্ক')) return 336;
+  if (r.includes('প্রবাসী সদস্য কল্যাণ')) return 338;
+  if (r.includes('ব্যবসা উন্নয়ন') || r.includes('ব্যবসা উন্নয়ন')) return 340;
+  if (r.includes('উদ্যোক্তা')) return 342;
+  if (r.includes('চাকরি') || r.includes('কর্মসংস্থান')) return 344;
+  if (r.includes('পেশাজীবী')) return 346;
+  if (r.includes('প্রশিক্ষণ') || r.includes('দক্ষতা')) return 348;
+
+  // 16. International
+  if (r.includes('আন্তর্জাতিক বিষয়ক') || r.includes('আন্তর্জাতিক বিষয়ক')) {
+    return r.includes('সহ') ? 362 : 360;
+  }
+  if (r.includes('আন্তর্জাতিক যোগাযোগ')) return 364;
+  if (r.includes('প্রবাসী সমন্বয়ক') || r.includes('প্রবাসী সমন্বয়ক')) return 366;
+  if (r.includes('আন্তর্জাতিক সদস্য কল্যাণ')) return 368;
+
+  // 17. Other special/misc
+  if (r.includes('বিশেষ দায়িত্বপ্রাপ্ত') || r.includes('বিশেষ দায়িত্বপ্রাপ্ত')) return 430;
+  if (r.includes('বিশেষ সহকারী')) return 435;
+  if (r.includes('সহকারী সমন্বয়ক') || r.includes('সহকারী সমন্বয়ক')) return 440;
   if (r.includes('সমন্বয়কারী') || r.includes('সমন্বয়কারী')) {
-    return r.includes('সহ') ? 435 : 430;
+    return r.includes('সহ') ? 444 : 442;
   }
 
   // Other secretary roles
   if (r.includes('সম্পাদক')) {
-    return r.includes('সহ') ? 460 : 445;
+    return r.includes('সহ') ? 460 : 450;
   }
 
   // Executive members
   if (r.includes('কার্যনির্বাহী')) {
     const m = r.match(/[০-৯0-9]+/);
     const num = m
-      ? Number(
-          m[0].replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))),
-        )
+      ? Number(m[0].replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))))
       : 999;
     return 500 + (Number.isFinite(num) ? Math.min(num, 99) : 99);
   }
@@ -305,14 +427,51 @@ export function sortCommitteeAssignmentsByRank(
 }
 
 /**
- * Generates strictly unique roles from the 100-role pool, excluding EVERY role
- * already present in the committee AND preserving locked/pinned overrides.
+ * Finds the actual Central Committee (কেন্দ্রীয় কমিটি) from the store's committees list.
+ */
+export function findCentralCommittee(committees: Committee[]): Committee | null {
+  const byId = committees.find((c) => c.id === 'com_mxdfuy4i_464a78d3');
+  if (byId) return byId;
+  return (
+    committees.find((c) => {
+      const name = normalizeRoleKey(c.name);
+      return name.includes('কেন্দ্রীয় কমিটি') || name.includes('কেন্দ্রীয় কমিটি');
+    }) || null
+  );
+}
+
+/**
+ * Returns deduplicated role titles from a committee (preserving first seen casing/spelling).
+ */
+export function extractUniqueCommitteeRoles(committee: Committee | null | undefined): string[] {
+  if (!committee?.assignments?.length) return [];
+  const seen = new Set<string>();
+  const roles: string[] = [];
+  for (const a of committee.assignments) {
+    const clean = (a.role || '').trim();
+    if (!clean) continue;
+    const key = normalizeRoleKey(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    roles.push(clean);
+  }
+  return roles;
+}
+
+/**
+ * Generates strictly unique roles:
+ *   1. Preserves locked/pinned overrides.
+ *   2. Draws FIRST from the actual Central Committee's roles (excluding already-used roles in this committee).
+ *   3. If there are MORE members than remaining Central Committee roles, seamlessly pulls
+ *      the extra unique roles from the extended 12-department master list.
+ *   4. Only if all Central + Extended roles are exhausted does it fall back to numbered roles.
  */
 export function generateUniqueCommitteeRoles(
   memberIds: string[],
   advisorCount: number,
   lockedRoles: Record<string, string>,
   existingCommitteeRoles: Iterable<string> = [],
+  centralCommitteeRoles: Iterable<string> = [],
 ): Record<string, string> {
   const shuffle = <T,>(list: T[]): T[] => {
     const arr = [...list];
@@ -321,6 +480,20 @@ export function generateUniqueCommitteeRoles(
       [arr[i], arr[j]] = [arr[j], arr[i]];
     }
     return arr;
+  };
+
+  const uniqueList = (source: Iterable<string>): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of source) {
+      const clean = (raw || '').trim();
+      if (!clean) continue;
+      const key = normalizeRoleKey(clean);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
   };
 
   const usedRoles = new Set<string>();
@@ -347,18 +520,38 @@ export function generateUniqueCommitteeRoles(
   // 2. Remaining unassigned members shuffled
   const unassigned = shuffle(memberIds.filter((id) => !result[id]));
 
-  // 3. Advisor slots (unique from advisor pool, never repeating existing)
+  // Partition Tier 1 (actual Central Committee roles) vs Tier 2 (extended master list)
+  const centralUnique = uniqueList(centralCommitteeRoles);
+  const centralKeySet = new Set(centralUnique.map((r) => normalizeRoleKey(r)));
+
+  const tier1Advisors = shuffle(
+    centralUnique.filter(
+      (r) => r.includes('উপদেষ্টা') && !usedRoles.has(normalizeRoleKey(r)),
+    ),
+  );
+  const tier2Advisors = shuffle(
+    COMMITTEE_ADVISOR_ROLES.filter((r) => {
+      const key = normalizeRoleKey(r);
+      return !usedRoles.has(key) && !centralKeySet.has(key);
+    }),
+  );
+
+  // 3. Assign advisor slots: Central Committee advisors first, then extended master advisors
   const remainingAdvisorSlots = Math.max(
     0,
     Math.min(advisorCount - lockedAdvisorCount, unassigned.length),
   );
-  const availAdvisors = shuffle(
-    COMMITTEE_ADVISOR_ROLES.filter((r) => !usedRoles.has(normalizeRoleKey(r))),
-  );
   let fallbackAdvisorIdx = 1;
   for (let i = 0; i < remainingAdvisorSlots; i += 1) {
     const id = unassigned.shift()!;
-    let role = availAdvisors.shift();
+    let role = tier1Advisors.shift();
+    if (!role) {
+      // Skip any role claimed during this pass
+      while (tier2Advisors.length > 0 && usedRoles.has(normalizeRoleKey(tier2Advisors[0]))) {
+        tier2Advisors.shift();
+      }
+      role = tier2Advisors.shift();
+    }
     if (!role) {
       while (usedRoles.has(normalizeRoleKey(`উপদেষ্টা (${toBnDigits(fallbackAdvisorIdx)})`))) {
         fallbackAdvisorIdx += 1;
@@ -370,13 +563,31 @@ export function generateUniqueCommitteeRoles(
     usedRoles.add(normalizeRoleKey(role));
   }
 
-  // 4. Main executive roles — prefer strictly unused roles in exact pool (never duplicating existing committee roles!)
-  const availMain = shuffle(
-    COMMITTEE_EXECUTIVE_ROLES.filter((r) => !usedRoles.has(normalizeRoleKey(r))),
+  // 4. Assign main executive roles: Central Committee FIRST, overflow from extended master pool
+  const tier1Main = shuffle(
+    centralUnique.filter(
+      (r) => !r.includes('উপদেষ্টা') && !usedRoles.has(normalizeRoleKey(r)),
+    ),
   );
+  const tier2Main = shuffle(
+    COMMITTEE_EXECUTIVE_ROLES.filter((r) => {
+      const key = normalizeRoleKey(r);
+      return !usedRoles.has(key) && !centralKeySet.has(key);
+    }),
+  );
+
   let fallbackMemberIdx = 1;
   for (const id of unassigned) {
-    let role = availMain.shift();
+    while (tier1Main.length > 0 && usedRoles.has(normalizeRoleKey(tier1Main[0]))) {
+      tier1Main.shift();
+    }
+    let role = tier1Main.shift();
+    if (!role) {
+      while (tier2Main.length > 0 && usedRoles.has(normalizeRoleKey(tier2Main[0]))) {
+        tier2Main.shift();
+      }
+      role = tier2Main.shift();
+    }
     if (!role) {
       while (
         usedRoles.has(normalizeRoleKey(`কার্যনির্বাহী সদস্য (${toBnDigits(fallbackMemberIdx)})`))

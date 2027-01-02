@@ -2,31 +2,51 @@ import { registerSW } from 'virtual:pwa-register';
 
 declare const __APP_BUILD_ID__: string;
 
-const VERSION_CHECK_THROTTLE_MS = 8_000;
-const VERSION_POLL_INTERVAL_MS = 25_000;
+const VERSION_CHECK_THROTTLE_MS = 15_000;
+const VERSION_POLL_INTERVAL_MS = 45_000;
 const RELOAD_GUARD_KEY = 'cksb_pwa_reload_guard';
+const GLOBAL_RELOAD_AT_KEY = 'cksb_pwa_last_reload_at';
+const GLOBAL_RELOAD_COOLDOWN_MS = 60_000;
 const PWA_CACHE_RESET_KEY = 'cksb_cache_reset_ver';
-const PWA_CACHE_RESET_VERSION = '2027-01-02-v2';
+const PWA_CACHE_RESET_VERSION = '2027-01-02-v3';
 
 let lastVersionCheckAt = 0;
 let reloadInProgress = false;
 let activeRegistration: ServiceWorkerRegistration | null = null;
 let updateSWFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
 
+function isLegacyCacheName(name: string): boolean {
+  return (
+    name.startsWith('vite-') ||
+    name === 'cksb-html-shell-v1' ||
+    name === 'cksb-hashed-assets-v1' ||
+    name === 'cksb-media-cache-v1' ||
+    name === 'cksb-media-cache-v2' ||
+    name.startsWith('cksb-public-api')
+  );
+}
+
 function canTriggerReload(targetKey: string): boolean {
   if (reloadInProgress) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   try {
+    const lastGlobalAt = Number(sessionStorage.getItem(GLOBAL_RELOAD_AT_KEY) || 0);
+    if (lastGlobalAt > 0 && Date.now() - lastGlobalAt < GLOBAL_RELOAD_COOLDOWN_MS) {
+      return false;
+    }
     const raw = sessionStorage.getItem(RELOAD_GUARD_KEY);
     if (raw) {
       const [prevKey, tsStr] = raw.split('::');
       const ts = Number(tsStr || 0);
-      if (prevKey === targetKey && Date.now() - ts < 30_000) {
+      if (prevKey === targetKey && Date.now() - ts < GLOBAL_RELOAD_COOLDOWN_MS) {
         return false;
       }
     }
-    sessionStorage.setItem(RELOAD_GUARD_KEY, `${targetKey}::${Date.now()}`);
+    const now = Date.now();
+    sessionStorage.setItem(GLOBAL_RELOAD_AT_KEY, String(now));
+    sessionStorage.setItem(RELOAD_GUARD_KEY, `${targetKey}::${now}`);
   } catch {
-    // ignore sessionStorage errors
+    // if sessionStorage is unavailable, allow at most one in-memory reload per load
   }
   return true;
 }
@@ -35,51 +55,22 @@ async function clearObsoleteLegacyCaches(): Promise<void> {
   if (typeof caches === 'undefined') return;
   try {
     const keys = await caches.keys();
-    await Promise.all(
-      keys
-        .filter(
-          (k) =>
-            k.startsWith('vite-') ||
-            k === 'cksb-html-shell-v1' ||
-            k === 'cksb-hashed-assets-v1',
-        )
-        .map((k) => caches.delete(k)),
-    );
+    await Promise.all(keys.filter(isLegacyCacheName).map((k) => caches.delete(k)));
   } catch {
     // ignore cache cleanup failures
   }
 }
 
-async function clearStalePwaCaches(includeRuntimeData = false): Promise<void> {
+async function clearAllCachesExceptFonts(): Promise<void> {
   if (typeof caches === 'undefined') return;
   try {
     const keys = await caches.keys();
     await Promise.all(
       keys
         .filter((k) => {
-          // Always preserve font caches
           if (k === 'cksb-fonts-v1' || k.startsWith('google-fonts-')) return false;
-          // Preserve active media/API caches during normal update reloads for instant repeat visits
-          if (
-            !includeRuntimeData &&
-            (k === 'cksb-media-cache-v3' ||
-              k === 'cksb-public-api-v1' ||
-              k === 'cksb-static-media-v1' ||
-              k === 'cksb-ext-images-v1')
-          ) {
-            return false;
-          }
-          return (
-            k.startsWith('workbox-') ||
-            k.startsWith('vite-') ||
-            k.includes('precache') ||
-            k.startsWith('cksb-html-shell') ||
-            k.startsWith('cksb-public-api') ||
-            k.startsWith('cksb-media-cache') ||
-            k.startsWith('cksb-ext-images') ||
-            k.startsWith('cksb-hashed-assets') ||
-            k.startsWith('cksb-static-media')
-          );
+          if (k === 'cksb-media-cache-v3' || k === 'cksb-pwa-icons-v1') return false;
+          return true;
         })
         .map((k) => caches.delete(k)),
     );
@@ -107,11 +98,16 @@ async function registerBackgroundSync(registration: ServiceWorkerRegistration): 
   }
 }
 
-async function triggerSafeReload(reasonKey: string): Promise<void> {
+async function triggerSafeReload(reasonKey: string, purgeCaches = false): Promise<void> {
   if (!canTriggerReload(reasonKey)) return;
   reloadInProgress = true;
-  // Clear stale HTML/JS/precache buckets while keeping revisioned media & fonts fast
-  await clearStalePwaCaches(false);
+  if (purgeCaches) {
+    // Only purge on explicit broken-asset / missing-CSS failure, NEVER on routine updates
+    await clearAllCachesExceptFonts();
+  } else {
+    // Keep active Workbox precache & hashed CSS/JS intact so slow mobile users never hit white screens
+    await clearObsoleteLegacyCaches();
+  }
   try {
     window.location.reload();
   } catch {
@@ -119,31 +115,44 @@ async function triggerSafeReload(reasonKey: string): Promise<void> {
   }
 }
 
-async function ensureUnifiedServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (!('serviceWorker' in navigator)) return null;
+async function unregisterLegacyPushOnlyWorker(): Promise<void> {
+  if (!('serviceWorker' in navigator)) return;
   try {
     const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
     for (const reg of regs) {
-      const activeUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+      const activeUrl =
+        reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
       if (activeUrl.endsWith('/sw-push.js')) {
         await reg.unregister().catch(() => undefined);
       }
     }
-    const reg = await navigator.serviceWorker.register('/sw.js', {
-      scope: '/',
-      updateViaCache: 'none',
-    });
-    activeRegistration = reg;
-    void registerBackgroundSync(reg);
-    return reg;
   } catch {
-    return null;
+    // ignore unregister failures
+  }
+}
+
+async function runSilentOneTimeLegacyReset(): Promise<void> {
+  if (typeof window === 'undefined' || import.meta.env.DEV) return;
+  try {
+    const doneVer = localStorage.getItem(PWA_CACHE_RESET_KEY);
+    if (doneVer === PWA_CACHE_RESET_VERSION) return;
+    localStorage.setItem(PWA_CACHE_RESET_KEY, PWA_CACHE_RESET_VERSION);
+  } catch {
+    return;
+  }
+
+  // Silently wipe obsolete legacy caches in the background WITHOUT reloading healthy pages
+  // or destroying active v2 precache/CSS/JS needed on slow mobile networks.
+  await clearObsoleteLegacyCaches();
+  if (activeRegistration && navigator.onLine !== false) {
+    void activeRegistration.update().catch(() => {});
   }
 }
 
 async function checkServerBuildVersion(force = false): Promise<void> {
   if (typeof window === 'undefined' || import.meta.env.DEV) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (reloadInProgress) return;
   const now = Date.now();
   if (!force && now - lastVersionCheckAt < VERSION_CHECK_THROTTLE_MS) return;
   lastVersionCheckAt = now;
@@ -167,54 +176,46 @@ async function checkServerBuildVersion(force = false): Promise<void> {
     const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'dev';
     if (localBuildId === 'dev' || serverBuildId === localBuildId) return;
 
-    // New deployment detected! Activate the new SW cleanly before reloading
-    if ('serviceWorker' in navigator) {
-      const reg = (await ensureUnifiedServiceWorker()) || activeRegistration;
-      if (reg) {
-        await reg.update().catch(() => {});
-        const pending = reg.waiting || reg.installing;
-        if (pending) {
-          await new Promise<void>((resolve) => {
-            const done = () => resolve();
-            const timer = window.setTimeout(done, 2500);
-            const onChange = () => {
-              if (pending.state === 'installed' || pending.state === 'activated' || pending.state === 'redundant') {
-                window.clearTimeout(timer);
-                done();
-              }
-            };
-            pending.addEventListener('statechange', onChange);
-            if (reg.waiting) {
-              try {
-                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-              } catch {
-                // ignore
-              }
+    // Wait briefly for the updated SW to install before reloading once
+    if (activeRegistration) {
+      await activeRegistration.update().catch(() => {});
+      const pending = activeRegistration.waiting || activeRegistration.installing;
+      if (pending) {
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          const timer = window.setTimeout(done, 4000);
+          const onChange = () => {
+            if (
+              pending.state === 'installed' ||
+              pending.state === 'activated' ||
+              pending.state === 'redundant'
+            ) {
+              window.clearTimeout(timer);
+              done();
             }
-          });
-        }
-      }
-      if (updateSWFn) {
-        try {
-          await Promise.race([
-            updateSWFn(true),
-            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-          ]);
-        } catch {
-          // fallback to direct reload below
-        }
+          };
+          pending.addEventListener('statechange', onChange);
+          if (activeRegistration?.waiting) {
+            try {
+              activeRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+            } catch {
+              // ignore
+            }
+          }
+        });
       }
     }
 
-    await triggerSafeReload(serverBuildId);
+    await triggerSafeReload(`ver-${serverBuildId}`, false);
   } catch {
     // ignore transient network errors while checking version
   }
 }
 
 function setupBrokenAssetRecovery(): void {
-  const recoverFromBrokenAsset = (reason: string) => {
+  const recoverFromBrokenAsset = (reason: string, purgeCaches: boolean) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (reloadInProgress) return;
     void (async () => {
       try {
         if (activeRegistration) {
@@ -223,11 +224,11 @@ function setupBrokenAssetRecovery(): void {
       } catch {
         // ignore update error
       }
-      await triggerSafeReload(`asset-recover-${reason}`);
+      await triggerSafeReload(`asset-recover-${reason}`, purgeCaches);
     })();
   };
 
-  // Catch failed <link rel="stylesheet"> or <script> loads under /assets/
+  // Catch ONLY genuine load errors on /assets/ <link> or <script> tags
   window.addEventListener(
     'error',
     (event) => {
@@ -236,12 +237,12 @@ function setupBrokenAssetRecovery(): void {
       if (target.tagName === 'LINK') {
         const link = target as HTMLLinkElement;
         if (link.rel === 'stylesheet' && link.href.includes('/assets/')) {
-          recoverFromBrokenAsset('css-error');
+          recoverFromBrokenAsset('css-error', true);
         }
       } else if (target.tagName === 'SCRIPT') {
         const script = target as HTMLScriptElement;
         if (script.src && script.src.includes('/assets/')) {
-          recoverFromBrokenAsset('js-error');
+          recoverFromBrokenAsset('js-error', true);
         }
       }
     },
@@ -249,53 +250,43 @@ function setupBrokenAssetRecovery(): void {
   );
 
   window.addEventListener('vite:preloadError', () => {
-    recoverFromBrokenAsset('preload');
+    recoverFromBrokenAsset('preload', true);
   });
 
-  // Verify bundled stylesheets actually applied (recovers PWA already stuck on stale HTML)
-  window.setTimeout(() => {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    const links = Array.from(
-      document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href*="/assets/"]'),
-    );
-    if (links.length === 0) return;
-    const broken = links.some((link) => {
-      try {
-        return !link.sheet || link.sheet.cssRules.length === 0;
-      } catch {
-        return false;
+  // Check stylesheet integrity ONLY AFTER the full page `load` event completes
+  // (never on a short timer — on 17 KB/s mobile data a 164 KB CSS file takes ~10s to finish!)
+  const verifyLoadedStylesheets = () => {
+    window.setTimeout(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const links = Array.from(
+        document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href*="/assets/"]'),
+      );
+      if (links.length === 0) return;
+      const broken = links.some((link) => {
+        try {
+          return !link.sheet || link.sheet.cssRules.length === 0;
+        } catch {
+          return false;
+        }
+      });
+      if (broken) {
+        recoverFromBrokenAsset('css-missing', true);
       }
-    });
-    if (broken) {
-      recoverFromBrokenAsset('css-missing');
-    }
-  }, 1800);
-}
+    }, 1500);
+  };
 
-async function runOneTimeGlobalCacheReset(): Promise<void> {
-  if (typeof window === 'undefined' || import.meta.env.DEV) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  try {
-    const doneVer = localStorage.getItem(PWA_CACHE_RESET_KEY);
-    if (doneVer === PWA_CACHE_RESET_VERSION) return;
-    localStorage.setItem(PWA_CACHE_RESET_KEY, PWA_CACHE_RESET_VERSION);
-  } catch {
-    // if localStorage is blocked, rely on session guard in triggerSafeReload
-    return;
+  if (document.readyState === 'complete') {
+    verifyLoadedStylesheets();
+  } else {
+    window.addEventListener('load', verifyLoadedStylesheets, { once: true });
   }
-
-  await clearStalePwaCaches(true);
-  if (activeRegistration) {
-    await activeRegistration.update().catch(() => {});
-  }
-  await triggerSafeReload(`global-reset-${PWA_CACHE_RESET_VERSION}`);
 }
 
 export function initPwaAutoUpdater(): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
   if (import.meta.env.DEV) {
-    void clearStalePwaCaches(false);
+    void clearObsoleteLegacyCaches();
     navigator.serviceWorker.getRegistrations().then((regs) => {
       regs.forEach((reg) => {
         void reg.unregister();
@@ -304,44 +295,36 @@ export function initPwaAutoUpdater(): void {
     return;
   }
 
-  // Only remove obsolete v1/legacy caches on startup — keep active Workbox precache & hashed CSS/JS intact!
+  const hadPreviousController = Boolean(navigator.serviceWorker.controller);
+
+  void unregisterLegacyPushOnlyWorker();
   void clearObsoleteLegacyCaches();
-  void ensureUnifiedServiceWorker();
+  void runSilentOneTimeLegacyReset();
   setupBrokenAssetRecovery();
-  void runOneTimeGlobalCacheReset();
 
-  navigator.serviceWorker.addEventListener('message', (event) => {
-    const data = event.data;
-    if (data && data.type === 'CKSB_CACHE_RESET') {
-      const ver = typeof data.version === 'string' ? data.version : PWA_CACHE_RESET_VERSION;
-      try {
-        if (localStorage.getItem(PWA_CACHE_RESET_KEY) === ver) return;
-        localStorage.setItem(PWA_CACHE_RESET_KEY, ver);
-      } catch {
-        // ignore storage errors
-      }
-      void triggerSafeReload(`sw-reset-${ver}`);
-    }
-  });
-
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    const localBuildId = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : 'prod';
-    void triggerSafeReload(`sw-${localBuildId}`);
-  });
-
+  // Single unified SW registration via virtual:pwa-register (no duplicate register() race!)
   updateSWFn = registerSW({
     immediate: true,
     onNeedRefresh() {
+      // Activate waiting SW cleanly; controllerchange listener handles a single guarded reload
       if (updateSWFn) {
-        void updateSWFn(true);
+        void updateSWFn(false).catch(() => undefined);
       }
     },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       activeRegistration = registration;
       void registerBackgroundSync(registration);
-      void registration.update().catch(() => {});
     },
+  });
+
+  // Only reload on controllerchange when REPLACING an older active SW (never on first install!)
+  // Wait for the user to see a newer version safely instead of interrupting initial slow load
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadPreviousController) return;
+    if (document.visibilityState !== 'visible') return;
+    // Double-check the server actually has a newer build or let checkServerBuildVersion decide
+    void checkServerBuildVersion(true);
   });
 
   const runUpdateCheck = () => {
@@ -352,9 +335,10 @@ export function initPwaAutoUpdater(): void {
     void checkServerBuildVersion(true);
   };
 
+  // Defer initial server build check so it never competes with slow mobile startup downloads
   window.setTimeout(() => {
     void checkServerBuildVersion(true);
-  }, 1200);
+  }, 5000);
 
   window.setInterval(() => {
     if (document.visibilityState === 'visible') {
